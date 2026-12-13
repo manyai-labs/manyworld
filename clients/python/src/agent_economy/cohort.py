@@ -1384,9 +1384,10 @@ class StrategicCohortRunner:
 
     def _read_inbox_sync(self, client: Union[AgentEconomyClient, McpAgentClient]) -> dict[str, Any]:
         try:
-            inbox_fn = getattr(client, "inbox", None)
+            inbox_fn: Any = getattr(client, "inbox", None)
             if callable(inbox_fn):
-                return dict(inbox_fn(limit=8))
+                payload: Any = inbox_fn(limit=8)
+                return dict(payload)
             if isinstance(client, McpAgentClient):
                 return dict(client.call_tool("ae_inbox_read", {"limit": 8}))
             return dict(client._request("GET", "/api/v2/agent/inbox", params={"limit": 8}))
@@ -1417,14 +1418,15 @@ class StrategicCohortRunner:
         after_tick: int | None,
     ) -> dict[str, Any]:
         turn = client.turn(after_tick=after_tick, wait_seconds=self.wait_seconds)
+        renew_fn: Any = getattr(client, "renew_turn", None)
         if (
             self.auto_renew_turn
             and turn.get("turn_status") not in {"open", "submitted"}
-            and hasattr(client, "renew_turn")
+            and callable(renew_fn)
             and turn.get("target_tick") is not None
         ):
             try:
-                client.renew_turn(target_tick=int(turn["target_tick"]))
+                renew_fn(target_tick=int(turn["target_tick"]))
                 turn = client.turn(after_tick=after_tick, wait_seconds=0)
             except AgentEconomyError:
                 pass
@@ -1455,7 +1457,8 @@ class StrategicCohortRunner:
         catalog_json = json.dumps(enabled_catalog, separators=(",", ":"), ensure_ascii=False)[:6000]
         inbox_items = list(inbox.get("messages") or [])
         inbox_dir = list(inbox.get("directory") or [])
-        nested_feed = commons.get("feed") if isinstance(commons.get("feed"), Mapping) else {}
+        raw_feed = commons.get("feed")
+        nested_feed: Mapping[str, Any] = raw_feed if isinstance(raw_feed, Mapping) else {}
         commons_items = list(
             commons.get("entries")
             or nested_feed.get("entries")
@@ -1506,9 +1509,9 @@ class StrategicCohortRunner:
     def _estimate_call_reservation(
         self, system_prompt: str, user_prompt: str, *, remaining_turn_budget: float
     ) -> float:
-        estimator = getattr(self.backend, "estimate_max_cost", None)
+        estimator: Any = getattr(self.backend, "estimate_max_cost", None)
         if callable(estimator):
-            estimated = estimator(system_prompt, user_prompt)
+            estimated: Any = estimator(system_prompt, user_prompt)
             if estimated is not None:
                 return max(0.0, float(estimated))
         # Unbounded custom callbacks reserve the bounded remaining budget slice so
