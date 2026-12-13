@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "manyworld"
-version = "0.9.0"
+version = "0.1.0"
 description = "Deterministic agent-city economic simulation and hosted multi-tenant platform"
 readme = "README.md"
 license = {text = "MIT"}
@@ -15,7 +15,7 @@ dependencies = [
     "websockets>=12",
     "PyYAML>=6",
     "httpx>=0.27",
-    "certifi>=2026.10.18",
+    "certifi>=2026.10.19",
     "pydantic>=2",
     "python-dotenv>=1.0",
     "Jinja2>=3.1,<4",
@@ -49,7 +49,7 @@ addopts = "-q"
 [tool.ruff]
 target-version = "py311"
 line-length = 120
-exclude = ["dashboard", "server/static", "reports/out", ".venv"]
+exclude = ["dashboard", "server/static", "reports/out", ".venv", "tmp"]
 
 [tool.ruff.lint]
 select = [
@@ -72,4 +72,4 @@ include = [
     "llm/transport.py",
     "llm/replay_store.py",
 ]
-exclude = ["dashboard", "server/static", "reports/out", ".venv"]
+exclude = ["dashboard", "server/static", "reports/out", ".venv", "tmp"]
