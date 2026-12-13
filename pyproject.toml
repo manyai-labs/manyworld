@@ -64,8 +64,11 @@ typeCheckingMode = "basic"
 extraPaths = ["clients/python/src"]
 include = [
     "arena/scoring.py",
+    "clients/python/src/agent_economy/cohort.py",
+    "engine/ledger.py",
     "engine/packs",
     "engine/semantics.py",
+    "engine/store.py",
     "engine/legacy_replay.py",
     "llm/budget.py",
     "llm/router.py",

@@ -326,7 +326,7 @@ class Store:
         with self._op_lock():
             return self.conn.execute(sql, tuple(params)).fetchone()
 
-    def scalar(self, sql: str, params: Iterable[Any] = (), default=None):
+    def scalar(self, sql: str, params: Iterable[Any] = (), default: Any = None) -> Any:
         row = self.query_one(sql, params)
         if row is None:
             return default
@@ -351,6 +351,7 @@ class Store:
                 cache[cache_key] = sql
         with self._op_lock():
             cur = self.conn.execute(sql, tuple(cols.values()))
+            assert cur.lastrowid is not None
             return int(cur.lastrowid)
 
     def update(self, table: str, id_val: int, **cols) -> None:
@@ -459,7 +460,7 @@ class Store:
                 )
             self.commit()
 
-    def get_meta(self) -> sqlite3.Row:
+    def get_meta(self) -> Optional[sqlite3.Row]:
         return self.query_one("SELECT * FROM run_meta WHERE id=1")
 
     def set_meta(self, **cols) -> None:
@@ -523,6 +524,7 @@ class Store:
                     importance, payload_json, _utcnow(),
                 ),
             )
+            assert cur.lastrowid is not None
             return int(cur.lastrowid)
 
     def log_events_many(self, rows: Iterable[tuple]) -> None:
