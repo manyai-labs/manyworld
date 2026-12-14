@@ -284,14 +284,14 @@ def test_process_workers_isolate_tenants_reject_unauthenticated_port_probes_and_
                 assert b"control-plane-only-secret" not in child_env
 
             # Direct local port probes without the worker token fail closed (403).
-            unauth_status = httpx.get(f"http://127.0.0.1:{handle_a.worker.port}/api/run/status", timeout=5.0)
-            assert unauth_status.status_code == 403
-            wrong_token = httpx.get(
-                f"http://127.0.0.1:{handle_a.worker.port}/_worker/status",
-                headers={WORKER_TOKEN_HEADER: "wrong-token"},
-                timeout=5.0,
-            )
-            assert wrong_token.status_code == 403
+            with httpx.Client(trust_env=False, timeout=5.0) as probe:
+                unauth_status = probe.get(f"http://127.0.0.1:{handle_a.worker.port}/api/run/status")
+                assert unauth_status.status_code == 403
+                wrong_token = probe.get(
+                    f"http://127.0.0.1:{handle_a.worker.port}/_worker/status",
+                    headers={WORKER_TOKEN_HEADER: "wrong-token"},
+                )
+                assert wrong_token.status_code == 403
 
             # Control step + world proxy + snapshot work across the process boundary.
             login(client, tenant_id=TENANT_A)
@@ -775,3 +775,29 @@ def test_worker_spawn_cancellation_reaps_orphan_process(tmp_path: Path, monkeypa
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=5.0)
+
+
+def test_worker_client_bypasses_environment_proxies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loopback worker RPCs carrying WORKER_TOKEN_HEADER must never route through HTTP(S)_PROXY."""
+    from hosted.worker_client import WorkerProcessClient
+
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    async def _exercise() -> None:
+        worker = await WorkerProcessClient.spawn(
+            mode="create",
+            config=tiny_profile(),
+            data_dir=tmp_path / "proxy-bypass-work",
+        )
+        try:
+            status_code, _headers, body = await worker.request_bounded("GET", "/api/run/status")
+            assert status_code == 200, body
+            status_doc = await worker.fetch_status()
+            assert status_doc["tick"] == 0
+        finally:
+            await worker.shutdown(timeout_seconds=10.0)
+
+    asyncio.run(_exercise())

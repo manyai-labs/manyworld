@@ -1,6 +1,7 @@
 """Cursor-paginated Legal-Political Economy projections and God-mode actions."""
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from pathlib import Path
@@ -391,16 +392,19 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             if cached is not None:
                 season_cache.move_to_end(cache_key)
                 return deepcopy(cached)
-        data = build_season_broadcast(
-            store,
-            as_of_tick=as_of_tick,
-            unseal_lag_ticks=principal.unseal_lag_ticks,
-            story_limit=story_limit,
-            leaderboard_limit=leaderboard_limit,
-        )
-        envelope = build_envelope(
-            store, principal, "season.broadcast", data, as_of_tick=as_of_tick
-        )
+        def _build_broadcast_envelope() -> dict:
+            data = build_season_broadcast(
+                store,
+                as_of_tick=as_of_tick,
+                unseal_lag_ticks=principal.unseal_lag_ticks,
+                story_limit=story_limit,
+                leaderboard_limit=leaderboard_limit,
+            )
+            return build_envelope(
+                store, principal, "season.broadcast", data, as_of_tick=as_of_tick
+            )
+
+        envelope = await asyncio.to_thread(_build_broadcast_envelope)
         if int(store.conn.total_changes) == cache_key[-1]:
             with season_cache_lock:
                 season_cache[cache_key] = deepcopy(envelope)
@@ -426,17 +430,20 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             )
         as_of_tick = projection_tick(tick, fork_id)
         principal, _ = projection_principal(as_of_tick=as_of_tick)
-        data = build_daily_dossier(
-            store,
-            as_of_tick=as_of_tick,
-            unseal_lag_ticks=principal.unseal_lag_ticks,
-            limit=limit,
-        )
-        if format == "html":
-            return HTMLResponse(content=render_dossier_html(data))
-        return build_envelope(
-            store, principal, "season.dossier", data, as_of_tick=as_of_tick
-        )
+        def _build_dossier():
+            data = build_daily_dossier(
+                store,
+                as_of_tick=as_of_tick,
+                unseal_lag_ticks=principal.unseal_lag_ticks,
+                limit=limit,
+            )
+            if format == "html":
+                return HTMLResponse(content=render_dossier_html(data))
+            return build_envelope(
+                store, principal, "season.dossier", data, as_of_tick=as_of_tick
+            )
+
+        return await asyncio.to_thread(_build_dossier)
 
     @router.get("/communications/threads")
     async def communication_threads(

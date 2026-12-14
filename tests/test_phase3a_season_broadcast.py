@@ -599,3 +599,55 @@ def test_narrative_director_opens_dedicated_snapshot_on_live_store(tmp_path: Pat
             store.conn.execute("RELEASE SAVEPOINT dirty_writer_probe")
     finally:
         world.close()
+
+
+def test_season_broadcast_and_dossier_endpoints_offload_to_worker_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Heavy canonical-hash endpoints must run off the asyncio event loop thread."""
+    import threading
+    from fastapi.testclient import TestClient
+    from server.app import create_app
+    from server import v2_api as v2_api_mod
+
+    cfg = load_config(REHEARSAL_PROFILE)
+    cfg["population"] = {"size": 10}
+    world = _run_world_ticks(tmp_path / "season_thread.db", cfg, seed=202644, ticks=1)
+
+    orig_broadcast = v2_api_mod.build_season_broadcast
+    orig_dossier = v2_api_mod.build_daily_dossier
+    observed_threads: dict[str, int] = {}
+    loop_threads: list[int] = []
+
+    def _wrapped_broadcast(*args, **kwargs):
+        observed_threads["broadcast"] = threading.get_ident()
+        return orig_broadcast(*args, **kwargs)
+
+    def _wrapped_dossier(*args, **kwargs):
+        observed_threads["dossier"] = threading.get_ident()
+        return orig_dossier(*args, **kwargs)
+
+    monkeypatch.setattr(v2_api_mod, "build_season_broadcast", _wrapped_broadcast)
+    monkeypatch.setattr(v2_api_mod, "build_daily_dossier", _wrapped_dossier)
+
+    app = create_app(world)
+
+    @app.get("/_test/loop-thread")
+    async def _loop_thread():
+        tid = threading.get_ident()
+        loop_threads.append(tid)
+        return {"tid": tid}
+
+    try:
+        with TestClient(app) as client:
+            assert client.get("/_test/loop-thread").status_code == 200
+            r_broadcast = client.get("/api/v2/season/broadcast")
+            assert r_broadcast.status_code == 200, r_broadcast.text
+            r_dossier = client.get("/api/v2/season/dossier")
+            assert r_dossier.status_code == 200, r_dossier.text
+    finally:
+        world.close()
+
+    assert len(loop_threads) == 1
+    assert observed_threads["broadcast"] != loop_threads[0]
+    assert observed_threads["dossier"] != loop_threads[0]
