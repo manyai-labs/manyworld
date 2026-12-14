@@ -152,6 +152,9 @@ def test_hard_deadline_stops_the_owned_worker_and_keeps_assignments(protocol, tm
     options = _options(protocol, tmp_path)
     raw = options["spec"].model_dump(mode="json")
     raw["operations"]["max_wall_seconds"] = 3
+    # Keep disk headroom well above 3s of fast scripted ticks so the test always
+    # exercises the wall-time deadline rather than racing disk_budget_exhausted.
+    raw["operations"]["max_disk_bytes"] = 2 * 1024 * 1024 * 1024
     raw["time"].update(horizon=10000, measurement_end=10000)
     options["spec"] = StudySpec.model_validate(raw)
     result = run_study(**options)
