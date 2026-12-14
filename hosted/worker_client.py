@@ -247,10 +247,13 @@ class WorkerProcessClient:
         loop = asyncio.get_running_loop()
         client = self._loop_clients.get(loop)
         if client is None or client.is_closed:
+            # Loopback worker RPCs carry WORKER_TOKEN_HEADER and must never be
+            # routed through ambient HTTP(S)_PROXY environment variables.
             client = httpx.AsyncClient(
                 base_url=self.base_url,
                 headers={WORKER_TOKEN_HEADER: self._token},
                 limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                trust_env=False,
             )
             self._loop_clients[loop] = client
         return client
