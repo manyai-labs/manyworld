@@ -26,9 +26,19 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 from .cache_config import normalize_prompt_cache_mode
 from .decisions import finite_number
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True when ``url`` targets a local loopback endpoint."""
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
 
 
 def catalog_model_suggestions(
@@ -264,7 +274,10 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/chat/completions"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.base_url),
+            ) as client:
                 resp = await client.post(endpoint, headers=headers, json=body)
                 try:
                     resp.raise_for_status()
@@ -344,7 +357,10 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/responses"
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.base_url),
+            ) as client:
                 resp = await client.post(endpoint, headers=headers, json=body)
                 try:
                     resp.raise_for_status()
@@ -390,7 +406,10 @@ class OpenAICompatAdapter(Adapter):
             headers["Authorization"] = f"Bearer {self.api_key}"
         timeout_s = min(self.timeout, 15.0)
         try:
-            async with httpx.AsyncClient(timeout=timeout_s) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout_s,
+                trust_env=not _is_loopback_url(self.base_url),
+            ) as client:
                 resp = await client.get(
                     f"{self.base_url}{self.healthcheck_path}", headers=headers)
                 try:
@@ -467,7 +486,10 @@ class AnthropicAdapter(Adapter):
                 "max_tokens": max_tokens, "temperature": temperature}
         endpoint = self._messages_endpoint()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.base_url),
+            ) as client:
                 resp = await client.post(endpoint, headers=headers, json=body)
                 try:
                     resp.raise_for_status()
@@ -490,6 +512,48 @@ class AnthropicAdapter(Adapter):
         return AdapterResult(text=text, in_tokens=int(usage.get("input_tokens", 0)) + cached_in + cache_write,
                              out_tokens=int(usage.get("output_tokens", 0)),
                              cached_in_tokens=cached_in, raw=data, reported_usage=reported)
+
+    def _models_endpoint(self) -> str:
+        if self.base_url.endswith("/v1/messages"):
+            return self.base_url[: -len("/messages")] + "/models"
+        if self.base_url.endswith("/v1"):
+            return f"{self.base_url}/models"
+        return f"{self.base_url}/v1/models"
+
+    async def healthcheck(self, model: str) -> dict:
+        import httpx
+        headers = {"anthropic-version": self.anthropic_version}
+        if self.auth_mode == "bearer":
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        else:
+            headers["x-api-key"] = self.api_key
+        timeout_s = min(self.timeout, 15.0)
+        endpoint = self._models_endpoint()
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout_s,
+                trust_env=not _is_loopback_url(self.base_url),
+            ) as client:
+                resp = await client.get(endpoint, headers=headers)
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    _raise_http_error(resp, endpoint, exc)
+                data = resp.json()
+        except httpx.TimeoutException as exc:
+            raise AdapterTimeoutError(endpoint, timeout_s) from exc
+        model_ids = {str(row.get("id")) for row in data.get("data", []) if isinstance(row, dict)}
+        available = model in model_ids
+        return {
+            "ok": available,
+            "model": model,
+            "model_available": available,
+            "live": True,
+            "models_returned": len(model_ids),
+            "suggested_models": (
+                [] if available else catalog_model_suggestions(model, model_ids)
+            ),
+        }
 
 
 class CLIAdapter(Adapter):

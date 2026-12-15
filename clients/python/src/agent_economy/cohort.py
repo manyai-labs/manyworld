@@ -33,6 +33,7 @@ import re
 import signal
 import tempfile
 from typing import Any, Protocol, Union
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -51,6 +52,15 @@ SCRUBBED_ENV_ALLOWLIST = frozenset({
 
 _UNTRUSTED_TAG_RE = re.compile(r"<\s*/?\s*untrusted_data\b[^>]*(?:>|$)", re.IGNORECASE)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+
+
+def _is_loopback_url(url: str) -> bool:
+    """Return True when ``url`` targets a local loopback endpoint."""
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
 
 STATIC_COHORT_SYSTEM_PROMPT = (
     "You are an autonomous citizen living inside a Manyworld economic simulation. "
@@ -821,7 +831,9 @@ class DirectApiBackend:
                 f"for {route.provider}/{route.model}"
             )
         async with httpx.AsyncClient(
-            timeout=route.timeout_seconds, transport=self._transport
+            timeout=route.timeout_seconds,
+            transport=self._transport,
+            trust_env=not _is_loopback_url(route.resolved_base_url()),
         ) as client:
             for retry in range(self.max_retries + 1):
                 try:
