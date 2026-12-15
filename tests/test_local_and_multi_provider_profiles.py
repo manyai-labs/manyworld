@@ -7,7 +7,7 @@ import sys
 import httpx
 import pytest
 
-from llm.adapters import AnthropicAdapter, OpenAICompatAdapter, _is_loopback_url
+from llm.adapters import AdapterHTTPError, AnthropicAdapter, OpenAICompatAdapter, _is_loopback_url
 from llm.readiness import validate_llm_config
 from run_config import load_config
 
@@ -106,7 +106,7 @@ def test_openai_compat_adapter_trust_env_loopback_guard(
 
 def test_anthropic_adapter_healthcheck_and_endpoint_normalization(monkeypatch):
     monkeypatch.setenv("TEST_ANTHROPIC_KEY", "sk-ant-test")
-    calls: list[tuple[str, dict, bool | None]] = []
+    calls: list[tuple[str, dict, dict | None, bool | None]] = []
 
     class RecordingClient:
         def __init__(self, *args, **kwargs):
@@ -118,13 +118,29 @@ def test_anthropic_adapter_healthcheck_and_endpoint_normalization(monkeypatch):
         async def __aexit__(self, *args):
             return None
 
-        async def get(self, endpoint, *, headers):
-            calls.append((endpoint, dict(headers), self._trust_env))
+        async def get(self, endpoint, *, headers, params=None):
+            calls.append((endpoint, dict(headers), dict(params) if params else None, self._trust_env))
+            # Direct retrieve resolves aliases to canonical snapshot IDs.
+            if endpoint.endswith("/models/claude-sonnet-4-6"):
+                return _FakeResp({"id": "claude-sonnet-4-6-20260201", "type": "model"})
+            if endpoint.endswith("/models/claude-legacy-p2"):
+                return _FakeResp({"error": {"type": "not_found_error"}}, status_code=404)
+            if endpoint.endswith("/models/claude-sonnet-4-9"):
+                return _FakeResp({"error": {"type": "not_found_error"}}, status_code=404)
+            # Paginated catalog list fallback.
+            if params and params.get("after_id") == "cursor-page-1":
+                return _FakeResp({
+                    "data": [{"id": "claude-legacy-p2"}],
+                    "has_more": False,
+                    "last_id": "claude-legacy-p2",
+                })
             return _FakeResp({
                 "data": [
-                    {"id": "claude-sonnet-4-6"},
+                    {"id": "claude-sonnet-4-6-20260201"},
                     {"id": "claude-haiku-4-5"},
-                ]
+                ],
+                "has_more": True,
+                "last_id": "cursor-page-1",
             })
 
     monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
@@ -137,19 +153,27 @@ def test_anthropic_adapter_healthcheck_and_endpoint_normalization(monkeypatch):
     assert ok_res == {
         "ok": True,
         "model": "claude-sonnet-4-6",
+        "resolved_model": "claude-sonnet-4-6-20260201",
         "model_available": True,
         "live": True,
-        "models_returned": 2,
+        "models_returned": 1,
         "suggested_models": [],
     }
-    assert calls[-1][0] == "https://api.anthropic.com/v1/models"
+    assert calls[-1][0] == "https://api.anthropic.com/v1/models/claude-sonnet-4-6"
     assert calls[-1][1]["x-api-key"] == "sk-ant-test"
-    assert calls[-1][2] is True
+    assert calls[-1][3] is True
+
+    # Model found on page 2 via cursor pagination when retrieve returns 404.
+    page2_res = asyncio.run(adapter.healthcheck("claude-legacy-p2"))
+    assert page2_res["ok"] is True
+    assert page2_res["model_available"] is True
+    assert page2_res["models_returned"] == 3
 
     missing_res = asyncio.run(adapter.healthcheck("claude-sonnet-4-9"))
     assert missing_res["ok"] is False
     assert missing_res["model_available"] is False
-    assert "claude-sonnet-4-6" in missing_res["suggested_models"]
+    assert missing_res["models_returned"] == 3
+    assert "claude-sonnet-4-6-20260201" in missing_res["suggested_models"]
 
     bearer_local = AnthropicAdapter({
         "api_key_env": "TEST_ANTHROPIC_KEY",
@@ -157,10 +181,19 @@ def test_anthropic_adapter_healthcheck_and_endpoint_normalization(monkeypatch):
         "auth_mode": "bearer",
     })
     asyncio.run(bearer_local.healthcheck("claude-sonnet-4-6"))
-    assert calls[-1][0] == "http://127.0.0.1:8080/v1/models"
+    assert calls[-1][0] == "http://127.0.0.1:8080/v1/models/claude-sonnet-4-6"
     assert calls[-1][1]["Authorization"] == "Bearer sk-ant-test"
     assert "x-api-key" not in calls[-1][1]
-    assert calls[-1][2] is False
+    assert calls[-1][3] is False
+
+    class UnauthorizedClient(RecordingClient):
+        async def get(self, endpoint, *, headers, params=None):
+            return _FakeResp({"error": {"type": "authentication_error"}}, status_code=401)
+
+    monkeypatch.setattr(httpx, "AsyncClient", UnauthorizedClient)
+    with pytest.raises(AdapterHTTPError) as exc_info:
+        asyncio.run(adapter.healthcheck("claude-sonnet-4-6"))
+    assert exc_info.value.status_code == 401
 
 
 def test_direct_api_backend_disables_proxy_env_on_loopback(monkeypatch):

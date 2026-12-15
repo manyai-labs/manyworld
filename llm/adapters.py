@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from .cache_config import normalize_prompt_cache_mode
 from .decisions import finite_number
@@ -529,20 +529,64 @@ class AnthropicAdapter(Adapter):
             headers["x-api-key"] = self.api_key
         timeout_s = min(self.timeout, 15.0)
         endpoint = self._models_endpoint()
+        retrieve_endpoint = f"{endpoint}/{quote(str(model), safe='')}"
         try:
             async with httpx.AsyncClient(
                 timeout=timeout_s,
                 trust_env=not _is_loopback_url(self.base_url),
             ) as client:
-                resp = await client.get(endpoint, headers=headers)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    _raise_http_error(resp, endpoint, exc)
-                data = resp.json()
+                # Retrieve resolves Anthropic model aliases (e.g. claude-sonnet-4-6)
+                # directly without depending on catalog page ordering.
+                retrieve_resp = await client.get(retrieve_endpoint, headers=headers)
+                if retrieve_resp.status_code == 200:
+                    payload = retrieve_resp.json()
+                    resolved = (
+                        str(payload.get("id") or model)
+                        if isinstance(payload, dict)
+                        else model
+                    )
+                    return {
+                        "ok": True,
+                        "model": model,
+                        "resolved_model": resolved,
+                        "model_available": True,
+                        "live": True,
+                        "models_returned": 1,
+                        "suggested_models": [],
+                    }
+                if retrieve_resp.status_code not in {404, 405}:
+                    try:
+                        retrieve_resp.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        _raise_http_error(retrieve_resp, retrieve_endpoint, exc)
+
+                # Fall back to paginated catalog listing for suggestions (or proxies
+                # that only expose GET /v1/models).
+                model_ids: set[str] = set()
+                seen_cursors: set[str] = set()
+                after_id: str | None = None
+                for _ in range(10):
+                    params: dict[str, Any] = {"limit": 100}
+                    if after_id:
+                        params["after_id"] = after_id
+                    resp = await client.get(endpoint, headers=headers, params=params)
+                    try:
+                        resp.raise_for_status()
+                    except httpx.HTTPStatusError as exc:
+                        _raise_http_error(resp, endpoint, exc)
+                    data = resp.json()
+                    for row in data.get("data", []):
+                        if isinstance(row, dict) and row.get("id"):
+                            model_ids.add(str(row["id"]))
+                    if not data.get("has_more"):
+                        break
+                    next_cursor = str(data.get("last_id") or "").strip()
+                    if not next_cursor or next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    after_id = next_cursor
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(endpoint, timeout_s) from exc
-        model_ids = {str(row.get("id")) for row in data.get("data", []) if isinstance(row, dict)}
         available = model in model_ids
         return {
             "ok": available,

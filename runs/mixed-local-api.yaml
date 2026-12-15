@@ -27,7 +27,7 @@ llm:
       auth: none
       concurrency: 1
       prompt_cache_mode: "off"
-      timeout_s: 300
+      timeout_s: 600
       healthcheck_path: /models
       preflight_max_tokens: 1024
       max_tokens_field: max_tokens
