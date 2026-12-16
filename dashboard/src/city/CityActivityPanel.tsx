@@ -40,8 +40,13 @@ export function useCityActivity(map:any, base:any) {
   return { ...query, category, actor, offset, setOffset:(offset:number)=>setPage({scope,offset}) };
 }
 
-export function CityActivityPanel({activity,runId,tick,onSelect}: {
-  activity:ReturnType<typeof useCityActivity>;runId:string;tick:string;onSelect:(patch:ObserverViewPatch)=>void;
+export function CityActivityPanel({activity,runId,tick,onSelect,collapsed=false,onToggleCollapse}: {
+  activity:ReturnType<typeof useCityActivity>;
+  runId:string;
+  tick:string;
+  onSelect:(patch:ObserverViewPatch)=>void;
+  collapsed?:boolean;
+  onToggleCollapse?:()=>void;
 }) {
   const [params] = useSearchParams();
   const day = activity.data?.data as ActivityDay|undefined;
@@ -50,26 +55,65 @@ export function CityActivityPanel({activity,runId,tick,onSelect}: {
     ? {actor:value && value!=='all'?Number(value):null}
     : {activity:value && value!=='all'?value:null});
   const evidence=(event:ActivityCard)=>{const q=cityEvidenceParams(parseObserverViewState(params));q.set('event',String(event.id));q.set('tick',String(event.tick));return `/runs/${encodeURIComponent(runId)}/investigations?${q}`;};
+
+  if (collapsed && onToggleCollapse) {
+    return <section className="city-activity city-activity--collapsed" aria-label="City activity">
+      <button
+        type="button"
+        className="city-activity-collapse"
+        aria-label="Expand City activity"
+        aria-expanded={false}
+        title="Expand City activity"
+        onClick={onToggleCollapse}
+      >⟪</button>
+      <span className="city-activity-rail-label" aria-hidden="true">Activity</span>
+      {day && <span className="city-activity-rail-count" aria-hidden="true">{day.total}</span>}
+    </section>;
+  }
+
   return <section className="city-activity" aria-label="City activity">
-    <header><div><p className="world-os-kicker">Recorded activity</p><h3>What agents did</h3></div><span>{day ? `Day ${day.tick}` : 'Loading day…'}{tick==='live'?' · latest committed':''}</span></header>
-    {tick==='live'&&day&&<button className="city-pin-day" onClick={()=>onSelect({tick:String(day.tick)})}>Inspect this day</button>}
-    {day && <><div className="city-activity-totals" aria-label="Day activity totals">
-      <strong>{day.total.toLocaleString()} events</strong><span>{day.changed_agents} agents</span>
-      {Object.entries(day.counts).filter(([,count])=>count>0).map(([state,count])=><span key={state} className={`city-outcome city-outcome--${state}`}>{count} {state}</span>)}
-    </div><p className="city-activity-note">Counts cover the selected day{activity.category!=='all'||activity.actor?' and filters':''}. Pending means proposed, queued or in progress; completed requires a recorded outcome.</p></>}
+    <header>
+      <div><p className="world-os-kicker">Recorded activity</p><h3>What agents did</h3></div>
+      <div className="city-activity-head-right">
+        <span>{day ? `Day ${day.tick}` : 'Loading day…'}{tick==='live'?' · latest committed':''}</span>
+        {onToggleCollapse && <button
+          type="button"
+          className="city-activity-collapse"
+          aria-label="Collapse City activity"
+          aria-expanded={true}
+          title="Collapse City activity"
+          onClick={onToggleCollapse}
+        >⟫</button>}
+      </div>
+    </header>
+    {day && <div className="city-activity-summary">
+      <div className="city-activity-totals" aria-label="Day activity totals">
+        <div className="city-activity-counts-row">
+          <div className="city-activity-counts-main">
+            <strong>{day.total.toLocaleString()} events</strong>
+            <span className="city-activity-agents-count">· {day.changed_agents} agents</span>
+          </div>
+          {tick==='live'&&<button type="button" className="city-pin-day" onClick={()=>onSelect({tick:String(day.tick)})}>Inspect this day</button>}
+        </div>
+        <div className="city-activity-pills">
+          {Object.entries(day.counts).filter(([,count])=>count>0).map(([state,count])=><span key={state} className={`city-outcome city-outcome--${state}`}>{count} {state}</span>)}
+        </div>
+      </div>
+      <p className="city-activity-note">Counts cover the selected day{activity.category!=='all'||activity.actor?' and filters':''}. Pending means proposed, queued or in progress; completed requires a recorded outcome.</p>
+    </div>}
     <div className="city-activity-filters">
-      <label>Activity<select aria-label="Activity" value={activity.category} onChange={e=>setFilter('activity',e.target.value)}>{['all','work','markets','learning','business','construction','travel','communications','external','civic','other'].map(c=><option key={c} value={c}>{c==='all'?'All activity':c[0].toUpperCase()+c.slice(1)}</option>)}</select></label>
-      <label>Agent<select aria-label="Agent" value={activity.actor || ''} onChange={e=>setFilter('actor',e.target.value)}><option value="">All agents</option>{day?.actors.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
-      {(activity.actor || activity.category!=='all')&&<button onClick={()=>onSelect({actor:null,activity:null})}>Clear filters</button>}
+      <label><span className="sr-only">Activity</span><select aria-label="Activity" value={activity.category} onChange={e=>setFilter('activity',e.target.value)}>{['all','work','markets','learning','business','construction','travel','communications','external','civic','other'].map(c=><option key={c} value={c}>{c==='all'?'All activity':c[0].toUpperCase()+c.slice(1)}</option>)}</select></label>
+      <label><span className="sr-only">Agent</span><select aria-label="Agent" value={activity.actor || ''} onChange={e=>setFilter('actor',e.target.value)}><option value="">All agents</option>{day?.actors.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+      {(activity.actor || activity.category!=='all')&&<button type="button" className="city-activity-clear" onClick={()=>onSelect({actor:null,activity:null})}>Clear filters</button>}
     </div>
     {activity.isPending && <p role="status">Reading the day’s activity…</p>}
-    {activity.error && <p role="alert">Activity unavailable: {activity.error.message} <button onClick={()=>activity.refetch()}>Retry</button></p>}
+    {activity.error && <p role="alert">Activity unavailable: {activity.error.message} <button type="button" onClick={()=>activity.refetch()}>Retry</button></p>}
     {day && !day.total && <p className="city-activity-empty">{activity.actor||activity.category!=='all'?'No recorded events match these filters on this day.':'No events have been recorded on this day.'}</p>}
     <ol className="city-activity-events">{day?.items.map(event=><li key={event.id}>
-      <div><span className={`city-outcome city-outcome--${event.outcome}`}>{event.outcome}</span><small>#{event.id} · {event.kind.replaceAll('_',' ')}</small></div>
+      <div className="city-activity-event-head"><small>#{event.id} · {event.kind.replaceAll('_',' ')}</small><span className={`city-outcome city-outcome--${event.outcome}`}>{event.outcome}</span></div>
       <strong>{event.title}</strong>{event.detail&&<p>{event.detail}</p>}
-      <footer>{event.actors.map(actor=><button key={actor.id} onClick={()=>onSelect({agent:actor.id,population:'all',q:'',layer:'all'})}>Locate {actor.name}</button>)}{event.firm_id&&<button onClick={()=>onSelect({firm:event.firm_id,q:'',layer:'all'})}>Locate {event.firm_name||`business #${event.firm_id}`}</button>}<Link to={evidence(event)}>Evidence ↗</Link></footer>
+      <footer>{event.actors.map(actor=><button type="button" key={actor.id} onClick={()=>onSelect({agent:actor.id,population:'all',q:'',layer:'all'})}>Locate {actor.name}</button>)}{event.firm_id&&<button type="button" onClick={()=>onSelect({firm:event.firm_id,q:'',layer:'all'})}>Locate {event.firm_name||`business #${event.firm_id}`}</button>}<Link to={evidence(event)}>Evidence ↗</Link></footer>
     </li>)}</ol>
-    {day && day.total>0 && <nav className="city-activity-pages" aria-label="Activity pages"><button disabled={activity.offset===0} onClick={()=>activity.setOffset(Math.max(0,activity.offset-40))}>Previous</button><span>{activity.offset+1}–{activity.offset+day.items.length} of {day.total}</span><button disabled={day.next_offset===null} onClick={()=>day.next_offset!==null&&activity.setOffset(day.next_offset)}>Next</button></nav>}
+    {day && day.total>0 && <nav className="city-activity-pages" aria-label="Activity pages"><button type="button" disabled={activity.offset===0} onClick={()=>activity.setOffset(Math.max(0,activity.offset-40))}>Previous</button><span>{activity.offset+1}–{activity.offset+day.items.length} of {day.total}</span><button type="button" disabled={day.next_offset===null} onClick={()=>day.next_offset!==null&&activity.setOffset(day.next_offset)}>Next</button></nav>}
   </section>;
 }

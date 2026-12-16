@@ -1102,7 +1102,7 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
     </header>
     <aside className="live-city__clock" ref={clockHand} aria-live="polite">
       <div className="live-city__playback">
-        <button type="button" className="button" disabled={unresolved || Boolean(mapError) || !model.agents.length}
+        <button type="button" className="button live-city__play-btn" disabled={unresolved || Boolean(mapError) || !model.agents.length}
           onClick={() => setPlaybackPlaying(current => !current)}
           aria-pressed={playbackPlaying}>
           {playbackPlaying ? "Pause playback" : "Play recorded day"}

@@ -34,7 +34,7 @@ export function PriceStudyWorkbench() {
     return next;
   });
   return <>
-    <div className="world-os-view-switch" role="group" aria-label="Price study workflow">
+    <div className="research-studio__subtabs" role="group" aria-label="Price study workflow">
       <button type="button" aria-pressed={!creating} onClick={() => choose(false)}>Compare saved studies</button>
       <button type="button" aria-pressed={creating} onClick={() => choose(true)}>Create a study</button>
     </div>
@@ -169,68 +169,84 @@ export function StudyLauncher() {
       {caps.active_job && <button type="button" onClick={() => navigate({ study_job: caps.active_job.id, study_draft: caps.active_job.draft_id })}>Open active study</button>}
       <button type="button" disabled={capabilities.isFetching} onClick={() => { void capabilities.refetch(); }}>Refresh launch availability</button></aside>}
     {!draftId && !jobId && <form onSubmit={event => { event.preventDefault(); void mutate("validate"); }}>
-      <fieldset disabled={!caps || pending}><legend>Study parameters</legend><div className="study-launcher__fields">
-        <label>Initial conditions<select value={form.origin} onChange={event => setForm({ ...form, origin: event.target.value, checkpoints: [] })}>
-          <option value="fresh_genesis">Fresh worlds</option><option value="verified_checkpoints" disabled={!caps?.checkpoint_fork}>Saved worlds</option></select></label>
-        <label>Research question<select value={form.preset} onChange={event => setForm({ ...form, preset: event.target.value,
-          max_wall_seconds: event.target.value === "POLICY" ? 300 : Math.min(form.max_wall_seconds, 300),
-          max_disk_mib: event.target.value === "POLICY" ? 256 : Math.min(form.max_disk_mib, 128) })}>
-          <option value="G2">Goods: input-cost increase (G2)</option><option value="F2">Equities: public firm information (F2)</option>
-          <option value="POLICY" disabled={!caps?.live_models}>Goods and equities: decision policies</option></select></label>
-        {policy && <>
-          <label>Configured policy design<select required value={form.design?.id ?? ""} onChange={event => {
-            const selected = policyCatalog?.items.find((item: any) => item.id === event.target.value);
-            setForm({ ...form, design: selected ? { id: selected.id, sha256: selected.sha256 } : null });
-          }}><option value="">Choose policies</option>{policyCatalog?.items.map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
-          <label>Model draw labels<input required value={form.model_replicates} onChange={event => setForm({ ...form, model_replicates: event.target.value })} aria-describedby="study-draw-help" /></label>
-          <label>Original physical-call limit<input type="number" min={1} max={policyLimits?.max_provider_calls} required value={form.max_provider_calls} onChange={event => setForm({ ...form, max_provider_calls: Number(event.target.value) })} /></label>
-          <label>Original token limit<input type="number" min={1} max={policyLimits?.max_tokens} required value={form.max_tokens} onChange={event => setForm({ ...form, max_tokens: Number(event.target.value) })} /></label>
-          <label>Original spend limit (USD)<input type="number" min={0.000001} max={policyLimits?.max_spend_usd} step="any" required value={form.max_spend_usd} onChange={event => setForm({ ...form, max_spend_usd: Number(event.target.value) })} /></label>
-        </>}
-        {form.origin === "fresh_genesis" ? <label>World seeds<input value={form.seeds} onChange={event => setForm({ ...form, seeds: event.target.value })} aria-describedby="study-seed-help" /></label>
-          : !policy && <label>Additional warmup (days)<input type="number" min={0} max={29} required value={form.warmup_ticks}
-            onChange={event => setForm({ ...form, warmup_ticks: Number(event.target.value) })} /></label>}
-        <label>Horizon (days)<input type="number" min={3} max={30} required value={form.horizon} onChange={event => setForm({ ...form, horizon: Number(event.target.value) })} /></label>
-        {!policy && <><label>Intervention day<input type="number" min={1} max={form.horizon} required value={form.intervention_tick} onChange={event => setForm({ ...form, intervention_tick: Number(event.target.value) })} /></label>
-          <label>Goods firm<select value={form.goods_firm_id} onChange={event => setForm({ ...form, goods_firm_id: Number(event.target.value) })}><option value={2}>Firm 2</option><option value={3}>Firm 3</option></select></label></>}
-        <label>Wall-time limit (seconds)<input type="number" min={10} max={policy ? policyLimits?.max_wall_seconds : 300} required value={form.max_wall_seconds} onChange={event => setForm({ ...form, max_wall_seconds: Number(event.target.value) })} /></label>
-        <label>Evidence disk budget (MiB)<input type="number" min={32} max={policy ? policyLimits?.max_disk_mib : 128} required value={form.max_disk_mib} onChange={event => setForm({ ...form, max_disk_mib: Number(event.target.value) })} /></label>
-        {caps?.resume && <label>Pause after saved days (optional)<input type="number" min={1} max={form.horizon - 1} value={form.pause_after_ticks ?? ""}
-          onChange={event => setForm({ ...form, pause_after_ticks: event.target.value ? Number(event.target.value) : null, pause_after_phase: null })} aria-describedby="study-pause-help" /></label>}
-        {Array.isArray(caps?.pause_phases) && <label>Pause after a step (optional)<select value={form.pause_after_phase ?? ""}
-          onChange={event => setForm({ ...form, pause_after_phase: event.target.value || null, pause_after_ticks: null })} aria-describedby="study-pause-help">
-          <option value="">No step pause</option>{caps.pause_phases.map((phase: string) => <option key={phase} value={phase}>{studyPhaseLabel(phase)}</option>)}
-        </select></label>}
-      </div><p id="study-seed-help">Use one to five unique seeds. At least two usable pairs are required for a bootstrap interval. Equity target: listed firm 1; currency: USD.</p>
-      {policy && <p id="study-draw-help">Use one to three distinct labels, such as draw1, draw2. These are repeated decisions within each source world, not additional independent worlds. Readiness checks and retries consume the same original allowance.</p>}
-      {policy && <button type="button" disabled={capabilities.isFetching} onClick={() => {
-        setForm({ ...form, design: null }); void capabilities.refetch();
-      }}>Refresh policy designs</button>}
-      {!caps?.live_models && policyCatalog && <p>No valid policy designs are configured. The server owner can add a private design to the configured policy directory to enable model comparisons.</p>}
-      {choosingSaved && <section className="study-launcher__sources" aria-label="Choose saved worlds">
-        <h4>Choose saved worlds</h4><p>Choose the same completed day from one to five independent worlds. Their seeds are retained. {policy ? "The horizon is an absolute simulation day, with at least three new days after the saved day. Each policy begins at the same saved state." : "Horizon and intervention are absolute simulation days; warmup starts after the saved day."}</p>
-        <button type="button" disabled={checkpointQuery.isFetching} onClick={() => { setForm({ ...form, checkpoints: [] }); void checkpointQuery.refetch(); }}>Refresh saved worlds</button>
-        {checkpointQuery.isFetching && <p role="status">Checking compatible saved states…</p>}
-        {checkpoints?.items.length === 0 && <p>No compatible closed snapshots were found. The local catalog accepts the scripted pilot profile and snapshots up to {caps?.checkpoint_source_mib ?? 16} MiB. The checkpoint directory is configured on the server.</p>}
-        {checkpoints && <>
-          <div className="study-launcher__source-list">{checkpoints.items.map((item: any) => {
-            const checked = form.checkpoints.some(choice => choice.id === item.id);
-            const conflict = !checked && (form.checkpoints.length >= 5 || (firstSaved && (item.tick !== firstSaved.tick
-              || checkpoints.items.some((other: any) => form.checkpoints.some(choice => choice.id === other.id)
-                && (item.seed === other.seed || item.run_id === other.run_id)))));
-            return <label key={item.id}><input type="checkbox" checked={checked} disabled={Boolean(conflict)}
-              onChange={event => setForm(previous => ({ ...previous, checkpoints: event.target.checked
-                ? [...previous.checkpoints, { id: item.id, database_sha256: item.database_sha256, receipt_sha256: item.receipt_sha256 }]
-                : previous.checkpoints.filter(choice => choice.id !== item.id) }))} />
-              <span>Seed {item.seed} · saved day {item.tick}<small>Run {item.run_id} · {mib(item.bytes)}</small></span></label>;
-          })}</div>
-          <p>{form.checkpoints.length} selected{firstSaved ? ` · new execution starts on day ${firstSaved.tick + 1}` : ""}. Refreshing clears the selection.</p>
-          {checkpoints.truncated && <p>This is a bounded catalog. Use the local research commands for sources beyond the catalog limits.</p>}
-          {Object.values(checkpoints.omitted ?? {}).some(value => Number(value) > 0) && <p>Omitted: {checkpoints.omitted.oversized ?? 0} oversized and {checkpoints.omitted.unavailable_or_incompatible ?? 0} unavailable or incompatible snapshots.</p>}
-        </>}
-      </section>}
-      {caps?.resume && <p id="study-pause-help">Leave blank to run to completion. Choose a saved-day limit or a step in the first unfinished world. An unfinished day remains pending and has no price comparison. Resume uses the remaining original budget.</p>}
-      <button type="submit" disabled={(choosingSaved && (!checkpoints || !form.checkpoints.length)) || (policy && !form.design)}>{pending ? "Validating…" : "Validate draft"}</button></fieldset>
+      <fieldset disabled={!caps || pending}><legend>Study parameters</legend>
+        <div className="study-launcher__fields">
+          <label>Initial conditions<select value={form.origin} onChange={event => setForm({ ...form, origin: event.target.value, checkpoints: [] })}>
+            <option value="fresh_genesis">Fresh worlds</option><option value="verified_checkpoints" disabled={!caps?.checkpoint_fork}>Saved worlds</option></select></label>
+          <label>Research question<select value={form.preset} onChange={event => setForm({ ...form, preset: event.target.value,
+            max_wall_seconds: event.target.value === "POLICY" ? 300 : Math.min(form.max_wall_seconds, 300),
+            max_disk_mib: event.target.value === "POLICY" ? 256 : Math.min(form.max_disk_mib, 128) })}>
+            <option value="G2">Goods: input-cost increase (G2)</option><option value="F2">Equities: public firm information (F2)</option>
+            <option value="POLICY" disabled={!caps?.live_models}>Goods and equities: decision policies</option></select></label>
+          {policy && <>
+            <label>Configured policy design<select required value={form.design?.id ?? ""} onChange={event => {
+              const selected = policyCatalog?.items.find((item: any) => item.id === event.target.value);
+              setForm({ ...form, design: selected ? { id: selected.id, sha256: selected.sha256 } : null });
+            }}><option value="">Choose policies</option>{policyCatalog?.items.map((item: any) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+            <label>Model draw labels<input required value={form.model_replicates} onChange={event => setForm({ ...form, model_replicates: event.target.value })} aria-describedby="study-draw-help" /></label>
+          </>}
+          {form.origin === "fresh_genesis" ? <label>World seeds<input value={form.seeds} onChange={event => setForm({ ...form, seeds: event.target.value })} aria-describedby="study-seed-help" /></label>
+            : !policy && <label>Additional warmup (days)<input type="number" min={0} max={29} required value={form.warmup_ticks}
+              onChange={event => setForm({ ...form, warmup_ticks: Number(event.target.value) })} /></label>}
+          <label>Horizon (days)<input type="number" min={3} max={30} required value={form.horizon} onChange={event => setForm({ ...form, horizon: Number(event.target.value) })} /></label>
+          {!policy && <label>Intervention day<input type="number" min={1} max={form.horizon} required value={form.intervention_tick} onChange={event => setForm({ ...form, intervention_tick: Number(event.target.value) })} /></label>}
+        </div>
+
+        <details className="study-launcher__advanced" open>
+          <summary>Advanced parameters (budgets, firm target &amp; optional pauses)</summary>
+          <div className="study-launcher__advanced-body">
+            <div className="study-launcher__fields">
+              {!policy && <label>Goods firm<select value={form.goods_firm_id} onChange={event => setForm({ ...form, goods_firm_id: Number(event.target.value) })}><option value={2}>Firm 2</option><option value={3}>Firm 3</option></select></label>}
+              {policy && <>
+                <label>Original physical-call limit<input type="number" min={1} max={policyLimits?.max_provider_calls} required value={form.max_provider_calls} onChange={event => setForm({ ...form, max_provider_calls: Number(event.target.value) })} /></label>
+                <label>Original token limit<input type="number" min={1} max={policyLimits?.max_tokens} required value={form.max_tokens} onChange={event => setForm({ ...form, max_tokens: Number(event.target.value) })} /></label>
+                <label>Original spend limit (USD)<input type="number" min={0.000001} max={policyLimits?.max_spend_usd} step="any" required value={form.max_spend_usd} onChange={event => setForm({ ...form, max_spend_usd: Number(event.target.value) })} /></label>
+              </>}
+              <label>Wall-time limit (seconds)<input type="number" min={10} max={policy ? policyLimits?.max_wall_seconds : 300} required value={form.max_wall_seconds} onChange={event => setForm({ ...form, max_wall_seconds: Number(event.target.value) })} /></label>
+              <label>Evidence disk budget (MiB)<input type="number" min={32} max={policy ? policyLimits?.max_disk_mib : 128} required value={form.max_disk_mib} onChange={event => setForm({ ...form, max_disk_mib: Number(event.target.value) })} /></label>
+              {caps?.resume && <label>Pause after saved days (optional)<input type="number" min={1} max={form.horizon - 1} value={form.pause_after_ticks ?? ""}
+                onChange={event => setForm({ ...form, pause_after_ticks: event.target.value ? Number(event.target.value) : null, pause_after_phase: null })} aria-describedby="study-pause-help" /></label>}
+              {Array.isArray(caps?.pause_phases) && <label>Pause after a step (optional)<select value={form.pause_after_phase ?? ""}
+                onChange={event => setForm({ ...form, pause_after_phase: event.target.value || null, pause_after_ticks: null })} aria-describedby="study-pause-help">
+                <option value="">No step pause</option>{caps.pause_phases.map((phase: string) => <option key={phase} value={phase}>{studyPhaseLabel(phase)}</option>)}
+              </select></label>}
+            </div>
+            {caps?.resume && <p id="study-pause-help">Leave blank to run to completion. Choose a saved-day limit or a step in the first unfinished world. An unfinished day remains pending and has no price comparison. Resume uses the remaining original budget.</p>}
+          </div>
+        </details>
+
+        <p id="study-seed-help">Use one to five unique seeds. At least two usable pairs are required for a bootstrap interval. Equity target: listed firm 1; currency: USD.</p>
+        {policy && <p id="study-draw-help">Use one to three distinct labels, such as draw1, draw2. These are repeated decisions within each source world, not additional independent worlds. Readiness checks and retries consume the same original allowance.</p>}
+        {policy && <div className="study-launcher__actions"><button type="button" disabled={capabilities.isFetching} onClick={() => {
+          setForm({ ...form, design: null }); void capabilities.refetch();
+        }}>Refresh policy designs</button></div>}
+        {!caps?.live_models && policyCatalog && <p>No valid policy designs are configured. The server owner can add a private design to the configured policy directory to enable model comparisons.</p>}
+        {choosingSaved && <section className="study-launcher__sources" aria-label="Choose saved worlds">
+          <h4>Choose saved worlds</h4><p>Choose the same completed day from one to five independent worlds. Their seeds are retained. {policy ? "The horizon is an absolute simulation day, with at least three new days after the saved day. Each policy begins at the same saved state." : "Horizon and intervention are absolute simulation days; warmup starts after the saved day."}</p>
+          <div><button type="button" disabled={checkpointQuery.isFetching} onClick={() => { setForm({ ...form, checkpoints: [] }); void checkpointQuery.refetch(); }}>Refresh saved worlds</button></div>
+          {checkpointQuery.isFetching && <p role="status">Checking compatible saved states…</p>}
+          {checkpoints?.items.length === 0 && <p>No compatible closed snapshots were found. The local catalog accepts the scripted pilot profile and snapshots up to {caps?.checkpoint_source_mib ?? 16} MiB. The checkpoint directory is configured on the server.</p>}
+          {checkpoints && <>
+            <div className="study-launcher__source-list">{checkpoints.items.map((item: any) => {
+              const checked = form.checkpoints.some(choice => choice.id === item.id);
+              const conflict = !checked && (form.checkpoints.length >= 5 || (firstSaved && (item.tick !== firstSaved.tick
+                || checkpoints.items.some((other: any) => form.checkpoints.some(choice => choice.id === other.id)
+                  && (item.seed === other.seed || item.run_id === other.run_id)))));
+              return <label key={item.id}><input type="checkbox" checked={checked} disabled={Boolean(conflict)}
+                onChange={event => setForm(previous => ({ ...previous, checkpoints: event.target.checked
+                  ? [...previous.checkpoints, { id: item.id, database_sha256: item.database_sha256, receipt_sha256: item.receipt_sha256 }]
+                  : previous.checkpoints.filter(choice => choice.id !== item.id) }))} />
+                <span>Seed {item.seed} · saved day {item.tick}<small>Run {item.run_id} · {mib(item.bytes)}</small></span></label>;
+            })}</div>
+            <p>{form.checkpoints.length} selected{firstSaved ? ` · new execution starts on day ${firstSaved.tick + 1}` : ""}. Refreshing clears the selection.</p>
+            {checkpoints.truncated && <p>This is a bounded catalog. Use the local research commands for sources beyond the catalog limits.</p>}
+            {Object.values(checkpoints.omitted ?? {}).some(value => Number(value) > 0) && <p>Omitted: {checkpoints.omitted.oversized ?? 0} oversized and {checkpoints.omitted.unavailable_or_incompatible ?? 0} unavailable or incompatible snapshots.</p>}
+          </>}
+        </section>}
+        <div className="study-launcher__actions">
+          <button type="submit" disabled={(choosingSaved && (!checkpoints || !form.checkpoints.length)) || (policy && !form.design)}>{pending ? "Validating…" : "Validate draft"}</button>
+        </div>
+      </fieldset>
       <p>Validation preserves an immutable protocol and estimates storage. It creates no simulated worlds.</p>
     </form>}
     {draft && <section aria-label="Validated study protocol" className="study-launcher__review">
@@ -257,8 +273,8 @@ export function StudyLauncher() {
       {!jobId && <div className="study-launcher__actions">
         {policy && !draft.job_id && <label className="study-launcher__approval"><input type="checkbox" checked={approved} onChange={event => setApprovedDraft(event.target.checked ? approvalIdentity : "")} />
           <span>I approve live inference for this reviewed draft, within {draft.request.max_provider_calls} physical calls, {draft.request.max_tokens} tokens and {studyCost(draft.request.max_spend_usd)} total. Readiness checks and any resume share these limits.</span></label>}
-        {draft.job_id ? <button type="button" onClick={() => navigate({ study_job: draft.job_id })}>Open this draft's existing job</button>
-          : <button type="button" disabled={!caps || caps.launch_blocked || pending || Boolean(mismatch) || (policy && !approved)} onClick={() => { void mutate("launch"); }}>{pending ? "Starting…" : policy ? "Run reviewed policy study" : draft.origin === "verified_checkpoints" ? "Run saved-world study" : "Run independent study"}</button>}
+        {draft.job_id ? <button type="button" className="study-launcher__primary" onClick={() => navigate({ study_job: draft.job_id })}>Open this draft's existing job</button>
+          : <button type="button" className="study-launcher__primary" disabled={!caps || caps.launch_blocked || pending || Boolean(mismatch) || (policy && !approved)} onClick={() => { void mutate("launch"); }}>{pending ? "Starting…" : policy ? "Run reviewed policy study" : draft.origin === "verified_checkpoints" ? "Run saved-world study" : "Run independent study"}</button>}
         <button type="button" onClick={edit} disabled={pending}>Edit as a new draft</button>
       </div>}
     </section>}

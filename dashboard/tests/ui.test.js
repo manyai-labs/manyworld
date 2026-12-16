@@ -699,15 +699,20 @@ test("the stored theme is applied to the document before the first render", asyn
   const previous = { document: globalThis.document, window: globalThis.window };
   try {
     globalThis.document = { documentElement: root };
+    globalThis.window = { localStorage: { getItem: key => (key === "ae-theme" ? "dark" : null) } };
+    assert.equal(applyStoredTheme(), "dark");
+    assert.equal(root.getAttribute("data-theme"), "dark");
+
+    root.attributes = {};
     globalThis.window = { localStorage: { getItem: key => (key === "ae-theme" ? "light" : null) } };
     assert.equal(applyStoredTheme(), "light");
     assert.equal(root.getAttribute("data-theme"), "light");
 
-    // Unavailable storage falls back to the dark default instead of throwing.
+    // Unavailable storage falls back to the daylit light default instead of throwing.
     root.attributes = {};
     globalThis.window = { localStorage: { getItem() { throw new Error("blocked"); } } };
-    assert.equal(applyStoredTheme(), "dark");
-    assert.equal(root.getAttribute("data-theme"), "dark");
+    assert.equal(applyStoredTheme(), "light");
+    assert.equal(root.getAttribute("data-theme"), "light");
   } finally {
     globalThis.document = previous.document;
     globalThis.window = previous.window;

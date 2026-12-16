@@ -18,8 +18,18 @@ export type ProviderAllowance = {
 
 export function StudyPolicyEvidence({ design, allowance }: { design: PolicyDesign; allowance: ProviderAllowance }) {
   const { limits, usage } = allowance;
+  const preflightLabel = allowance.preflight_ready === true
+    ? "Verified"
+    : allowance.preflight_ready === false
+      ? "Did not pass"
+      : "Not verified";
   return <section className="study-library__verdict study-library__policies" aria-label="Decision policies and original allowance">
-    <h4>Decision policies and model draws</h4>
+    <div className="study-library__verdict-head">
+      <h4>Decision policies and model draws</h4>
+      <span className={`study-library__badge ${allowance.verified ? "study-library__badge--pos" : "study-library__badge--caution"}`}>
+        {allowance.verified ? (usage.sealed ? "Allowance sealed" : "Allowance open") : "Unverified allowance"}
+      </span>
+    </div>
     <p>{design.independent_worlds} independent worlds · {design.model_replicates.length} model draw{design.model_replicates.length === 1 ? "" : "s"} per world and policy · {design.assigned_cells} assigned executions.</p>
     <p>Complete model draws are averaged within each world. Paired effects compare independent worlds; extra draws do not increase the independent-world count.</p>
     <WorkspaceTable caption="Declared decision policies" rows={design.policies.map(policy => ({ ...policy, id: policy.key }))} columns={[
@@ -48,7 +58,7 @@ export function StudyPolicyEvidence({ design, allowance }: { design: PolicyDesig
       <div><dt>Calls with unknown usage</dt><dd>{studyNumber(usage.unknown_usage_calls)}</dd></div>
       <div><dt>Unresolved reserved calls</dt><dd>{studyNumber(usage.unresolved_calls)}</dd></div>
       <div><dt>Usage contract breaches</dt><dd>{studyNumber(usage.breached_calls)}</dd></div>
-      <div><dt>Recorded preflight</dt><dd>{allowance.preflight_ready === true ? "Verified" : allowance.preflight_ready === false ? "Did not pass" : "Not verified"}</dd></div>
+      <div><dt>Recorded preflight</dt><dd>{preflightLabel}</dd></div>
     </dl>
     <p>Readiness checks consume the same allowance as execution. Unknown usage keeps its reservation. Inherited source costs are separate; recorded preflight does not establish current provider availability.</p>
   </section>;

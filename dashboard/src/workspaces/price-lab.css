@@ -1,27 +1,281 @@
-.price-lab { display: grid; gap: 18px; min-width: 0; }
-.price-lab__intro { display: flex; justify-content: space-between; align-items: start; gap: 20px; }
-.price-lab__intro h3 { margin: 5px 0 8px; font-size: 1.45rem; }
-.price-lab__intro p, .price-lab__scope { margin: 0; line-height: 1.5; }
-.price-lab__controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
-.price-lab__controls label { display: grid; gap: 5px; min-width: 180px; }
-.price-lab__controls select, .price-lab__controls button { min-height: 44px; padding: 8px 12px; border: 1px solid var(--ae-border); background: var(--ae-surface-1); color: var(--ae-text); border-radius: 3px; max-width: 100%; }
-.price-lab__controls select:focus-visible, .price-lab__controls button:focus-visible, .price-lab summary:focus-visible { outline: 2px solid var(--ae-accent); outline-offset: 3px; }
-.price-lab__domains { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
-.price-lab__domains article { min-width: 0; }
-.price-lab__measurements { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 16px; margin: 0; }
-.price-lab__measurements dt { font-size: .78rem; line-height: 1.45; margin-bottom: 6px; }
-.price-lab__measurements dd { display: grid; gap: 4px; margin: 0; overflow-wrap: anywhere; }
-.price-lab__measurements dd strong { font-size: 1.25rem; }
-.price-lab__measurements dd small, .price-lab__measurements dd span { font-size: .75rem; line-height: 1.4; }
-.price-lab__chart { margin: 10px 8px; }
-.price-lab__chart figcaption { font-size: .75rem; padding: 0 8px; line-height: 1.5; }
-.price-lab__plot { height: 210px; min-width: 0; }
-.price-lab__note, .price-lab__no-trades { margin: 12px 16px; font-size: .8rem; line-height: 1.55; }
-.price-lab__no-trades { min-height: 170px; display: grid; align-content: center; text-align: center; }
-.price-lab__evidence { margin: 12px 16px; font-size: .8rem; }
-.price-lab__evidence ul { max-height: 180px; overflow: auto; }
-.price-lab summary { min-height: 44px; cursor: pointer; align-content: center; line-height: 1.5; }
-.price-lab__daily-table, .price-lab__method { border-top: 1px solid var(--ae-border-soft); padding-top: 8px; }
-.price-lab__method li, .price-lab__daily-table p { line-height: 1.6; }
-@media (max-width: 1000px) { .price-lab__domains { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 600px) { .price-lab__intro { flex-direction: column; } .price-lab__controls label { width: 100%; min-width: 0; } }
+.price-lab {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  color: var(--ae-text, #263A53);
+}
+
+.price-lab__intro {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 14px 16px;
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 8px;
+}
+
+.price-lab__intro h3 {
+  margin: 4px 0 6px;
+  font-family: var(--ae-font-display, "Bahnschrift SemiCondensed", "Barlow Condensed", "DIN Alternate", "Arial Narrow", sans-serif);
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--ae-text-hi, #12233F);
+}
+
+.price-lab__intro p,
+.price-lab__scope {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.price-lab__intro a,
+.price-lab__scope a,
+.price-lab__evidence a {
+  color: var(--ae-accent, #2457D6);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.price-lab__controls {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 8px;
+}
+
+.price-lab__controls label {
+  display: grid;
+  gap: 5px;
+  min-width: 180px;
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.price-lab__controls select,
+.price-lab__controls button {
+  min-height: 39px;
+  padding: 8px 12px;
+  border: 1px solid var(--ae-border, #8FA0AA);
+  background: var(--ae-surface-1, #FAFCFA);
+  color: var(--ae-text-hi, #12233F);
+  border-radius: 3px;
+  font-family: var(--ae-font-ui, "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif);
+  font-size: 13px;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.price-lab__controls button {
+  background: var(--ae-surface-2, #E5ECE9);
+  font-weight: 600;
+}
+
+.price-lab__controls select:focus-visible,
+.price-lab__controls button:focus-visible,
+.price-lab summary:focus-visible {
+  outline: 2px solid var(--ae-focus, #2457D6);
+  outline-offset: 2px;
+}
+
+.price-lab__scope {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 11px;
+  padding: 8px 12px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 4px;
+  color: var(--ae-text-hi, #12233F);
+}
+
+.price-lab__domains {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.price-lab__domains article {
+  min-width: 0;
+  padding: 0;
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.price-lab__domains article > header {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border-bottom: 1px solid var(--ae-border-soft, #C8D0D3);
+}
+
+.price-lab__domains article > header h3 {
+  margin: 2px 0 0;
+  color: var(--ae-text-hi, #12233F);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.price-lab__measurements {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  background: var(--ae-divider, #DCE3E5);
+  border-bottom: 1px solid var(--ae-border-soft, #C8D0D3);
+}
+
+.price-lab__measurements > div {
+  padding: 12px 14px;
+  background: var(--ae-surface-1, #FAFCFA);
+}
+
+.price-lab__measurements dt {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.4;
+  margin-bottom: 4px;
+  color: var(--ae-text-3, #526476);
+}
+
+.price-lab__measurements dd {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ae-text, #263A53);
+}
+
+.price-lab__measurements dd strong {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ae-text-hi, #12233F);
+}
+
+.price-lab__measurements dd small,
+.price-lab__measurements dd span {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.price-lab__chart {
+  margin: 12px 12px 8px;
+}
+
+.price-lab__chart figcaption {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0 4px 6px;
+  line-height: 1.4;
+  color: var(--ae-text-3, #526476);
+}
+
+.price-lab__plot {
+  height: 210px;
+  min-width: 0;
+}
+
+.price-lab__note,
+.price-lab__no-trades {
+  margin: 10px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.price-lab__no-trades {
+  min-height: 150px;
+  display: grid;
+  align-content: center;
+  text-align: center;
+  background: var(--ae-surface-3, #F3F6F4);
+  border: 1px dashed var(--ae-border-soft, #C8D0D3);
+  border-radius: 4px;
+  padding: 16px;
+}
+
+.price-lab__evidence {
+  margin: 10px 14px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ae-divider, #DCE3E5);
+  font-size: 12px;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.price-lab__evidence ul {
+  max-height: 180px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.price-lab summary {
+  min-height: 40px;
+  cursor: pointer;
+  align-content: center;
+  line-height: 1.45;
+  font-weight: 600;
+  color: var(--ae-text-hi, #12233F);
+}
+
+.price-lab__daily-table,
+.price-lab__method {
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.price-lab__method li,
+.price-lab__daily-table p {
+  line-height: 1.55;
+  font-size: 12px;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+@media (max-width: 1000px) {
+  .price-lab__domains {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .price-lab__intro {
+    flex-direction: column;
+  }
+
+  .price-lab__controls label {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .price-lab__measurements {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

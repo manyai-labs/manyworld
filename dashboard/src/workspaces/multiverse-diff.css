@@ -1,16 +1,23 @@
+/* =========================================================================
+   Multiverse — Git for Worlds & 3D City Delta Overlay
+   Civic Weather Room paired Light/Dark token styling
+   ========================================================================= */
+
 .multiverse-workspace {
   display: grid;
-  gap: 18px;
-  color: var(--ae-text);
+  gap: 14px;
+  color: var(--ae-text, #263A53);
+  min-width: 0;
 }
 
 .multiverse-card {
-  background: var(--ae-surface-1);
-  border: 1px solid var(--ae-border-soft);
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
   border-radius: 8px;
   padding: 16px 18px;
   display: grid;
   gap: 14px;
+  min-width: 0;
 }
 
 .multiverse-card__head {
@@ -20,21 +27,23 @@
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--ae-divider);
+  border-bottom: 1px solid var(--ae-divider, #DCE3E5);
 }
 
 .multiverse-card__head h3 {
   margin: 4px 0 0;
-  font-size: 18px;
-  font-weight: 620;
-  color: var(--ae-text-hi);
+  font-family: var(--ae-font-display, "Bahnschrift SemiCondensed", "Barlow Condensed", "DIN Alternate", "Arial Narrow", sans-serif);
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--ae-text-hi, #12233F);
 }
 
 .multiverse-card__sub {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--ae-text-2);
-  line-height: 1.45;
+  color: var(--ae-text-2, #4A5C6E);
+  line-height: 1.5;
   max-width: 72ch;
 }
 
@@ -49,26 +58,89 @@
   display: grid;
   gap: 5px;
   font-size: 12px;
-  color: var(--ae-text-2);
+  color: var(--ae-text-2, #4A5C6E);
 }
 
 .multiverse-field span {
-  font-family: var(--ae-font-mono);
-  font-size: 10px;
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
+  font-size: 10.5px;
+  font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--ae-text-3);
+  color: var(--ae-text-3, #526476);
 }
 
 .multiverse-field input,
 .multiverse-field select {
-  background: var(--ae-surface-2);
-  color: var(--ae-text-hi);
-  border: 1px solid var(--ae-border-soft);
-  border-radius: 4px;
-  padding: 8px 10px;
+  background: var(--ae-surface-1, #FAFCFA);
+  color: var(--ae-text-hi, #12233F);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
+  padding: 7px 10px;
   font-size: 13px;
   min-height: 36px;
+}
+
+.multiverse-field input:focus-visible,
+.multiverse-field select:focus-visible {
+  outline: 2px solid var(--ae-focus, #2457D6);
+  outline-offset: 2px;
+}
+
+.multiverse-field input::placeholder {
+  color: var(--ae-text-3, #526476);
+}
+
+.multiverse-advanced {
+  margin-top: 12px;
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
+  background: var(--ae-surface-2, #E5ECE9);
+  padding: 9px 12px;
+}
+
+.multiverse-advanced summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ae-text-hi, #12233F);
+  list-style: none;
+}
+
+.multiverse-advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.multiverse-advanced summary::before {
+  content: "▸";
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
+  color: var(--ae-accent, #2457D6);
+  margin-right: 4px;
+}
+
+.multiverse-advanced[open] summary::before {
+  content: "▾";
+}
+
+.multiverse-advanced__body {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ae-divider, #DCE3E5);
+  display: grid;
+  gap: 12px;
+}
+
+.multiverse-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ae-text, #263A53);
 }
 
 .multiverse-actions {
@@ -81,41 +153,56 @@
 .multiverse-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  border-radius: 4px;
-  padding: 8px 14px;
+  border-radius: 3px;
+  padding: 7px 14px;
   min-height: 36px;
   font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
-  border: 1px solid var(--ae-border-soft);
-  background: var(--ae-surface-2);
-  color: var(--ae-text-hi);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  background: var(--ae-surface-1, #FAFCFA);
+  color: var(--ae-text-hi, #12233F);
   text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
-.multiverse-btn--primary {
-  background: #2457D6;
-  border-color: #2457D6;
-  color: #FAFCFA;
+.multiverse-btn:hover:not(:disabled) {
+  background: var(--ae-surface-2, #E5ECE9);
+  border-color: var(--ae-accent, #2457D6);
 }
 
-.multiverse-btn--primary:hover:not(:disabled) {
-  background: #1848BC;
+.multiverse-btn:focus-visible {
+  outline: 2px solid var(--ae-focus, #2457D6);
+  outline-offset: 2px;
 }
 
+.multiverse-btn--primary,
 .multiverse-btn--overlay {
-  background: #12233F;
-  border-color: #B7D64A;
-  color: #FAFCFA;
+  min-height: 39px;
+  background: var(--ae-accent, #2457D6);
+  border-color: var(--ae-accent, #2457D6);
+  color: var(--ae-accent-ink, #FAFCFA);
 }
 
+.multiverse-btn--primary:hover:not(:disabled),
 .multiverse-btn--overlay:hover:not(:disabled) {
-  background: #1a3258;
+  background: var(--ae-accent-hover, #1848BC);
+  border-color: var(--ae-accent-hover, #1848BC);
+  color: var(--ae-accent-ink, #FAFCFA);
+}
+
+.multiverse-btn--overlay .multiverse-mono {
+  color: inherit;
+  opacity: 0.92;
 }
 
 .multiverse-btn:disabled {
-  opacity: 0.55;
+  background: var(--ae-disabled-bg, #EAEFED);
+  border-color: var(--ae-border-soft, #C8D0D3);
+  color: var(--ae-disabled-ink, #647485);
   cursor: not-allowed;
 }
 
@@ -126,18 +213,21 @@
 }
 
 .multiverse-branch-chip {
-  background: var(--ae-surface-2);
-  border: 1px solid var(--ae-divider);
-  border-radius: 6px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-left: 3px solid transparent;
+  border-radius: 3px;
   padding: 10px 12px;
   display: grid;
   gap: 4px;
   font-size: 12px;
+  color: var(--ae-text, #263A53);
 }
 
 .multiverse-branch-chip--selected {
-  border-color: #2457D6;
-  box-shadow: inset 3px 0 0 #2457D6;
+  background: var(--ae-wash-accent, #EAF0FC);
+  border-color: var(--ae-accent, #2457D6);
+  border-left-color: var(--ae-accent, #2457D6);
 }
 
 .multiverse-branch-chip__top {
@@ -148,15 +238,15 @@
 }
 
 .multiverse-branch-chip__top strong {
-  color: var(--ae-text-hi);
+  color: var(--ae-text-hi, #12233F);
   font-size: 13px;
 }
 
 .multiverse-mono {
-  font-family: var(--ae-font-mono);
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: var(--ae-text-2);
+  color: var(--ae-text-3, #526476);
 }
 
 .multiverse-fork-grid {
@@ -172,56 +262,69 @@
 }
 
 .multiverse-kpi {
-  background: var(--ae-surface-2);
-  border: 1px solid var(--ae-divider);
-  border-radius: 6px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
   padding: 10px 12px;
   display: grid;
   gap: 4px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.multiverse-kpi:hover {
+  background: var(--ae-surface-3, #F3F6F4);
 }
 
 .multiverse-kpi--active {
-  border-color: #2457D6;
+  background: var(--ae-wash-accent, #EAF0FC);
+  border-color: var(--ae-accent, #2457D6);
+}
+
+.multiverse-kpi:focus-visible {
+  outline: 2px solid var(--ae-focus, #2457D6);
+  outline-offset: 2px;
 }
 
 .multiverse-kpi__label {
-  font-family: var(--ae-font-mono);
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
   font-size: 10px;
+  font-weight: 650;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--ae-text-3);
+  color: var(--ae-text-3, #526476);
 }
 
 .multiverse-kpi__delta {
-  font-size: 17px;
+  font-family: var(--ae-font-display, "Bahnschrift SemiCondensed", "Barlow Condensed", "DIN Alternate", "Arial Narrow", sans-serif);
+  font-size: 19px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  color: var(--ae-text-hi);
+  color: var(--ae-text-hi, #12233F);
 }
 
 .multiverse-kpi__delta--improved {
-  color: var(--ae-pos, #5a8510);
+  color: var(--ae-pos, #6A8418);
 }
 
 .multiverse-kpi__delta--distressed {
-  color: var(--ae-neg, #E44732);
+  color: var(--ae-ink-neg, #8F1F12);
 }
 
 .multiverse-kpi__pair {
-  font-family: var(--ae-font-mono);
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
   font-size: 11px;
-  color: var(--ae-text-2);
+  color: var(--ae-text-2, #4A5C6E);
   font-variant-numeric: tabular-nums;
 }
 
 .multiverse-chart-wrap {
   width: 100%;
   height: 260px;
-  background: var(--ae-surface-2);
-  border: 1px solid var(--ae-divider);
-  border-radius: 6px;
+  background: var(--ae-surface-1, #FAFCFA);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
   padding: 12px 10px 6px 4px;
 }
 
@@ -232,12 +335,24 @@
 }
 
 .multiverse-divergence-box {
-  background: var(--ae-surface-2);
-  border: 1px solid var(--ae-divider);
-  border-radius: 6px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
   padding: 12px;
   display: grid;
   gap: 6px;
+}
+
+.multiverse-divergence-box strong {
+  color: var(--ae-text-hi, #12233F);
+}
+
+.multiverse-fate-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .multiverse-fate-pill {
@@ -245,55 +360,61 @@
   align-items: center;
   padding: 2px 8px;
   border-radius: 3px;
-  font-family: var(--ae-font-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
   font-weight: 650;
+  white-space: nowrap;
 }
 
 .multiverse-fate-pill--improved {
-  background: rgba(183, 214, 74, 0.22);
-  border: 1px solid #88a620;
-  color: var(--ae-pos, #5a8510);
+  background: var(--ae-wash-pos, #EDF5D1);
+  border: 1px solid var(--ae-pos, #6A8418);
+  color: var(--ae-ink-pos, #12233F);
 }
 
 .multiverse-fate-pill--distressed {
-  background: rgba(228, 71, 50, 0.16);
-  border: 1px solid #E44732;
-  color: var(--ae-neg, #E44732);
+  background: var(--ae-wash-neg, #FCECE9);
+  border: 1px solid var(--ae-neg, #E44732);
+  color: var(--ae-ink-neg, #8F1F12);
+}
+
+.multiverse-fate-pill--changed {
+  background: var(--ae-wash-accent, #EAF0FC);
+  border: 1px solid var(--ae-accent, #2457D6);
+  color: var(--ae-text-hi, #12233F);
 }
 
 .multiverse-fate-pill--unchanged {
-  background: rgba(101, 120, 136, 0.14);
-  border: 1px solid var(--ae-divider);
-  color: var(--ae-text-2);
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  color: var(--ae-text-2, #4A5C6E);
 }
 
 .multiverse-filter-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  align-items: center;
-  justify-content: space-between;
+  align-items: flex-end;
+  justify-content: flex-end;
 }
 
 .multiverse-notice {
-  background: var(--ae-surface-2);
-  border: 1px solid var(--ae-border-soft);
-  border-radius: 6px;
+  background: var(--ae-surface-2, #E5ECE9);
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
   padding: 12px 14px;
   font-size: 13px;
-  color: var(--ae-text-2);
+  color: var(--ae-text, #263A53);
 }
 
 .multiverse-error {
-  background: rgba(228, 71, 50, 0.12);
-  border: 1px solid #E44732;
-  border-radius: 6px;
+  background: var(--ae-wash-neg, #FCECE9);
+  border: 1px solid var(--ae-neg, #E44732);
+  border-radius: 3px;
   padding: 10px 14px;
   font-size: 13px;
-  color: var(--ae-neg, #E44732);
+  color: var(--ae-ink-neg, #8F1F12);
 }
 
 .city-delta-banner {
@@ -304,10 +425,10 @@
   gap: 10px;
   padding: 10px 14px;
   margin-bottom: 10px;
-  border-radius: 6px;
-  background: #12233F;
-  color: #FAFCFA;
-  border: 1px solid #2457D6;
+  border-radius: 8px;
+  background: var(--ae-header-bg, #12233F);
+  color: var(--ae-header-ink, #FAFCFA);
+  border: 1px solid var(--ae-accent, #2457D6);
   font-size: 13px;
 }
 
@@ -315,13 +436,25 @@
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
-  font-family: var(--ae-font-mono);
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
-.city-delta-banner__counts .improved { color: #B7D64A; }
-.city-delta-banner__counts .distressed { color: #ff8c7a; }
-.city-delta-banner__counts .unchanged { color: #c8d0d3; }
+.city-delta-banner__counts .improved {
+  color: var(--ae-pos-dot, #B7D64A);
+  white-space: nowrap;
+}
+
+.city-delta-banner__counts .distressed {
+  color: #FFB0A6;
+  white-space: nowrap;
+}
+
+.city-delta-banner__counts .unchanged {
+  color: var(--ae-header-muted, #B8C7D9);
+  white-space: nowrap;
+}
 
 .city-delta-banner__actions {
   display: flex;
@@ -331,14 +464,27 @@
 
 .city-delta-banner__actions button,
 .city-delta-banner__actions a {
-  border: 1px solid rgba(250, 252, 250, 0.35);
+  border: 1px solid var(--ae-header-rule, rgba(250, 252, 250, 0.3));
   background: rgba(250, 252, 250, 0.1);
-  color: #FAFCFA;
-  border-radius: 4px;
+  color: var(--ae-header-ink, #FAFCFA);
+  border-radius: 3px;
   padding: 5px 10px;
   font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
+}
+
+.city-delta-banner__actions button:hover,
+.city-delta-banner__actions a:hover {
+  background: rgba(250, 252, 250, 0.18);
+}
+
+.city-delta-banner__actions button:focus-visible,
+.city-delta-banner__actions a:focus-visible {
+  outline: 2px solid var(--ae-focus, #8BB1FF);
+  outline-offset: 2px;
 }
 
 @media (max-width: 640px) {

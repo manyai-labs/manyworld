@@ -45,18 +45,53 @@ function PriceValue({ observation, currency, unit }: { observation: Observation;
 function ExecutionChart({ points, domain, currency }: { points: Point[]; domain: "goods" | "equity"; currency: string }) {
   const key = domain === "goods" ? "goods_vwap" : "equity_vwap";
   const label = domain === "goods" ? "Goods" : "Equity";
+  const stroke = domain === "goods" ? "var(--ae-accent, #2457D6)" : "var(--ae-neg, #E44732)";
   if (!points.some(point => point[key] !== null)) return <p className="price-lab__no-trades">No {label.toLowerCase()} executions to plot in this window.</p>;
   return <figure className="price-lab__chart">
     <figcaption>{label} daily execution VWAP · {currency} cents / {domain === "goods" ? "product unit" : "share"}</figcaption>
     <div className="price-lab__plot" aria-label={`${label} daily execution prices`}>
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={points} margin={{ top: 12, right: 16, left: 6, bottom: 6 }} accessibilityLayer>
-          <CartesianGrid stroke="var(--ae-border-soft)" strokeDasharray="3 3" />
-          <XAxis dataKey="tick" name="Tick" tick={{ fill: "var(--ae-text-2)", fontSize: 11 }} />
-          <YAxis width={55} tick={{ fill: "var(--ae-text-2)", fontSize: 11 }} domain={[0, "auto"]} />
-          <Tooltip labelFormatter={tick => `Tick ${tick}`} formatter={value => [priceNumber(value), `${currency} cents`]} />
-          <Line dataKey={key} name={`${label} VWAP`} stroke="var(--ae-accent)" strokeWidth={2}
-            dot={{ r: 3 }} connectNulls={false} isAnimationActive={false} />
+          <CartesianGrid stroke="var(--ae-border-soft, #C8D0D3)" strokeDasharray="3 3" />
+          <XAxis
+            dataKey="tick"
+            name="Tick"
+            tick={{ fill: "var(--ae-text-3, #526476)", fontSize: 11, fontFamily: "var(--ae-font-mono)" }}
+            axisLine={{ stroke: "var(--ae-border-soft, #C8D0D3)" }}
+            tickLine={{ stroke: "var(--ae-border-soft, #C8D0D3)" }}
+          />
+          <YAxis
+            width={55}
+            tick={{ fill: "var(--ae-text-3, #526476)", fontSize: 11, fontFamily: "var(--ae-font-mono)" }}
+            axisLine={{ stroke: "var(--ae-border-soft, #C8D0D3)" }}
+            tickLine={{ stroke: "var(--ae-border-soft, #C8D0D3)" }}
+            domain={[0, "auto"]}
+          />
+          <Tooltip
+            labelFormatter={tick => `Tick ${tick}`}
+            formatter={value => [priceNumber(value), `${currency} cents`]}
+            contentStyle={{
+              backgroundColor: "var(--ae-surface-1, #FAFCFA)",
+              borderColor: "var(--ae-border, #8FA0AA)",
+              borderRadius: "3px",
+              color: "var(--ae-text-hi, #12233F)",
+              fontSize: "12px",
+            }}
+            labelStyle={{
+              color: "var(--ae-text-2, #4A5C6E)",
+              fontFamily: "var(--ae-font-mono)",
+              fontSize: "11px",
+            }}
+          />
+          <Line
+            dataKey={key}
+            name={`${label} VWAP`}
+            stroke={stroke}
+            strokeWidth={2}
+            dot={{ r: 3, fill: stroke, stroke: "var(--ae-surface-1, #FAFCFA)", strokeWidth: 1 }}
+            connectNulls={false}
+            isAnimationActive={false}
+          />
         </LineChart>
       </ResponsiveContainer>
     </div>

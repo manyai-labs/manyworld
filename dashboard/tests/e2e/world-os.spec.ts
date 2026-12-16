@@ -1204,9 +1204,8 @@ test("graph and semantic table share keyboard selection with reduced motion", as
   await proposalNode.focus();
   await expect(proposalNode).toHaveCSS("outline-style", "solid");
   await expect(proposalNode).toHaveCSS("outline-width", "2px");
-  await expect(proposalNode).toHaveCSS("outline-color", /* --ae-accent. The token layer replaced civic-cobalt #2457d6 with #6ea8ff,
-       which tokens.css records at 7.54:1 — a deliberate contrast raise, not drift. */
-      "rgb(110, 168, 255)");
+  await expect(proposalNode).toHaveCSS("outline-color", /* --ae-accent: Civic Weather Room daylit Blueprint Cobalt #2457D6 */
+      "rgb(36, 87, 214)");
   await page.keyboard.press("Enter");
   await expect(page.locator(".world-os-semantic-panel tr.selected")).toContainText("buy_goods");
   await page.getByRole("button", { name: "Zoom in" }).click();
@@ -1237,9 +1236,31 @@ test("command navigation, tick travel, and rail controls stay interactive", asyn
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
   await expect(command).toBeVisible();
   await expect(command.getByRole("group", { name: "Routes" })).toBeVisible();
-  /* Ten destinations: including Season Broadcast; the city renderers share one workspace. */
-  await expect(command.getByRole("option")).toHaveCount(10);
-  const commandSearch = command.getByPlaceholder("Search routes, people, firms, events…");
+  /* Fourteen canonical destinations: Civic Atlas, Deep dives, and Research & operations (incl. Economy, Operations, Multiverse, Counterfactual Studio). */
+  await expect(command.getByRole("option")).toHaveCount(14);
+  for (const routeName of ["Economy", "Operations", "Multiverse", "Counterfactual Studio"]) {
+    await expect(command.getByRole("option", { name: new RegExp(`^${routeName}\\b`) })).toBeVisible();
+  }
+  await page.keyboard.press("Escape");
+
+  for (const [routeName, urlPattern] of [
+    ["Economy", /\/economy(?:\?|$)/],
+    ["Operations", /\/operations(?:\?|$)/],
+    ["Multiverse", /\/multiverse(?:\?|$)/],
+    ["Counterfactual Studio", /\/counterfactual-studio(?:\?|$)/],
+  ] as const) {
+    await page.keyboard.press("Control+K");
+    const routePalette = page.getByRole("dialog", { name: "Navigate and inspect" });
+    await routePalette.getByPlaceholder("Search routes, people, firms, events…").fill(routeName);
+    await routePalette.getByRole("option", { name: new RegExp(`^${routeName}\\b`) }).click();
+    await expect(page).toHaveURL(urlPattern);
+    await page.getByRole("button", { name: "Back to City · Esc" }).click();
+    await expect(page).toHaveURL(/\/world(?:\?|$)/);
+  }
+
+  await page.keyboard.press("Control+K");
+  const commCommand = page.getByRole("dialog", { name: "Navigate and inspect" });
+  const commandSearch = commCommand.getByPlaceholder("Search routes, people, firms, events…");
   await commandSearch.fill("communications");
   await commandSearch.press("Enter");
   await expect(page).toHaveURL(/news-communications/);

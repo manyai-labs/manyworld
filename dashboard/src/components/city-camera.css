@@ -1,33 +1,166 @@
+/* Compact Map-Edge Camera Strip & Atlas Geometry */
 .city-camera {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   align-items: center;
-  gap: .35rem;
+  gap: 2px;
   min-width: 0;
   margin: 0;
-  padding: .45rem .65rem;
-  border: 0;
-}
-.city-camera button, .city-follow button {
-  min-height: 36px;
-  min-width: 36px;
-  padding: .3rem .6rem;
-  border: 1px solid var(--ops-rule, #647887);
+  padding: 3px;
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
   border-radius: 3px;
-  background: var(--ae-surface-2, #eef2f0);
-  color: var(--ae-text-hi, #12233f);
-  cursor: pointer;
-  font: inherit;
-  font-size: .75rem;
+  background: var(--ae-surface-1, #FAFCFA);
 }
-.city-camera button:disabled, .city-follow button:disabled { opacity: .5; cursor: default; }
-.city-camera button:focus-visible, .city-follow button:focus-visible { outline: 2px solid #d2a351; outline-offset: 2px; }
-.city-follow { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; padding: .35rem .65rem; font-size: .75rem; }
-.city-follow p { margin: 0; }
-.city-follow button[aria-pressed="true"] { border-color: #d2a351; }
-.city-atlas-viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: pan-y; }
-.city-atlas-viewport:active { cursor: grabbing; }
-.city-atlas-plane { position: absolute; inset: 0; transform-origin: 0 0; }
+
+.city-camera__sep {
+  display: inline-block;
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--ae-border-soft, #C8D0D3);
+  flex-shrink: 0;
+}
+
+.city-camera button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ae-text-hi, #12233F);
+  cursor: pointer;
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.city-camera button:hover:not(:disabled) {
+  background: var(--ae-surface-2, #E5ECE9);
+  border-color: var(--ae-border-soft, #C8D0D3);
+}
+
+.city-camera button:disabled {
+  opacity: 1;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ae-disabled-ink, #647485);
+  cursor: not-allowed;
+}
+
+.city-camera button:focus-visible,
+.city-follow button:focus-visible {
+  outline: 2px solid var(--ae-focus, #2457D6);
+  outline-offset: 2px;
+}
+
+/* Follow Control in Evidence Lens Header */
+.city-follow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  font-size: 11.5px;
+}
+
+.city-follow.is-following {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex: 1 0 100%;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ae-divider, #DCE3E5);
+}
+
+.city-follow button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
+  background: var(--ae-surface-1, #FAFCFA);
+  color: var(--ae-text-hi, #12233F);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.city-follow button:hover:not(:disabled) {
+  background: var(--ae-surface-2, #E5ECE9);
+  border-color: var(--ae-border, #8FA0AA);
+}
+
+.city-follow button[aria-pressed="true"] {
+  background: var(--ae-wash-accent, #EAF0FC);
+  border-color: var(--ae-accent, #2457D6);
+  color: var(--ae-accent, #2457D6);
+}
+
+.city-follow button:disabled {
+  opacity: 1;
+  background: var(--ae-disabled-bg, #EAEFED);
+  border-color: var(--ae-divider, #DCE3E5);
+  color: var(--ae-disabled-ink, #647485);
+  cursor: not-allowed;
+}
+
+.city-follow p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.city-follow:has(button[aria-pressed="false"]) p {
+  display: none;
+}
+
+.city-follow.is-following p {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 3px;
+  background: var(--ae-wash-accent, #EAF0FC);
+  color: var(--ae-text-hi, #12233F);
+  font-family: var(--ae-font-ui, "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* Atlas Viewport Panning & Screen-Space Marker Scaling */
+.city-atlas-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.city-atlas-viewport:active {
+  cursor: grabbing;
+}
+
+.city-atlas-plane {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+}
+
 .city-atlas-plane .civic-city__agent,
 .city-atlas-plane .civic-city__firm,
 .city-atlas-plane .civic-city__place,
@@ -36,27 +169,101 @@
   transform: translate(-50%, -50%) scale(var(--city-camera-inverse));
   transition: box-shadow 140ms ease;
 }
+
 /* Markers are packed in screen space so co-located objects retain separate
    click targets. Their canonical world coordinates remain unchanged. */
-.city-atlas-plane .civic-city__place { pointer-events: auto; z-index: 2; width: 28px; height: 28px; }
-.city-atlas-plane .civic-city__firm { min-height: 28px; clip-path: none; }
-.city-atlas-plane .civic-city__agent { min-width: 28px; min-height: 28px; }
-.city-atlas-plane .civic-city__place:is(:hover, :focus-visible, .is-selected) { z-index: 9; }
+.city-atlas-plane .civic-city__place {
+  pointer-events: auto;
+  z-index: 2;
+  width: 28px;
+  height: 28px;
+}
+
+.city-atlas-plane .civic-city__firm {
+  min-height: 28px;
+  clip-path: none;
+}
+
+.city-atlas-plane .civic-city__agent {
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.city-atlas-plane .civic-city__place:is(:hover, :focus-visible, .is-selected) {
+  z-index: 9;
+}
+
 .city-atlas-plane .civic-city__agent:is(:hover, .is-selected) {
   transform: translate(-50%, -50%) scale(calc(var(--city-camera-inverse) * 1.28));
 }
+
 .city-atlas-plane .civic-city__district-label {
-  transform: scale(var(--city-camera-inverse)); transform-origin: top left;
+  transform: scale(var(--city-camera-inverse));
+  transform-origin: top left;
 }
-.city-atlas-plane .civic-city__construction > span { display: none; }
-.city-atlas-plane .civic-city__construction:is(:hover, :focus-visible, .is-selected) > span { display: block; }
-.civic-city__map-field { overflow: hidden; }
-.recorded-day .live-city__field { transform-origin: 0 0; background: transparent; transition: none; }
-.recorded-day .live-city--embedded[data-beat="morning"] { background-color: var(--ae-city-sky-morning); }
-.recorded-day .live-city--embedded[data-beat="evening"] { background-color: var(--ae-city-sky-evening); }
+
+.city-atlas-plane .civic-city__construction > span {
+  display: none;
+}
+
+.city-atlas-plane .civic-city__construction:is(:hover, :focus-visible, .is-selected) > span {
+  display: block;
+}
+
+.civic-city__map-field {
+  overflow: hidden;
+}
+
+.recorded-day .live-city__field {
+  transform-origin: 0 0;
+  background: transparent;
+  transition: none;
+}
+
+.recorded-day .live-city--embedded[data-beat="morning"] {
+  background-color: var(--ae-city-sky-morning);
+}
+
+.recorded-day .live-city--embedded[data-beat="evening"] {
+  background-color: var(--ae-city-sky-evening);
+}
+
 .recorded-day .live-city__lockon-plate,
-.recorded-day .live-city__territory { scale: var(--recorded-camera-inverse, 1); transform-origin: top left; }
-.recorded-day__follow-status { margin: .2rem .65rem; font-size: .75rem; }
+.recorded-day .live-city__territory {
+  scale: var(--recorded-camera-inverse, 1);
+  transform-origin: top left;
+}
+
+.recorded-day__follow-status {
+  margin: 4px 12px;
+  font-size: 11.5px;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
 @media (max-width: 600px) {
-  .city-camera button, .city-follow button { min-height: 44px; min-width: 44px; }
+  .civic-city__map-field .city-camera,
+  .recorded-day .city-camera {
+    display: grid;
+    grid-template-columns: repeat(4, 44px);
+    gap: 2px;
+    padding: 2px;
+  }
+
+  .civic-city__map-field .city-camera__sep,
+  .recorded-day .city-camera__sep {
+    display: none;
+  }
+
+  .city-camera button {
+    min-height: 44px;
+    min-width: 44px;
+    width: 44px;
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .city-follow button {
+    min-height: 44px;
+    padding: 6px 12px;
+  }
 }

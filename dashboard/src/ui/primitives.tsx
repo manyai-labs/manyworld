@@ -36,7 +36,7 @@ export function Badge({
   children, tone = "neutral", title,
 }: {
   children: ReactNode;
-  tone?: "neutral" | "accent" | "pos" | "caution" | "neg";
+  tone?: "neutral" | "accent" | "pos" | "caution" | "neg" | "cyan";
   title?: string;
 }) {
   return <span className={`ae-badge ae-badge--${tone}`} title={title}>{children}</span>;
@@ -102,7 +102,7 @@ export function Button({
   pressed?: boolean;
   disabled?: boolean;
   size?: "sm" | "md";
-  variant?: "solid" | "quiet";
+  variant?: "solid" | "quiet" | "primary" | "danger";
   title?: string;
   type?: "button" | "submit";
   ariaLabel?: string;

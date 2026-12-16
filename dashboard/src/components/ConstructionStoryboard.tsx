@@ -34,66 +34,59 @@ type ConstructionStageArtProps = {
 
 export function ConstructionStageArt({ stage, compact = false }: ConstructionStageArtProps) {
   const rawId = useId().replaceAll(":", "");
-  const roofId = `roof-${rawId}`;
-  const wallId = `wall-${rawId}`;
-  const glowId = `glow-${rawId}`;
+  const gridId = `grid-${rawId}`;
   const hasFoundation = stage !== "site";
   const hasFrame = ["frame", "shell", "completed"].includes(stage);
   const hasShell = ["shell", "completed"].includes(stage);
   const isComplete = stage === "completed";
 
   return <svg
-    className={`world-os-construction-art${compact ? " world-os-construction-art--compact" : ""}`}
+    className={`cw-construction-art${compact ? " cw-construction-art--compact" : ""}`}
+    style={{ display: "block", width: "100%", height: compact ? "58px" : "152px" }}
     viewBox="0 0 240 170"
     role="img"
     aria-label={`${stage} construction geometry`}
   >
     <defs>
-      <linearGradient id={roofId} x1="0" y1="0" x2="1" y2="1">
-        <stop stopColor="#60727b" /><stop offset="1" stopColor="#263740" />
-      </linearGradient>
-      <linearGradient id={wallId} x1="0" y1="0" x2="0" y2="1">
-        <stop stopColor="#dbc7a7" /><stop offset="1" stopColor="#8d7a62" />
-      </linearGradient>
-      <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-        <stop stopColor="#27d7dc" stopOpacity=".24" /><stop offset="1" stopColor="#27d7dc" stopOpacity="0" />
-      </radialGradient>
+      <pattern id={gridId} width="16" height="16" patternUnits="userSpaceOnUse">
+        <path d="M 16 0 L 0 0 0 16" fill="none" stroke="var(--ae-border-soft, #C8D0D3)" strokeWidth="0.6" opacity="0.55" />
+      </pattern>
     </defs>
-    <ellipse cx="120" cy="128" rx="105" ry="35" fill={`url(#${glowId})`} />
-    <path d="M19 117l94-53 109 56-97 46z" fill="#182725" stroke="#33504b" strokeWidth="2" />
-    <path d="M35 117l79-43 90 46-81 37z" fill="#263533" stroke="#49615d" />
-    <path d="M41 111l75-38 80 41-75 35z" fill="none" stroke="#5b7771" strokeDasharray="4 5" opacity={stage === "site" ? 1 : .35} />
+    <rect width="240" height="170" fill="var(--ae-surface-2, #E5ECE9)" />
+    <rect width="240" height="170" fill={`url(#${gridId})`} />
+    <path d="M19 117l94-53 109 56-97 46z" fill="var(--ae-surface-1, #FAFCFA)" stroke="var(--ae-border, #8FA0AA)" strokeWidth="1.5" />
+    <path d="M35 117l79-43 90 46-81 37z" fill="var(--ae-surface-3, #F3F6F4)" stroke="var(--ae-border-soft, #C8D0D3)" strokeWidth="1" />
+    <path d="M41 111l75-38 80 41-75 35z" fill="none" stroke="var(--ae-border, #8FA0AA)" strokeDasharray="4 4" opacity={stage === "site" ? 1 : .45} />
     {stage === "site" && <>
-      <path d="M66 113l52-27 55 29-53 25z" fill="#1c3736" stroke="#2ed7da" strokeWidth="2" strokeDasharray="6 4" />
-      <path d="M118 86v54M66 113l107 2" stroke="#2ed7da" strokeWidth="1" opacity=".45" />
-      <circle cx="119" cy="113" r="7" fill="#2ed7da" opacity=".75" />
+      <path d="M66 113l52-27 55 29-53 25z" fill="var(--ae-wash-cyan, #E4F4F4)" stroke="var(--ae-cyan, #48AEB0)" strokeWidth="2" strokeDasharray="6 4" />
+      <path d="M118 86v54M66 113l107 2" stroke="var(--ae-cyan, #48AEB0)" strokeWidth="1" opacity=".65" />
+      <circle cx="119" cy="113" r="6" fill="var(--ae-cyan, #48AEB0)" />
     </>}
     {hasFoundation && <>
-      <path d="M64 119l55-30 58 30-57 28z" fill="#858a82" stroke="#c8c7b9" strokeWidth="2" />
-      <path d="M64 119v8l56 29 57-29v-8l-57 28z" fill="#4e5653" />
-      <path d="M74 117l45-23 47 24-46 23z" fill="#b8b3a4" stroke="#73786f" />
-      <path d="M91 107v29M119 94v47M145 107v28M74 117l92 1" stroke="#6f756d" strokeWidth="1" />
+      <path d="M64 119l55-30 58 30-57 28z" fill="var(--ae-surface-2, #E5ECE9)" stroke="var(--ae-text-3, #526476)" strokeWidth="1.5" />
+      <path d="M64 119v8l56 29 57-29v-8l-57 28z" fill="var(--ae-border, #8FA0AA)" />
+      <path d="M74 117l45-23 47 24-46 23z" fill="var(--ae-surface-1, #FAFCFA)" stroke="var(--ae-border, #8FA0AA)" />
+      <path d="M91 107v29M119 94v47M145 107v28M74 117l92 1" stroke="var(--ae-border-soft, #C8D0D3)" strokeWidth="1" />
     </>}
-    {hasFrame && <g fill="none" stroke="#d99646" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round">
+    {hasFrame && <g fill="none" stroke="var(--ae-caution, #B4690E)" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M75 117V68M119 141V88M166 118V67" />
       <path d="M75 68l44-24 47 23-47 22zM75 92l44-24 47 23M75 117l44-29 47 30" />
       <path d="M85 63l34-31 37 31M119 32v56" />
-      <path d="M87 111V80M101 104V72M136 103V72M151 111V80" strokeWidth="2.5" />
+      <path d="M87 111V80M101 104V72M136 103V72M151 111V80" strokeWidth="2.2" />
     </g>}
     {hasShell && <>
-      <path d="M75 69l44 21v51l-44-23z" fill={`url(#${wallId})`} stroke="#e0d2b8" />
-      <path d="M119 90l47-23v51l-47 23z" fill="#9b896f" stroke="#d0bea0" />
-      <path d="M75 69l44-37 47 35-47 23z" fill={`url(#${roofId})`} stroke="#9eabb1" strokeWidth="2" />
-      <path d="M84 83l23 11v17L84 100zM132 91l21-10v18l-21 10z" fill="#223d48" stroke="#73b6c4" />
-      <path d="M103 132v-24l14 7v23" fill="#5c493c" />
+      <path d="M75 69l44 21v51l-44-23z" fill="var(--ae-surface-1, #FAFCFA)" stroke="var(--ae-border, #8FA0AA)" strokeWidth="1.4" />
+      <path d="M119 90l47-23v51l-47 23z" fill="var(--ae-surface-2, #E5ECE9)" stroke="var(--ae-border, #8FA0AA)" strokeWidth="1.4" />
+      <path d="M75 69l44-37 47 35-47 23z" fill="var(--ae-accent, #2457D6)" fillOpacity=".86" stroke="var(--ae-text-hi, #12233F)" strokeWidth="1.5" />
+      <path d="M84 83l23 11v17L84 100zM132 91l21-10v18l-21 10z" fill="var(--ae-wash-accent, #EAF0FC)" stroke="var(--ae-accent, #2457D6)" strokeWidth="1.2" />
+      <path d="M103 132v-24l14 7v23" fill="var(--ae-text-2, #4A5C6E)" />
     </>}
     {isComplete && <>
-      <path d="M73 69l46-39 50 37-3 5-47-34-43 36z" fill="#222f37" />
-      <path d="M77 119l42 22 47-23v8l-47 24-42-22z" fill="#725e48" opacity=".7" />
-      <g fill="#72d4c6"><circle cx="55" cy="111" r="9" /><circle cx="181" cy="109" r="10" /></g>
-      <g fill="#425f43"><path d="M55 93l-15 20h30z" /><path d="M181 88l-17 24h34z" /></g>
-      <g stroke="#263b2c" strokeWidth="4"><path d="M55 111v24M181 109v25" /></g>
-      <path d="M123 146l17 9-28 13-17-9z" fill="#676c65" />
+      <path d="M73 69l46-39 50 37-3 5-47-34-43 36z" fill="var(--ae-text-hi, #12233F)" opacity=".85" />
+      <path d="M77 119l42 22 47-23v8l-47 24-42-22z" fill="var(--ae-border, #8FA0AA)" opacity=".7" />
+      <g fill="var(--ae-pos-dot, #B7D64A)" stroke="var(--ae-pos, #6A8418)" strokeWidth="1.2"><circle cx="55" cy="111" r="8" /><circle cx="181" cy="109" r="9" /></g>
+      <g stroke="var(--ae-text-2, #4A5C6E)" strokeWidth="3" strokeLinecap="round"><path d="M55 119v16M181 118v16" /></g>
+      <path d="M123 146l17 9-28 13-17-9z" fill="var(--ae-border-soft, #C8D0D3)" stroke="var(--ae-border, #8FA0AA)" strokeWidth="1" />
     </>}
   </svg>;
 }
@@ -105,25 +98,135 @@ type ConstructionStoryboardProps = {
 
 export function ConstructionStoryboard({ stage, lifecycle }: ConstructionStoryboardProps) {
   const activeIndex = constructionStageIndex(stage);
-  return <section className="world-os-construction-storyboard" aria-label="Construction storyboard">
-    <header>
+  return <section
+    className="cw-construction-storyboard"
+    style={{
+      display: "grid",
+      gap: "12px",
+      color: "var(--ae-text, #263A53)",
+    }}
+    aria-label="Construction storyboard"
+  >
+    <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
       <div>
-        <p className="world-os-kicker">Stored work geometry</p>
-        <h3>Construction storyboard</h3>
+        <p
+          className="world-os-kicker"
+          style={{ margin: 0, fontFamily: "var(--ae-font-mono)", fontSize: "10px", letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}
+        >
+          Stored work geometry
+        </p>
+        <h3 style={{ margin: "2px 0 0", fontSize: "14px", fontWeight: 700, color: "var(--ae-text-hi, #12233F)" }}>
+          Construction storyboard
+        </h3>
       </div>
-      <span>{activeIndex < 0 ? `Lifecycle: ${lifecycle}` : `Current: ${CONSTRUCTION_STAGES[activeIndex].label}`}</span>
+      <span
+        className="cw-pill cw-pill--accent"
+        style={{
+          padding: "2px 7px",
+          borderRadius: "3px",
+          fontFamily: "var(--ae-font-mono)",
+          fontSize: "10px",
+          fontWeight: 600,
+          whiteSpace: "nowrap",
+          background: activeIndex >= 0 ? "var(--ae-wash-accent, #EAF0FC)" : "var(--ae-surface-2, #E5ECE9)",
+          color: activeIndex >= 0 ? "var(--ae-accent, #2457D6)" : "var(--ae-text-2, #4A5C6E)",
+          border: `1px solid ${activeIndex >= 0 ? "var(--ae-accent, #2457D6)" : "var(--ae-border-soft, #C8D0D3)"}`,
+        }}
+      >
+        {activeIndex < 0 ? `Lifecycle: ${lifecycle}` : `Current: ${CONSTRUCTION_STAGES[activeIndex].label}`}
+      </span>
     </header>
-    <div className="world-os-construction-stage-grid">
+
+    <div
+      style={{
+        display: "grid",
+        gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+        gap: "4px",
+        padding: "8px",
+        borderRadius: "3px",
+        background: "var(--ae-surface-2, #E5ECE9)",
+        border: "1px solid var(--ae-border-soft, #C8D0D3)",
+      }}
+      aria-hidden="true"
+    >
       {CONSTRUCTION_STAGES.map((item, index) => {
         const state = activeIndex < 0 ? "future" : index < activeIndex ? "passed" : index === activeIndex ? "current" : "future";
-        return <article key={item.key} className={`world-os-construction-stage is-${state}`} data-stage={item.key}>
-          <strong>{item.label}</strong>
-          <ConstructionStageArt stage={item.key} compact />
-          <span aria-hidden="true" />
-          <small>{state === "passed" ? "Observed" : state === "current" ? "Current stage" : "Not reached"}</small>
+        const barColor = state === "passed"
+          ? "var(--ae-text-hi, #12233F)"
+          : state === "current"
+            ? "var(--ae-accent, #2457D6)"
+            : "var(--ae-border-soft, #C8D0D3)";
+        return <div key={item.key} style={{ height: "6px", borderRadius: "2px", background: barColor }} />;
+      })}
+    </div>
+
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "8px" }}>
+      {CONSTRUCTION_STAGES.map((item, index) => {
+        const state = activeIndex < 0 ? "future" : index < activeIndex ? "passed" : index === activeIndex ? "current" : "future";
+        const isCurrent = state === "current";
+        const isPassed = state === "passed";
+        return <article
+          key={item.key}
+          data-stage={item.key}
+          style={{
+            display: "grid",
+            gap: "6px",
+            minWidth: 0,
+            padding: "8px",
+            borderRadius: "4px",
+            background: isCurrent
+              ? "var(--ae-wash-accent, #EAF0FC)"
+              : isPassed
+                ? "var(--ae-surface-3, #F3F6F4)"
+                : "var(--ae-surface-1, #FAFCFA)",
+            border: `1px solid ${isCurrent ? "var(--ae-accent, #2457D6)" : "var(--ae-border-soft, #C8D0D3)"}`,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px" }}>
+            <strong
+              style={{
+                fontFamily: "var(--ae-font-mono)",
+                fontSize: "10px",
+                fontWeight: 700,
+                letterSpacing: "0.05em",
+                textTransform: "uppercase",
+                color: isCurrent ? "var(--ae-accent, #2457D6)" : "var(--ae-text-hi, #12233F)",
+              }}
+            >
+              {item.label}
+            </strong>
+            <span
+              aria-hidden="true"
+              style={{
+                width: "8px",
+                height: "8px",
+                borderRadius: "50%",
+                background: isPassed
+                  ? "var(--ae-pos-dot, #B7D64A)"
+                  : isCurrent
+                    ? "var(--ae-accent, #2457D6)"
+                    : "var(--ae-surface-2, #E5ECE9)",
+                border: `1.5px solid ${isPassed ? "var(--ae-pos, #6A8418)" : isCurrent ? "var(--ae-accent, #2457D6)" : "var(--ae-border, #8FA0AA)"}`,
+              }}
+            />
+          </div>
+          <div style={{ borderRadius: "3px", overflow: "hidden", border: "1px solid var(--ae-border-soft, #C8D0D3)", opacity: state === "future" ? 0.6 : 1 }}>
+            <ConstructionStageArt stage={item.key} compact />
+          </div>
+          <small
+            style={{
+              fontFamily: "var(--ae-font-mono)",
+              fontSize: "10px",
+              color: isCurrent ? "var(--ae-accent, #2457D6)" : isPassed ? "var(--ae-text, #263A53)" : "var(--ae-text-3, #526476)",
+            }}
+          >
+            {isPassed ? "Observed" : isCurrent ? "Current stage" : "Not reached"}
+          </small>
         </article>;
       })}
     </div>
-    <p>Stages are derived from committed work units. Unreached stages are reference geometry, not claimed progress.</p>
+    <p style={{ margin: 0, fontSize: "11px", lineHeight: 1.45, color: "var(--ae-text-2, #4A5C6E)" }}>
+      Stages are derived from committed work units. Unreached stages are reference geometry, not claimed progress.
+    </p>
   </section>;
 }

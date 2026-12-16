@@ -7,6 +7,7 @@ import { cityEvidenceParams } from "./cityNavigation.js";
 import { CitizenMenu } from "../components/CitizenMenu";
 import { FreshnessBadge, type ProjectionTransport } from "../components/FreshnessBadge";
 import { useModalFocus } from "../components/useModalFocus";
+import { useTheme } from "../ui/useTheme";
 import { projectionApi, workspaceApi } from "./api";
 import { searchResultPath, workspacePath, type SearchResultItem, type SearchResultKind } from "./commandNavigation";
 import { useHostedSession } from "./hostedContext";
@@ -17,7 +18,7 @@ import { workspaceRouteSegment } from "./worldOSRouting.js";
 type GlyphName =
   | "overview" | "world" | "people" | "organizations" | "markets"
   | "politics" | "communications" | "commons" | "investigations"
-  | "experiments" | "panel" | "search" | "street";
+  | "experiments" | "panel" | "search" | "street" | "menu" | "close";
 
 type RouteItem = {
   path: string;
@@ -73,11 +74,17 @@ const routeGroups: Array<{ label: string; items: RouteItem[] }> = [
     { path: "investigations", label: "Evidence Lab", caption: "Trace cause and inspect proof", icon: "investigations" },
   ] },
   { label: "Deep dives", items: [
+    { path: "economy", label: "Economy", caption: "Macroeconomic overview and municipal balances", icon: "markets" },
     { path: "organizations", label: "Institutions", caption: "Firms and public organizations", icon: "organizations" },
     { path: "markets", label: "Markets", caption: "Goods, capital, and prices", icon: "markets" },
     { path: "politics-law", label: "Politics & Law", caption: "Power and public rules", icon: "politics" },
     { path: "news-communications", label: "Communications", caption: "Authorized information flow", icon: "communications" },
+  ] },
+  { label: "Research & operations", items: [
     { path: "experiments", label: "Experiments", caption: "Fork and compare worlds", icon: "experiments" },
+    { path: "counterfactual-studio", label: "Counterfactual Studio", caption: "Run deterministic what-if interventions", icon: "experiments" },
+    { path: "multiverse", label: "Multiverse", caption: "Compare forked city outcomes and entity fates", icon: "world" },
+    { path: "operations", label: "Operations", caption: "Oracle telemetry, run diagnostics, and shocks", icon: "panel" },
   ] },
 ];
 
@@ -109,6 +116,8 @@ function Glyph({ name }: { name: GlyphName }) {
     case "experiments": paths = <><path d="M9 3h6M10 3v6l-6 10a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2L14 9V3" /><path d="M7.5 15h9" /></>; break;
     case "street": paths = <><path d="M3 20h18M6 20V9l4-3v14M14 20V4l4 3v13" /><circle cx="8" cy="12.5" r=".6" /><circle cx="16" cy="11" r=".6" /></>; break;
     case "panel": paths = <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M5.5 8h1M5.5 12h1" /></>; break;
+    case "menu": paths = <><path d="M4 7h16M4 12h16M4 17h16" /></>; break;
+    case "close": paths = <><path d="M6 6l12 12M18 6 6 18" /></>; break;
     default: paths = <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5" /></>;
   }
   return <svg className="world-os-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths}</svg>;
@@ -118,6 +127,7 @@ export function WorkspaceShell() {
   const hostedSession = useHostedSession();
   const hosted = Boolean(hostedSession);
   const canControl = !hosted || hostedSession?.role === "admin";
+  const { theme, toggleTheme } = useTheme();
   const { runId: routeRunId } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -135,13 +145,14 @@ export function WorkspaceShell() {
    * Bare `/commons` carries no `:runId`. The run is still knowable: the mode
    * document's navigation block names it, and so does the server hello on the
    * projection socket. Until one of them has answered there is no run id at all,
-   * and the rail must say so rather than link to a made-up "run".
+   * and the header must say so rather than link to a made-up "run".
    */
   const runId = routeRunId
     ?? modeQuery.data?.navigation?.run_id
     ?? transport.runId
     ?? null;
   const [commandOpen, setCommandOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandQuery, setCommandQuery] = useState("");
   const [debouncedCommandQuery, setDebouncedCommandQuery] = useState("");
   const [activeCommandIndex, setActiveCommandIndex] = useState(0);
@@ -155,6 +166,19 @@ export function WorkspaceShell() {
   const filteredRoutes = useMemo(() => routes.filter(route =>
     (route.label + " " + route.caption).toLowerCase().includes(normalizedCommandQuery),
   ), [normalizedCommandQuery]);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (normalizedCommandQuery.length < 2) {
@@ -234,6 +258,7 @@ export function WorkspaceShell() {
   const openCommand = useCallback((returnTarget?: HTMLElement | null) => {
     commandReturnFocus.current = returnTarget
       || (document.activeElement instanceof HTMLElement ? document.activeElement : commandTrigger.current);
+    setMobileMenuOpen(false);
     setCommandQuery("");
     setDebouncedCommandQuery("");
     setActiveCommandIndex(0);
@@ -272,6 +297,7 @@ export function WorkspaceShell() {
       if (value) next.set("tick", value); else next.delete("tick");
       return next;
     });
+    setMobileMenuOpen(false);
   };
   const submitTick = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -295,77 +321,108 @@ export function WorkspaceShell() {
     ));
   };
 
-  return <div className="world-os-shell city-shell min-h-screen text-slate-200">
+  const runLabel = runId ? `Run ${runId}` : "Identifying run…";
+  const toolPaths = hosted ? ["commons"] : ["operations", "experiments", "commons", "investigations"];
+  const toolLabel = (path: string) => (
+    path === "operations"
+      ? "Oracle & diagnostics"
+      : path === "experiments"
+        ? "Research & experiments"
+        : path === "commons"
+          ? "Public commons"
+          : "Evidence search"
+  );
+
+  return <div className="world-os-shell city-shell min-h-screen" data-workspace={activeRoute.path}>
     <a href="#workspace-main" className="world-os-skip">Skip to workspace</a>
 
-
     <section className="world-os-workbench">
-      <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" ? true : undefined}>
-        <div className="world-os-context city-brand">
-          <img src={worldOsEmblem} alt="" />
-          <div><p className="world-os-kicker">Manyworld</p><h1>City</h1><small>{runId ? 'Run '+runId : 'Identifying run…'}</small></div>
-        </div>
-        <details className="city-tools-menu"><summary>Tools</summary><nav aria-label="City tools">
-          {(hosted ? ['commons'] : ['operations','experiments','commons','investigations']).map(path => {const to=workspaceUrl(path);return to?<Link key={path} to={to} onClick={e=>e.currentTarget.closest('details')?.removeAttribute('open')}>{path==='operations'?'Oracle & diagnostics':path==='experiments'?'Research & experiments':path==='commons'?'Public commons':'Evidence search'}</Link>:null;})}
-        </nav></details>
-        {!hosted && <CitizenMenu
-          runId={runId ?? ""}
-          navigation={modeQuery.data?.navigation ?? null}
-          variant="connections"
-        />}
-        <div className="world-os-top-actions">
-          <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
-            <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
-            <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
-            <button type="submit" aria-label="Go to tick">Go</button>
-          </form>
-          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Open command menu" aria-haspopup="dialog">
-            <Glyph name="search" /><span>Search</span><kbd>Ctrl K</kbd>
-          </button>
-          {/*
-            * One condition, one place. The shell used to say "stale" three times in
-            * a single band: this badge, a full-width banner below it, and the
-            * workspace's own chrome. Two of the three are gone, and the badge's
-            * disclosure carries the detail — the plain-English rewrite, the raw
-            * reason code, and the cursor it stopped at.
-            *
-            * The state word belongs to the workspace, and every workspace already
-            * prints it: Overview in its chrome row, six of the rest through
-            * WorkspaceHeader, and People, Investigations and Communications through
-            * their own FreshnessBadge. So the shell's copy never repeats it — it is
-            * the provenance control.
-            */}
-          {/*
-            * Not `statusShownElsewhere`. Suppressing the state word here to stop
-            * "stale" appearing three times also took "Live", "Reconnecting" and
-            * "Historical" out of the only badge that spans every workspace, and
-            * the cursor with them — so the provenance control stopped carrying
-            * the one datum that is purely provenance.
-            *
-            * The duplication it was fixing was specific to `stale`, and that is
-            * now handled by the assertive line below, which no workspace repeats.
-            */}
+      <header className="world-os-topbar cw-header" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" ? true : undefined}>
+        <div className="cw-header__left">
+          <div className="world-os-context city-brand">
+            <img className="cw-header__emblem" src={worldOsEmblem} alt="" />
+            <div>
+              <p className="world-os-kicker cw-header__kicker">Manyworld</p>
+              <h1>City</h1>
+              <small className="world-os-run-pill cw-header__run-pill" title={runLabel}>{runId ?? "Identifying run…"}</small>
+            </div>
+          </div>
           <FreshnessBadge
             transport={transport}
             tick={tick}
             placement="global"
           />
         </div>
-        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} />}
+
+        <div id="cw-mobile-drawer" className={`cw-header__drawer${mobileMenuOpen ? " is-open" : ""}`}>
+          <div className="cw-header__drawer-run">
+            <span>{runLabel}</span>
+            <span>Tick {tick}</span>
+          </div>
+
+          {runId && tick === "live" && <div className="cw-header__clock">
+            <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} />
+          </div>}
+
+          <div className="world-os-top-actions cw-header__right">
+            <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
+              <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
+              <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
+              <button type="submit" aria-label="Go to tick">Go</button>
+            </form>
+
+            <div className="cw-header__menus">
+              <details className="city-tools-menu">
+                <summary>Tools <span className="cw-header__chevron" aria-hidden="true">▾</span></summary>
+                <nav aria-label="City tools">
+                  {toolPaths.map(path => {
+                    const to = workspaceUrl(path);
+                    return to
+                      ? <Link key={path} to={to} onClick={e => {
+                        e.currentTarget.closest("details")?.removeAttribute("open");
+                        setMobileMenuOpen(false);
+                      }}>{toolLabel(path)}</Link>
+                      : null;
+                  })}
+                </nav>
+              </details>
+              {!hosted && <CitizenMenu
+                runId={runId ?? ""}
+                navigation={modeQuery.data?.navigation ?? null}
+                variant="connections"
+              />}
+            </div>
+          </div>
+        </div>
+
+        <div className="cw-header__pinned">
+          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Open command menu" aria-haspopup="dialog">
+            <Glyph name="search" /><span>Search</span><kbd>Ctrl K</kbd>
+          </button>
+          <button
+            type="button"
+            className="cw-theme-toggle"
+            onClick={toggleTheme}
+            aria-pressed={theme === "dark"}
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          >
+            <span aria-hidden="true">{theme === "dark" ? "☾" : "☀"}</span>
+            <span className="cw-theme-toggle__label">{theme === "dark" ? "Dark" : "Light"}</span>
+          </button>
+          <button
+            type="button"
+            className="cw-mobile-menu-btn"
+            aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="cw-mobile-drawer"
+            onClick={() => setMobileMenuOpen(open => !open)}
+          >
+            <Glyph name={mobileMenuOpen ? "close" : "menu"} />
+          </button>
+        </div>
       </header>
-      {/*
-        * The one thing the disclosure above cannot do: interrupt.
-        *
-        * Consolidating into the badge put the whole stale condition inside a
-        * collapsed <details> tagged role="status" — polite, and shut. A reader
-        * watching the map saw nothing at all, and a screen reader announced
-        * nothing, while the data underneath them stopped being current. That is
-        * the failure mode this surface exists to prevent, so the condition gets
-        * one visible, assertive line and the detail stays in the disclosure.
-        *
-        * Still one place: it renders only here, only while stale, and it names
-        * the reason code so the disclosure is a deepening rather than a repeat.
-        */}
+
       {transport.status === "stale" && <p className="world-os-alert" role="alert">
         Live updates are stale. The workspace is refetching the canonical
         projection: {transport.staleReason}.

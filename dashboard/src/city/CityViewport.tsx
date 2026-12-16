@@ -79,14 +79,14 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
   const focusSelection=()=>{if(selected){scene.current?.focus(selected.key);persistCamera();}};
   const playbackControls = <div className="city3d-playback" role="group" aria-label="3D recorded day playback">
       <div className="city3d-playback-controls">
-        <button disabled={!ready||!!failure||stale||loading||!playback.movers} aria-pressed={playback.playing}
+        <button type="button" className="city3d-playback-play" disabled={!ready||!!failure||stale||loading||!playback.movers} aria-pressed={playback.playing}
           onClick={()=>scene.current?.playback(!playback.playing)}>{playback.playing?'Pause recorded day':'Play recorded day'}</button>
-        <button disabled={!ready||!!failure||!playback.available} onClick={()=>scene.current?.playback(false,playback.speed,true)}>Restart day</button>
-        <label>Playback speed<select aria-label="Playback speed" value={playback.speed} onChange={e=>scene.current?.playback(playback.playing,Number(e.target.value))}>
+        <button type="button" className="city3d-playback-restart" disabled={!ready||!!failure||!playback.available} onClick={()=>scene.current?.playback(false,playback.speed,true)}>Restart day</button>
+        <label className="city3d-playback-speed"><span>Playback speed</span><select aria-label="Playback speed" value={playback.speed} onChange={e=>scene.current?.playback(playback.playing,Number(e.target.value))}>
           {[.5,1,2,4].map(speed=><option key={speed} value={speed}>{speed}×</option>)}</select></label>
-        <span>{playback.movers?`${playback.phase} · ${playback.movers} moving citizens`:'No complete moving itineraries for this day'}</span>
+        <span className="city3d-playback-status">{playback.movers?`${playback.phase} · ${playback.movers} moving citizens`:'No complete moving itineraries for this day'}</span>
       </div>
-      <p>{playback.reduced?'Reduced motion: outside-place positions change in steps. ':'Citizens follow illustrative roads between recorded places. '}
+      <p className="city3d-playback-note">{playback.reduced?'Reduced motion: outside-place positions change in steps. ':'Citizens follow illustrative roads between recorded places. '}
         World time stays fixed. Incomplete itineraries stay still.
         {playback.blocked>0&&` ${playback.blocked} citizens have no safe road connection and stay still.`}</p>
     </div>;
@@ -97,36 +97,39 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
       <label>Show<select value={layer} onChange={e=>setLayer(e.target.value)}><option value="all">Everything</option><option value="place">Places</option><option value="firm">Businesses</option><option value="agent">Citizens</option><option value="bank">Banks</option></select></label>
       <label>District<select value={region} onChange={e=>{setRegion(e.target.value);if(e.target.value!=="all")scene.current?.focusRegion(Number(e.target.value));else camera("reset");}}><option value="all">All regions</option>{city?.regions.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
       <label className="city3d-search">Find an entity<input aria-label="Search city" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Name or ID" maxLength={100}/></label>
-      <button onClick={()=>{setSearch('');setRegion('all');setLayer('all');camera('reset');}}>Reset view</button>
-      {city?.instances.some(i=>i.provenance==='derived')&&<button onClick={()=>scene.current?.fitVisible(true)}>Find unlocated entities</button>}
+      <button type="button" onClick={()=>{setSearch('');setRegion('all');setLayer('all');camera('reset');}}>Reset view</button>
+      {city?.instances.some(i=>i.provenance==='derived')&&<button type="button" onClick={()=>scene.current?.fitVisible(true)}>Find unlocated entities</button>}
     </div>}
-    {embedded&&<div className="city3d-district">
-      <div className="city3d-district-heading"><span>District preview</span><strong>{historical?'Historical':stale?'Stale':status||'Connecting'} · Day {city?.envelope.tick??'—'}</strong></div>
-      <p className="city3d-invitation">Follow a citizen through the recorded day, or select a building to inspect its evidence.</p>
-      {!city?.instances.some(i=>i.provenance==='observed')&&<p className="city-capability-note">This run has no recorded place coordinates. Positions below are display slots. Use the activity feed to follow what agents did.</p>}
+    {embedded&&Boolean(city&&!city.instances.some(i=>i.provenance==='observed'))&&<div className="city3d-district">
+      <p className="city-capability-note">This run has no recorded place coordinates. Positions below are display slots. Use the activity feed to follow what agents did.</p>
     </div>}
     {!embedded&&playbackControls}
     <div className="city3d-layout">
       <div className="city3d-field">
-        <p className="city3d-gesture-help">Drag to move · Right-drag to rotate · Scroll or pinch to zoom</p>
-        <div className="city3d-canvas" ref={host} data-testid="city-canvas" data-ready={ready?'true':'false'} aria-busy={!ready||loading}/>
-        {(loading||!ready)&&!failure&&<div className="city3d-message" role="status">{loading?'Reading committed city state…':'Loading Blender city assets…'}</div>}
-        {failure&&<div className="city3d-message" role="alert"><strong>{failure}</strong><button onClick={onFallback}>Use 2D atlas</button></div>}
-        {!loading&&ready&&!failure&&!visible.length&&<div className="city3d-message" role="status">{city?.instances.length?'No entities match these filters.':'No city entities are available in this projection.'}</div>}
-        {embedded&&playbackControls}
-        <div className="city3d-camera" role="group" aria-label="Camera controls">
-          <button onClick={()=>camera('in')} aria-label="Zoom in">+</button><button onClick={()=>camera('out')} aria-label="Zoom out">−</button>
-          <button onClick={()=>camera('left')} aria-label="Rotate left">↶</button><button onClick={()=>camera('right')} aria-label="Rotate right">↷</button>
-          <button onClick={()=>camera('north')} aria-label="Pan north">↑</button><button onClick={()=>camera('south')} aria-label="Pan south">↓</button>
-          <button onClick={()=>camera('west')} aria-label="Pan west">←</button><button onClick={()=>camera('east')} aria-label="Pan east">→</button>
+        <div className="city3d-stage">
+          <p className="city3d-gesture-help">Drag to move · Right-drag to rotate · Scroll or pinch to zoom</p>
+          {embedded&&!failure&&<button type="button" className="city3d-atlas-return" onClick={onFallback}>Use 2D atlas</button>}
+          <div className="city3d-canvas" ref={host} data-testid="city-canvas" data-ready={ready?'true':'false'} aria-busy={!ready||loading}/>
+          {(loading||!ready)&&!failure&&<div className="city3d-message" role="status">{loading?'Reading committed city state…':'Loading Blender city assets…'}</div>}
+          {failure&&<div className="city3d-message" role="alert"><strong>{failure}</strong><button type="button" onClick={onFallback}>Use 2D atlas</button></div>}
+          {!loading&&ready&&!failure&&!visible.length&&<div className="city3d-message" role="status">{city?.instances.length?'No entities match these filters.':'No city entities are available in this projection.'}</div>}
         </div>
+        <div className="city3d-controls-strip">
+          <div className="city3d-camera" role="group" aria-label="Camera controls">
+            <button type="button" onClick={()=>camera('in')} aria-label="Zoom in" title="Zoom in">+</button><button type="button" onClick={()=>camera('out')} aria-label="Zoom out" title="Zoom out">−</button>
+            <button type="button" onClick={()=>camera('left')} aria-label="Rotate left" title="Rotate left">↶</button><button type="button" onClick={()=>camera('right')} aria-label="Rotate right" title="Rotate right">↷</button>
+            <button type="button" onClick={()=>camera('north')} aria-label="Pan north" title="Pan north">↑</button><button type="button" onClick={()=>camera('south')} aria-label="Pan south" title="Pan south">↓</button>
+            <button type="button" onClick={()=>camera('west')} aria-label="Pan west" title="Pan west">←</button><button type="button" onClick={()=>camera('east')} aria-label="Pan east" title="Pan east">→</button>
+          </div>
+          {embedded&&<div className="city3d-focus">
+            <button type="button" disabled={!selected||!ready||Boolean(failure)} onClick={focusSelection}>Focus {selected?.name||'selection'}</button>
+            {!!city?.regions.length&&<button type="button" onClick={()=>{scene.current?.focusRegion(city.regions[0].id);persistCamera();}}>District overview</button>}
+            <button type="button" onClick={()=>camera('reset')}>Show all</button>
+            {onOpenEvidence&&<button type="button" className="city3d-inspect" onClick={onOpenEvidence}>Selected evidence ↓</button>}
+          </div>}
+        </div>
+        {embedded&&playbackControls}
         <div className="city3d-legend">{deltaOverlay?<><span><i className="city3d-blue"/>Selected</span><span><i className="city3d-green"/>Improved / survived</span><span><i className="city3d-red"/>Distressed / failed</span><span>Gray: unchanged across timelines</span></>:<><span><i className="city3d-blue"/>Selected</span><span><i className="city3d-green"/>Completed</span><span><i className="city3d-red"/>Rejected / cancelled</span><span>Amber: pending · Gray: recorded</span></>}</div>
-        {embedded&&<div className="city3d-focus">
-          <button disabled={!selected||!ready||Boolean(failure)} onClick={focusSelection}>Focus {selected?.name||'selection'}</button>
-          {!!city?.regions.length&&<button onClick={()=>{scene.current?.focusRegion(city.regions[0].id);persistCamera();}}>District overview</button>}
-          <button onClick={()=>camera('reset')}>Show all</button>
-          {onOpenEvidence&&<button className="city3d-inspect" onClick={onOpenEvidence}>Selected evidence ↓</button>}
-        </div>}
       </div>
       {!embedded&&<aside className="city3d-inspector" aria-label="City entity inspector">
         <p className="city3d-kicker">SELECT & EXPLORE</p>

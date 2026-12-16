@@ -140,7 +140,10 @@ export function FreshnessBadge({
   const policyVersion = envelope?.policy_version ?? transport.policyVersion;
   const viewKey = envelope?.view_key ?? transport.viewKey;
 
-  return <details className={`world-os-freshness world-os-freshness--${placement}`}>
+  return <details
+    className={`world-os-freshness world-os-freshness--${placement}`}
+    data-status={statusClass}
+  >
     <summary aria-label={`${display}: ${detail}`}>
       {!statusShownElsewhere
         && <span className={`world-os-health world-os-health--${statusClass}`} aria-hidden="true" />}
@@ -148,7 +151,7 @@ export function FreshnessBadge({
         <strong>{display}</strong>
         <small>{detail}</small>
       </span>
-      <span className="world-os-freshness-chevron" aria-hidden="true">⌄</span>
+      <span className="world-os-freshness-chevron" aria-hidden="true">▾</span>
     </summary>
     <div className="world-os-freshness-details">
       <p>{sourceMode === "current-roster"

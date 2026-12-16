@@ -1,21 +1,152 @@
+/* Saved Observations Bar & Evidence Lens Breadcrumb — Civic Weather Room Tokens */
 .city-observations {
-  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  min-height: 34px; padding: 4px 8px; font-size: .75rem;
-  border-block: 1px solid var(--ops-rule, #647887); background: var(--ae-surface-2, #eef2f0);
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--ae-text, #263A53);
+  border-top: 1px solid var(--ae-border-soft, #C8D0D3);
+  background: var(--ae-surface-2, #E5ECE9);
 }
-.city-observations button, .city-selection-breadcrumb button {
-  font: inherit; color: inherit; background: transparent; border: 1px solid currentColor;
-  border-radius: 3px; padding: 4px 6px; cursor: pointer;
+
+.city-observations > span {
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ae-text-2, #4A5C6E);
 }
-.city-observations summary { cursor: pointer; padding: 4px; }
-.city-observations > details[open] { flex-basis: 100%; }
-.city-observations ol { display: grid; gap: 6px; padding: 0; list-style: none; }
-.city-observations li { display: flex; gap: 8px; flex-wrap: wrap; }
-.city-observations p { max-width: 70ch; margin: 4px 0; }
-.city-selection-breadcrumb { padding: 6px 10px; border-bottom: 1px solid var(--ops-rule, #647887); font-size: .7rem; }
-.city-selection-breadcrumb ol { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; list-style: none; padding: 0; margin: 0; overflow-wrap: anywhere; }
-.city-selection-breadcrumb li + li::before { content: "/"; margin-right: 4px; }
+
+.city-observations button {
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--ae-border-soft, #C8D0D3);
+  border-radius: 3px;
+  background: var(--ae-surface-1, #FAFCFA);
+  color: var(--ae-text-hi, #12233F);
+  cursor: pointer;
+}
+
+.city-observations button:hover:not(:disabled) {
+  background: var(--ae-surface-3, #F3F6F4);
+  border-color: var(--ae-border, #8FA0AA);
+}
+
+.city-observations button:disabled {
+  opacity: 1;
+  background: var(--ae-disabled-bg, #EAEFED);
+  border-color: var(--ae-divider, #DCE3E5);
+  color: var(--ae-disabled-ink, #647485);
+  cursor: not-allowed;
+}
+
+.city-observations summary {
+  cursor: pointer;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ae-text-hi, #12233F);
+}
+
+.city-observations > details[open] {
+  flex-basis: 100%;
+  padding-top: 6px;
+  border-top: 1px solid var(--ae-divider, #DCE3E5);
+}
+
+.city-observations ol {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
+}
+
+.city-observations li {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.city-observations p {
+  max-width: 72ch;
+  margin: 4px 0;
+  font-size: 11.5px;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.city-observations p[role="alert"] {
+  color: var(--ae-ink-neg, #8F1F12);
+  background: var(--ae-wash-neg, #FCECE9);
+  border: 1px solid var(--ae-neg, #E44732);
+  border-radius: 3px;
+  padding: 4px 8px;
+}
+
+.city-selection-breadcrumb {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0;
+  border: 0;
+  font-family: var(--ae-font-mono, "Cascadia Code", "JetBrains Mono", Consolas, monospace);
+  font-size: 10.5px;
+  color: var(--ae-text-2, #4A5C6E);
+}
+
+.city-selection-breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.city-selection-breadcrumb li + li::before {
+  content: "/";
+  margin-right: 4px;
+  color: var(--ae-border, #8FA0AA);
+}
+
+.city-selection-breadcrumb li[aria-current="location"] {
+  color: var(--ae-text-hi, #12233F);
+  font-weight: 600;
+}
+
+.city-selection-breadcrumb button {
+  font: inherit;
+  color: var(--ae-accent, #2457D6);
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  padding: 2px 4px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.city-selection-breadcrumb button:hover {
+  background: var(--ae-wash-accent, #EAF0FC);
+}
+
 @media (max-width: 600px) {
-  .city-observations button, .city-observations summary, .city-selection-breadcrumb button { min-height: 44px; }
-  .city-observations { gap: 4px; }
+  .city-observations button,
+  .city-observations summary,
+  .city-selection-breadcrumb button {
+    min-height: 44px;
+  }
+
+  .city-observations {
+    gap: 6px;
+    padding: 8px;
+  }
 }

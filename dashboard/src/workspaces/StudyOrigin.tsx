@@ -5,7 +5,12 @@ export function StudyOrigin({ origin }: { origin?: OriginDetails }) {
   if (!origin) return null;
   const saved = origin.kind === "verified_checkpoints";
   return <section className="study-origin" aria-label="Declared initial conditions">
-    <h4>{saved ? "Saved-world initial conditions" : "Fresh-world initial conditions"}</h4>
+    <div className="study-library__verdict-head">
+      <h4>{saved ? "Saved-world initial conditions" : "Fresh-world initial conditions"}</h4>
+      <span className={`study-library__badge ${saved ? "study-library__badge--pos" : "study-library__badge--neutral"}`}>
+        {saved ? `Checkpoint day ${origin.tick}` : "Fresh genesis"}
+      </span>
+    </div>
     <p>{origin.independent_worlds} independent initial world{origin.independent_worlds === 1 ? "" : "s"} · {saved ? `saved day ${origin.tick}` : "fresh genesis"} · new execution days {origin.continuation_window.join("–")}.</p>
     {saved && <>
       <p>Each treatment/control pair starts from the same admitted state. Replay verifies the new interval; earlier history is inherited. Source seeds are retained.</p>

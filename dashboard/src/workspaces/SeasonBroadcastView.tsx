@@ -136,7 +136,7 @@ export function SeasonBroadcastView({
   return (
     <section
       id="season-broadcast"
-      className="season-broadcast"
+      className="cw-card season-broadcast"
       aria-label="AgentsCity Season Broadcast"
     >
       <header className="season-broadcast__masthead">
@@ -172,7 +172,7 @@ export function SeasonBroadcastView({
             </>
           )}
           <a
-            className="season-broadcast__button"
+            className="cw-btn cw-btn--secondary season-broadcast__button"
             href={dossierHtmlHref}
             target="_blank"
             rel="noopener noreferrer"
@@ -181,7 +181,7 @@ export function SeasonBroadcastView({
           </a>
           <button
             type="button"
-            className="season-broadcast__button"
+            className="cw-btn cw-btn--secondary season-broadcast__button"
             aria-disabled={query.isFetching}
             onClick={() => {
               if (!query.isFetching) void query.refetch();

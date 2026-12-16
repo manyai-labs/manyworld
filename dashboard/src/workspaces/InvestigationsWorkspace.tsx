@@ -297,79 +297,135 @@ export function InvestigationsWorkspace() {
     if (value) next.set(key, value); else next.delete(key);
     setSearch(next);
   };
-  return <section>
+
+  const fieldCls = "mt-1 block min-h-[34px] rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] px-2.5 py-1 text-xs text-[var(--ae-text-hi,#12233F)] focus-visible:outline-2 focus-visible:outline-[var(--ae-focus,#2457D6)] focus-visible:outline-offset-2";
+  const errorBoxCls = "world-os-error rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] px-3 py-2 text-xs text-[var(--ae-ink-neg,#8F1F12)]";
+  const noteBoxCls = "world-os-policy-note rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] px-3 py-2 text-xs text-[var(--ae-text-2,#4A5C6E)]";
+
+  return <section className="space-y-3 text-[var(--ae-text,#263A53)]">
     <div className="world-os-heading">
       <div><p className="world-os-kicker">Evidence, authority, consequence</p><h2>Investigations</h2></div>
       <div className="world-os-heading-actions">
         <FreshnessBadge transport={transport} tick={tick} envelope={causal.data || events.data} sourceLabel="Causal evidence projection" />
-        <div className="world-os-investigation-actions">
-          {!hosted && !currentInvestigation && <button className="button" disabled={!canMutate || !rootId || createInvestigation.isPending} onClick={() => createInvestigation.mutate()}>Create investigation</button>}
-          {!hosted && currentInvestigation && <button className="button" disabled={!canMutate || !selectedKey || pinEvidence.isPending} onClick={() => pinEvidence.mutate()}>Pin selected evidence</button>}
-          {pinEvidence.error && <p className="world-os-error" role="alert">
+        <div className="world-os-investigation-actions flex flex-wrap items-center gap-2">
+          {!hosted && !currentInvestigation && <button className="button button-primary whitespace-nowrap" disabled={!canMutate || !rootId || createInvestigation.isPending} onClick={() => createInvestigation.mutate()}>Create investigation</button>}
+          {!hosted && currentInvestigation && <button className="button button-primary whitespace-nowrap" disabled={!canMutate || !selectedKey || pinEvidence.isPending} onClick={() => pinEvidence.mutate()}>Pin selected evidence</button>}
+          {pinEvidence.error && <p className={errorBoxCls} role="alert">
             {pinEvidence.error instanceof Error ? pinEvidence.error.message : "Evidence pin failed."}
           </p>}
-          {createInvestigation.error && <p className="world-os-error" role="alert">
+          {createInvestigation.error && <p className={errorBoxCls} role="alert">
             {createInvestigation.error instanceof Error ? createInvestigation.error.message : "Investigation could not be created."}
           </p>}
         </div>
       </div>
     </div>
-    <div className="world-os-filters" aria-label="Causal filters">
-      <label>Relation <select value={relation} onChange={event => setFilter("relation", event.target.value)}><option value="">All</option><option>observed</option><option>triggered</option><option>motivated</option><option>settled</option><option>cited</option></select></label>
-      <label>Authority <select value={authority} onChange={event => setFilter("authority", event.target.value)}><option value="">All</option><option>engine</option><option>actor_claim</option><option>model_inference</option></select></label>
-      <label>Root event <input inputMode="numeric" value={rootId || ""} onChange={event => {
+
+    <div
+      className="world-os-filters flex flex-wrap items-end gap-3 rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] px-3.5 py-2.5"
+      aria-label="Causal filters"
+    >
+      <label className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--ae-text-3,#526476)]">Relation <select className={fieldCls} value={relation} onChange={event => setFilter("relation", event.target.value)}><option value="">All</option><option>observed</option><option>triggered</option><option>motivated</option><option>settled</option><option>cited</option></select></label>
+      <label className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--ae-text-3,#526476)]">Authority <select className={fieldCls} value={authority} onChange={event => setFilter("authority", event.target.value)}><option value="">All</option><option>engine</option><option>actor_claim</option><option>model_inference</option></select></label>
+      <label className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--ae-text-3,#526476)]">Root event <input className={fieldCls} inputMode="numeric" value={rootId || ""} onChange={event => {
         setSearch(rootEventSearch(search, event.target.value));
       }} /></label>
     </div>
-    {hosted && <p className="world-os-policy-note">
+
+    {hosted && <p className={noteBoxCls}>
       Saved operator dossiers are local-only; causal evidence below reflects public and unsealed records.
     </p>}
-    {!hosted && session.error && <div className="world-os-error" role="alert">
+    {!hosted && session.error && <div className={errorBoxCls} role="alert">
       Operator authorization is unavailable: {session.error instanceof Error ? session.error.message : "request failed"}
     </div>}
-    {!hosted && investigations.error && <div className="world-os-error" role="alert">
+    {!hosted && investigations.error && <div className={errorBoxCls} role="alert">
       Saved investigations could not be loaded: {investigations.error instanceof Error ? investigations.error.message : "request failed"}
     </div>}
-    {events.error && <div className="world-os-error" role="alert">
+    {events.error && <div className={errorBoxCls} role="alert">
       Recent events could not be loaded: {events.error instanceof Error ? events.error.message : "request failed"}
     </div>}
-    {root.source === "recent" && <p className="world-os-policy-note">
+    {root.source === "recent" && <p className={noteBoxCls}>
       Root defaults to the newest committed event; enter an event ID or open a trace link to choose another.
     </p>}
-    {investigations.data?.items.length ? <nav className="world-os-investigation-list" aria-label="Saved investigations">
-      {investigations.data.items.map(item => <button type="button" key={item.id}
-        className={String(item.id) === String(investigationId) ? "selected" : ""}
-        aria-current={String(item.id) === String(investigationId) ? "true" : undefined}
-        onClick={() => chooseInvestigation(item.id)}>{item.title}<small>v{item.version}</small></button>)}
+
+    {investigations.data?.items.length ? <nav className="world-os-investigation-list flex gap-2 overflow-x-auto pb-1" aria-label="Saved investigations">
+      {investigations.data.items.map(item => {
+        const isCurrent = String(item.id) === String(investigationId);
+        return <button
+          type="button"
+          key={item.id}
+          className={`whitespace-nowrap rounded-[3px] border px-3 py-1.5 text-xs font-semibold transition-colors ${isCurrent ? "selected border-[var(--ae-accent,#2457D6)] bg-[var(--ae-wash-accent,#EAF0FC)] text-[var(--ae-text-hi,#12233F)]" : "border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] text-[var(--ae-text-2,#4A5C6E)] hover:bg-[var(--ae-surface-2,#E5ECE9)]"}`}
+          aria-current={isCurrent ? "true" : undefined}
+          onClick={() => chooseInvestigation(item.id)}
+        >
+          {item.title}
+          <small className="ml-1.5 font-mono text-[10px] text-[var(--ae-accent,#2457D6)]">v{item.version}</small>
+        </button>;
+      })}
     </nav> : null}
+
     {!rootId && !events.isLoading && <div className="world-os-empty"><h3>No causal root yet</h3><p>Run the world or enter an event ID to begin a bounded trace.</p></div>}
     {causal.isLoading && <div className="world-os-loading" aria-label="Loading causal graph" />}
-    {causal.error && <div className="world-os-error" role="alert">{causal.error.message}</div>}
+    {causal.error && <div className={errorBoxCls} role="alert">{causal.error.message}</div>}
+
     {causal.data && <div className="world-os-investigation-grid">
-      <article className="world-os-panel world-os-graph-panel">
-        <header><div><p className="world-os-kicker">Bounded trace</p><h3>Causal graph</h3></div><span>{causal.data.data.nodes.length} nodes</span></header>
+      <article className="world-os-panel world-os-graph-panel rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-3.5">
+        <header className="mb-2.5 flex items-center justify-between gap-2 border-b border-[var(--ae-divider,#DCE3E5)] pb-2">
+          <div><p className="world-os-kicker">Bounded trace</p><h3 className="text-sm font-semibold text-[var(--ae-text-hi,#12233F)]">Causal graph</h3></div>
+          <span className="whitespace-nowrap rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ae-text-2,#4A5C6E)]">{causal.data.data.nodes.length} nodes</span>
+        </header>
         <CausalGraph nodes={causal.data.data.nodes} edges={causal.data.data.edges} selected={selectedKey} onSelect={setSelected} />
-        {causal.data.data.truncated && <p className="world-os-alert">Traversal reached its safety bound. Narrow filters or choose a closer root.</p>}
+        {causal.data.data.truncated && <p className="world-os-alert mt-2 rounded-[3px] border border-[var(--ae-caution,#B4690E)] bg-[var(--ae-wash-caution,#FDF4E1)] px-3 py-2 text-xs text-[var(--ae-ink-caution,#6E3F04)]">Traversal reached its safety bound. Narrow filters or choose a closer root.</p>}
       </article>
-      <article className="world-os-panel world-os-semantic-panel">
-        <header><div><p className="world-os-kicker">Same selection, precise values</p><h3>Semantic table</h3></div></header>
-        <div className="world-os-table-wrap"><table><thead><tr><th>Tick</th><th>Kind</th><th>ID</th><th>Label</th></tr></thead><tbody>
-          {causal.data.data.semantic_rows.map(row => <tr key={refKey(row.stable_ref) || row.id} className={refKey(row.stable_ref) === selectedKey ? "selected" : ""}>
-            <td>{row.tick}</td><td><button onClick={() => setSelected(row.stable_ref)}>{row.kind}</button></td><td>{row.id}</td><td>{row.label}</td>
-          </tr>)}
-        </tbody></table></div>
+
+      <article className="world-os-panel world-os-semantic-panel rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-3.5">
+        <header className="mb-2.5 border-b border-[var(--ae-divider,#DCE3E5)] pb-2"><div><p className="world-os-kicker">Same selection, precise values</p><h3 className="text-sm font-semibold text-[var(--ae-text-hi,#12233F)]">Semantic table</h3></div></header>
+        <div className="world-os-table-wrap overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--ae-text-3,#526476)]">
+                <th className="px-2.5 py-2">Tick</th><th className="px-2.5 py-2">Kind</th><th className="px-2.5 py-2">ID</th><th className="px-2.5 py-2">Label</th>
+              </tr>
+            </thead>
+            <tbody>
+              {causal.data.data.semantic_rows.map(row => {
+                const isSelected = refKey(row.stable_ref) === selectedKey;
+                return <tr key={refKey(row.stable_ref) || row.id} className={`border-b border-[var(--ae-divider,#DCE3E5)] ${isSelected ? "selected bg-[var(--ae-wash-accent,#EAF0FC)]" : "hover:bg-[var(--ae-surface-3,#F3F6F4)]"}`}>
+                  <td className="px-2.5 py-2 font-mono text-[var(--ae-text-2,#4A5C6E)]">{row.tick}</td>
+                  <td className="px-2.5 py-2"><button type="button" className="font-mono text-xs font-semibold text-[var(--ae-accent,#2457D6)] hover:underline" onClick={() => setSelected(row.stable_ref)}>{row.kind}</button></td>
+                  <td className="px-2.5 py-2 font-mono text-[var(--ae-text-hi,#12233F)]">{row.id}</td>
+                  <td className="px-2.5 py-2 text-[var(--ae-text,#263A53)]">{row.label}</td>
+                </tr>;
+              })}
+            </tbody>
+          </table>
+        </div>
       </article>
-      <aside className="world-os-evidence">
-        <p className="world-os-kicker">Evidence inspector</p><h3>{selectedKey || "Select evidence"}</h3>
-        {selectedRow && <pre>{JSON.stringify(selectedRow, null, 2)}</pre>}
-        {selectedEdges.map(edge => <div className="world-os-edge-card" key={edge.id}><strong>{edge.relation}</strong><span>{edge.authority} · confidence {edge.confidence}</span><small>{edge.method || "engine-recorded"}</small></div>)}
-        <p className="world-os-policy-note">{hosted
+
+      <aside className="world-os-evidence rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-3.5">
+        <p className="world-os-kicker">Evidence inspector</p>
+        <h3 className="mt-1 font-mono text-sm font-semibold text-[var(--ae-text-hi,#12233F)]">{selectedKey || "Select evidence"}</h3>
+        {selectedRow && <pre className="mt-2.5 overflow-x-auto rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--ae-text-hi,#12233F)]">{JSON.stringify(selectedRow, null, 2)}</pre>}
+        <div className="mt-2.5 space-y-1.5">
+          {selectedEdges.map(edge => <div className="world-os-edge-card rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-2.5 text-xs" key={edge.id}>
+            <strong className="block font-mono text-[var(--ae-text-hi,#12233F)]">{edge.relation}</strong>
+            <span className="block text-[11px] text-[var(--ae-text-2,#4A5C6E)]">{edge.authority} · confidence {edge.confidence}</span>
+            <small className="font-mono text-[10px] text-[var(--ae-text-3,#526476)]">{edge.method || "engine-recorded"}</small>
+          </div>)}
+        </div>
+        <p className={`${noteBoxCls} mt-3`}>{hosted
           ? "Hosted evidence view is read-only and policy-filtered; private communications appear only when released or unsealed."
           : "Truth-mode message reads are audit-gated. Analyst notes remain in the separate operator workspace and never mutate replay truth."}</p>
       </aside>
     </div>}
-    {currentInvestigation && <article className="world-os-panel world-os-hypotheses">
-      <header><div><p className="world-os-kicker">Observer-owned workspace</p><h3>{currentInvestigation.title}</h3></div><div className="world-os-investigation-record-actions"><span>v{currentInvestigation.version}</span><InvestigationExportActions investigationId={currentInvestigation.id} /></div></header>
+
+    {currentInvestigation && <article className="world-os-panel world-os-hypotheses rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ae-divider,#DCE3E5)] pb-3">
+        <div><p className="world-os-kicker">Observer-owned workspace</p><h3 className="text-base font-semibold text-[var(--ae-text-hi,#12233F)]">{currentInvestigation.title}</h3></div>
+        <div className="world-os-investigation-record-actions flex flex-wrap items-center gap-2">
+          <span className="whitespace-nowrap rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] px-2 py-0.5 font-mono text-[11px] font-semibold text-[var(--ae-text-2,#4A5C6E)]">v{currentInvestigation.version}</span>
+          <InvestigationExportActions investigationId={currentInvestigation.id} />
+        </div>
+      </header>
       {draft && <InvestigationTitleEditor title={draft.titleDraft}
         serverTitle={draft.server.title} version={draft.server.version}
         pending={updateInvestigation.isPending} mutationReady={canMutate}
@@ -378,19 +434,28 @@ export function InvestigationsWorkspace() {
         onChange={title => setDraft((current: any) => editInvestigationTitle(current, title))}
         onSave={() => updateInvestigation.mutate(draft)}
         onCancel={() => setDraft((current: any) => cancelInvestigationEdit(current))} />}
-      {draft?.conflict && !draft.conflict.open && <div className="world-os-conflict-reminder" role="status">
-        This draft is based on stale server version {draft.conflict.submittedVersion}.
-        <button className="button" type="button" onClick={() => setDraft((current: any) => reopenInvestigationConflict(current))}>Review version conflict</button>
+      {draft?.conflict && !draft.conflict.open && <div className="world-os-conflict-reminder mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--ae-caution,#B4690E)] bg-[var(--ae-wash-caution,#FDF4E1)] px-3 py-2 text-xs text-[var(--ae-ink-caution,#6E3F04)]" role="status">
+        <span>This draft is based on stale server version {draft.conflict.submittedVersion}.</span>
+        <button className="button whitespace-nowrap" type="button" onClick={() => setDraft((current: any) => reopenInvestigationConflict(current))}>Review version conflict</button>
       </div>}
-      <ul>{currentInvestigation.hypotheses.map(item => <li key={item.id}><span>{item.status}</span>{item.statement}</li>)}</ul>
-      <form onSubmit={event => { event.preventDefault(); if (hypothesis.trim()) addHypothesis.mutate(); }}>
-        <label htmlFor="hypothesis">New hypothesis</label><textarea id="hypothesis" value={hypothesis} onChange={event => setHypothesis(event.target.value)} maxLength={2000} />
-        <button className="button" disabled={!canMutate || !hypothesis.trim() || addHypothesis.isPending}>Add hypothesis</button>
-        {addHypothesis.error && <p className="world-os-error" role="alert">
-          {addHypothesis.error instanceof Error ? addHypothesis.error.message : "Hypothesis save failed."}
-        </p>}
+      <ul className="mt-3 divide-y divide-[var(--ae-divider,#DCE3E5)]">
+        {currentInvestigation.hypotheses.map(item => <li key={item.id} className="flex items-start gap-2.5 py-2 text-xs text-[var(--ae-text,#263A53)]">
+          <span className="whitespace-nowrap rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--ae-text-hi,#12233F)]">{item.status}</span>
+          <span>{item.statement}</span>
+        </li>)}
+      </ul>
+      <form className="mt-3 grid gap-2" onSubmit={event => { event.preventDefault(); if (hypothesis.trim()) addHypothesis.mutate(); }}>
+        <label htmlFor="hypothesis" className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--ae-text-3,#526476)]">New hypothesis</label>
+        <textarea id="hypothesis" className="field min-h-[72px] w-full rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-2.5 text-xs text-[var(--ae-text-hi,#12233F)]" value={hypothesis} onChange={event => setHypothesis(event.target.value)} maxLength={2000} />
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="button button-primary whitespace-nowrap" disabled={!canMutate || !hypothesis.trim() || addHypothesis.isPending}>Add hypothesis</button>
+          {addHypothesis.error && <p className={errorBoxCls} role="alert">
+            {addHypothesis.error instanceof Error ? addHypothesis.error.message : "Hypothesis save failed."}
+          </p>}
+        </div>
       </form>
     </article>}
+
     {draft?.conflict?.open && <InvestigationConflictDialog
       draftTitle={draft.titleDraft} serverTitle={draft.conflict.server.title}
       serverVersion={draft.conflict.server.version}
@@ -407,14 +472,16 @@ export function InvestigationsWorkspace() {
         (error: string) => setDraft((current: any) => current ? { ...current, error } : current),
       )}
       onContinue={() => setDraft((current: any) => continueInvestigationConflict(current))} />}
-    {showNavigationGuard && <div className="world-os-dialog-backdrop">
-      <section ref={navigationDialogRef} className="world-os-dialog" role="dialog"
+
+    {showNavigationGuard && <div className="world-os-dialog-backdrop fixed inset-0 z-50 grid place-items-center bg-[#0B121E]/60 p-4">
+      <section ref={navigationDialogRef} className="world-os-dialog w-full max-w-lg rounded-[8px] border border-[var(--ae-border,#8FA0AA)] bg-[var(--ae-surface-1,#FAFCFA)] p-5 text-[var(--ae-text,#263A53)]" role="dialog"
         aria-modal="true" aria-labelledby="discard-draft-title" tabIndex={-1}>
-        <h3 id="discard-draft-title" ref={navigationDialogHeading} tabIndex={-1}>Discard unsaved title draft?</h3>
-        <p>Your title edit has not been saved. Stay here or discard it before opening another investigation.</p>
-        <div className="world-os-dialog-actions">
-          <button className="button button-primary" type="button" onClick={resetNavigationGuard}>Stay</button>
-          <button className="button" type="button" onClick={() => {
+        <p className="world-os-kicker">Unsaved edits</p>
+        <h3 id="discard-draft-title" ref={navigationDialogHeading} className="mt-1 text-base font-semibold text-[var(--ae-text-hi,#12233F)]" tabIndex={-1}>Discard unsaved title draft?</h3>
+        <p className="mt-2 text-xs leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">Your title edit has not been saved. Stay here or discard it before opening another investigation.</p>
+        <div className="world-os-dialog-actions mt-4 flex flex-wrap justify-end gap-2">
+          <button className="button button-primary whitespace-nowrap" type="button" onClick={resetNavigationGuard}>Stay</button>
+          <button className="button whitespace-nowrap" type="button" onClick={() => {
             const nextId = pendingInvestigationId;
             setPendingInvestigationId(null);
             setDraft((current: any) => cancelInvestigationEdit(current));

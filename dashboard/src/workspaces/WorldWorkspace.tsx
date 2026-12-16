@@ -20,21 +20,67 @@ import './multiverse-diff.css';
 
 const CityViewport = lazy(() => import('../city/CityViewport'));
 const TERMINAL = new Set(['completed','failed','finished','halted','stopped']);
-const PANELS = [
-  ['economy','Economy'],
-  ['people','People'],['organizations','Businesses & banks'],['markets','Markets'],
-  ['politics-law','Law & civic life'],['news-communications','Conversations & news'],
-  ['investigations','Evidence'],
-  ['multiverse','Multiverse'],
-  ['season','Season'],
+const RIBBON_GROUPS: Array<{
+  id: string;
+  label: string;
+  items: Array<{ path: string; label: string; panelNames: string[] }>;
+}> = [
+  {
+    id: 'society',
+    label: 'Society',
+    items: [
+      { path: 'people', label: 'People', panelNames: ['People'] },
+      { path: 'news-communications', label: 'Conversations & news', panelNames: ['Conversations & news'] },
+    ],
+  },
+  {
+    id: 'economy-law',
+    label: 'Economy & Law',
+    items: [
+      { path: 'economy', label: 'Economy', panelNames: ['Economy'] },
+      { path: 'organizations', label: 'Businesses & banks', panelNames: ['Businesses & banks'] },
+      { path: 'markets', label: 'Markets', panelNames: ['Markets'] },
+      { path: 'politics-law', label: 'Law & civic life', panelNames: ['Law & civic life'] },
+    ],
+  },
+  {
+    id: 'analysis-worlds',
+    label: 'Analysis & Worlds',
+    items: [
+      { path: 'investigations', label: 'Evidence', panelNames: ['Evidence'] },
+      { path: 'multiverse', label: 'Multiverse', panelNames: ['Multiverse'] },
+      { path: 'season', label: 'Season', panelNames: ['Season', 'Season Broadcast'] },
+      { path: 'experiments', label: 'Research Studio', panelNames: ['Research tools', 'Counterfactual Studio', 'Research Studio'] },
+    ],
+  },
 ];
 
-function CityDetailPanel({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}) {
+function CityDetailPanel({title,tick,frameTick,children,onClose}:{title:string;tick:string;frameTick?:number|null;children:ReactNode;onClose:()=>void}) {
   const ref=useModalFocus({onEscape:onClose});
+  const historical=tick!=='live';
+  const dayLabel=historical?`Historical · Day ${tick}`:frameTick!=null?`Live · Day ${frameTick}`:'Live';
   return <div className="city-panel-backdrop" onMouseDown={e=>{if(e.currentTarget===e.target)onClose();}}>
     <section className="city-detail-panel" role="dialog" aria-modal="true" aria-label={title+' in City'} ref={ref} tabIndex={-1}>
-      <header className="city-panel-heading"><div><p className="world-os-kicker">City details</p><h2>{title}</h2></div><button onClick={onClose}>Back to City · Esc</button></header>
-      {children}
+      <header className="city-panel-heading">
+        <div className="city-panel-heading__title">
+          <span className="city-panel-heading__crumb">City</span>
+          <span className="city-panel-heading__sep" aria-hidden="true">/</span>
+          <h2>{title}</h2>
+          <span className={`city-panel-heading__badge${historical?' is-historical':''}`}>
+            <i aria-hidden="true"/>
+            {dayLabel}
+          </span>
+        </div>
+        <button type="button" className="city-panel-close" onClick={onClose}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10.5 3.5L6 8l4.5 4.5M6 8h7.5"/>
+          </svg>
+          Back to City · Esc
+        </button>
+      </header>
+      <div className="city-detail-panel__body">
+        {children}
+      </div>
     </section>
   </div>;
 }
@@ -57,6 +103,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   const [params,setParams]=useSearchParams();
   useEffect(()=>{if(!panel&&params.has('region')){const next=new URLSearchParams(params);next.delete('region');setParams(next,{replace:true});}},[panel,params,setParams]);
   const [proposal,setProposal]=useState<CityProposal>(null);
+  const [activityCollapsed,setActivityCollapsed]=useState(false);
   const tick=observerState.tick;
   // Snapshots describe the last committed day. Current clock state can change
   // before the next snapshot commits, so never use snapshot status for Live.
@@ -152,11 +199,20 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   return <section className="world-os-world-workspace city-home">
     <div inert={panel?true:undefined} aria-hidden={panel?true:undefined}>
     <nav className="city-context-actions" aria-label="Explore City details">
-      {PANELS.map(([path,label])=><Link key={path} to={href(path)}>{label}</Link>)}
-      {vaultSummary.enabled&&<Link className="city-vault-pill" to={href('news-communications')+'#unsealing-vault'} title={vaultSummary.countdownText}>
-        <span className="city-vault-pill__dot" aria-hidden="true"/>
-        Vault: {vaultSummary.sealedCount} sealed · {vaultSummary.unsealedCount} unsealed
-      </Link>}
+      <div className="city-context-actions__track">
+        {RIBBON_GROUPS.map((group, groupIndex)=><div key={group.id} className="city-ribbon-group">
+          {groupIndex>0&&<span className="city-ribbon-sep" aria-hidden="true"/>}
+          <span className="city-ribbon-group-label" aria-hidden="true">{group.label}</span>
+          {group.items.map(item=>{
+            const isActive=Boolean(panel&&item.panelNames.includes(panel));
+            return <Link key={item.path} to={href(item.path)} className={isActive?'is-active':undefined}>{item.label}</Link>;
+          })}
+          {group.id==='society'&&vaultSummary.enabled&&<Link className="city-vault-pill" to={href('news-communications')+'#unsealing-vault'} title={vaultSummary.countdownText}>
+            <span className="city-vault-pill__dot" aria-hidden="true"/>
+            Vault: {vaultSummary.sealedCount} sealed · {vaultSummary.unsealedCount} unsealed
+          </Link>}
+        </div>)}
+      </div>
     </nav>
     {overlayRequested&&branchDiff.isError&&<aside className="city-delta-banner" role="alert" aria-label="3D City Delta Overlay error">
       <div>
@@ -184,7 +240,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
         <button type="button" onClick={clearDeltaOverlay}>Clear overlay</button>
       </div>
     </aside>}
-    <div className={'city-stage'+(cityState.view==='3d'?' city-stage--district':'')}>
+    <div className={'city-stage'+(cityState.view==='3d'?' city-stage--district':activityCollapsed?' city-stage--activity-collapsed':'')}>
       <CivicCity
         agents={frame?city.data?.agents:[]} firms={frame?city.data?.firms:[]} events={markers}
         map={frame?city.data?.map:null} frame={frame} civic={frame?city.data?.civic:null}
@@ -206,7 +262,14 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
             onFallback={()=>updateCity({view:'atlas'})}/>
         </Suspense>}
       />
-      <CityActivityPanel activity={activity} runId={runId} tick={tick} onSelect={projection.setObserverState}/>
+      <CityActivityPanel
+        activity={activity}
+        runId={runId}
+        tick={tick}
+        onSelect={projection.setObserverState}
+        collapsed={cityState.view!=='3d'&&activityCollapsed}
+        onToggleCollapse={cityState.view!=='3d'?()=>setActivityCollapsed(value=>!value):undefined}
+      />
     </div>
     {!hosted&&<details className="city-secondary"><summary>Construction & citizen actions</summary>
       <UrbanDevelopment runId={runId} tick={tick} fork={observerState.fork} stale={stale} onPreview={setProposal}/>
@@ -219,6 +282,6 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
       </>:<p>{TERMINAL.has(String(summary?.status))?'This run has ended. Current provider activity is unavailable.':runtime.data?"Runtime telemetry does not match this city's run and fork context.":'Live provider telemetry is unavailable for this frame.'}</p>}
     </details>}
     </div>
-    {panel&&<CityDetailPanel title={panel} onClose={closePanel}>{children}</CityDetailPanel>}
+    {panel&&<CityDetailPanel title={panel} tick={tick} frameTick={frame?.tick??null} onClose={closePanel}>{children}</CityDetailPanel>}
   </section>;
 }

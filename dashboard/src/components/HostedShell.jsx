@@ -19,11 +19,11 @@ function HostedSpectatorLanding({ spectator, onOpenSignIn }) {
       [{
         path: "*",
         element: (
-          <div className="min-h-screen">
+          <div className="min-h-screen bg-[var(--ae-bg,#EEF2F0)] text-[var(--ae-text,#263A53)]">
             <div className="season-broadcast__spectator-bar">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="world-os-kicker">Manyworld · AgentsCity</span>
-                <span className="season-broadcast__pill season-broadcast__pill--pos">
+                <span className="season-broadcast__pill season-broadcast__pill--pos whitespace-nowrap">
                   Public Read-Only Spectator
                 </span>
                 <span className="season-broadcast__mono">
@@ -32,7 +32,7 @@ function HostedSpectatorLanding({ spectator, onOpenSignIn }) {
               </div>
               <button
                 type="button"
-                className="season-broadcast__button"
+                className="season-broadcast__button whitespace-nowrap"
                 onClick={onOpenSignIn}
               >
                 Operator / Agent Sign In
@@ -83,16 +83,34 @@ function errorMessage(reason) {
 }
 
 function SessionBar({ session, selectedRun, onChooseRun, onLogout }) {
-  return <div className="border-b border-mint-300/10 bg-ink-950/95 px-3 py-2 sm:px-5">
-    <div className="mx-auto flex max-w-[1800px] flex-wrap items-center gap-2 text-xs">
-      <span className="eyebrow">Hosted tenant</span>
-      <code className="text-slate-400">{session.tenant_id}</code>
-      <Badge tone={session.role === "admin" ? "good" : "neutral"}>{session.role}</Badge>
-      <span className="text-slate-600">user {session.user_id}</span>
-      {selectedRun && <button className="button !min-h-8" onClick={onChooseRun}>Runs · {selectedRun.display_name}</button>}
-      <button className="button ml-auto !min-h-8" onClick={onLogout}>Log out</button>
+  return (
+    <div className="border-b border-[var(--ae-header-rule,rgba(250,252,250,0.16))] bg-[var(--ae-header-bg,#12233F)] px-3 py-2 text-[var(--ae-header-ink,#FAFCFA)] sm:px-5">
+      <div className="mx-auto flex max-w-[1800px] flex-wrap items-center gap-2.5 text-xs">
+        <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-[var(--ae-header-muted,#B8C7D9)]">
+          Hosted tenant
+        </span>
+        <code className="font-mono text-[11px] text-[var(--ae-header-ink,#FAFCFA)]">{session.tenant_id}</code>
+        <Badge tone={session.role === "admin" ? "good" : "neutral"}>{session.role}</Badge>
+        <span className="font-mono text-[11px] text-[var(--ae-header-muted,#B8C7D9)]">user {session.user_id}</span>
+        {selectedRun && (
+          <button
+            type="button"
+            className="min-h-8 whitespace-nowrap rounded-[3px] border border-[var(--ae-header-rule,rgba(250,252,250,0.28))] bg-white/10 px-2.5 py-1 text-xs font-semibold text-[var(--ae-header-ink,#FAFCFA)] hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[var(--ae-focus,#8BB1FF)] focus-visible:outline-offset-2"
+            onClick={onChooseRun}
+          >
+            Runs · {selectedRun.display_name}
+          </button>
+        )}
+        <button
+          type="button"
+          className="ml-auto min-h-8 whitespace-nowrap rounded-[3px] border border-[var(--ae-header-rule,rgba(250,252,250,0.28))] bg-white/10 px-2.5 py-1 text-xs font-semibold text-[var(--ae-header-ink,#FAFCFA)] hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[var(--ae-focus,#8BB1FF)] focus-visible:outline-offset-2"
+          onClick={onLogout}
+        >
+          Log out
+        </button>
+      </div>
     </div>
-  </div>;
+  );
 }
 
 function HostedAccess({ config, onAuthenticated }) {
@@ -153,41 +171,99 @@ function HostedAccess({ config, onAuthenticated }) {
     }
   }
 
-  return <main className="mx-auto flex min-h-screen max-w-6xl items-center px-4 py-10">
-    <div className="grid w-full gap-4 lg:grid-cols-[1fr_460px]">
-      <section className="rounded-2xl border border-mint-300/15 bg-ink-900/80 p-7">
-        <div className="eyebrow">Manyworld · Hosted</div>
-        <h1 className="mt-3 max-w-xl text-4xl font-semibold text-slate-100">One deterministic world per tenant run.</h1>
-        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-slate-400">Sessions stay in secure HttpOnly cookies. Tenant and run selection remain in this browser tab only; credentials are never placed in browser storage.</p>
-        <div className="mt-8 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Isolation</div><p className="mt-2 text-xs text-slate-500">Tenant-scoped catalog, run, and artifact boundaries.</p></div>
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Roles</div><p className="mt-2 text-xs text-slate-500">Agent owners manage their connectors; administrators operate runs.</p></div>
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Evidence</div><p className="mt-2 text-xs text-slate-500">Immutable snapshots at completed boundaries.</p></div>
-        </div>
-      </section>
+  return (
+    <main className="mx-auto flex min-h-screen max-w-6xl items-center bg-[var(--ae-bg,#EEF2F0)] px-4 py-10 text-[var(--ae-text,#263A53)]">
+      <div className="grid w-full gap-4 lg:grid-cols-[1fr_460px]">
+        <section className="rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-7">
+          <div className="eyebrow">Manyworld · Hosted</div>
+          <h1 className="mt-3 max-w-xl text-4xl font-semibold tracking-tight text-[var(--ae-text-hi,#12233F)]">
+            One deterministic world per tenant run.
+          </h1>
+          <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">
+            Sessions stay in secure HttpOnly cookies. Tenant and run selection remain in this browser tab only; credentials are never placed in browser storage.
+          </p>
+          <div className="mt-8 grid gap-3 sm:grid-cols-3">
+            <div className="rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-4">
+              <div className="eyebrow">Isolation</div>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">
+                Tenant-scoped catalog, run, and artifact boundaries.
+              </p>
+            </div>
+            <div className="rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-4">
+              <div className="eyebrow">Roles</div>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">
+                Agent owners manage their connectors; administrators operate runs.
+              </p>
+            </div>
+            <div className="rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-4">
+              <div className="eyebrow">Evidence</div>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">
+                Immutable snapshots at completed boundaries.
+              </p>
+            </div>
+          </div>
+        </section>
 
-      <section className="rounded-2xl border border-mint-300/15 bg-ink-850 p-6">
-        <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
-          <button aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => setView("login")}>Sign in</button>
-          <button aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => setView("register")}>Use invite</button>
-        </div>
-        {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
-        {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
-        {view === "login" ? <form className="space-y-4" onSubmit={login}>
-          <label className="block text-xs text-slate-400">Tenant UUID<input className="field mt-1" required value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="organization" /></label>
-          <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
-          <label className="block text-xs text-slate-400">Password<input className="field mt-1" type="password" required value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
-          <button className="button button-primary w-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        </form> : <form className="space-y-4" onSubmit={register}>
-          <label className="block text-xs text-slate-400">One-time invite token<input className="field mt-1" required value={inviteToken} onChange={event => setInviteToken(event.target.value)} autoComplete="off" /></label>
-          <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
-          <label className="block text-xs text-slate-400">Display name<input className="field mt-1" required value={displayName} onChange={event => setDisplayName(event.target.value)} autoComplete="name" /></label>
-          <label className="block text-xs text-slate-400">New password<input className="field mt-1" type="password" minLength={12} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
-          <button className="button button-primary w-full" disabled={busy}>{busy ? "Registering…" : "Register"}</button>
-        </form>}
-      </section>
-    </div>
-  </main>;
+        <section className="rounded-[8px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-6">
+          <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
+            <button type="button" aria-pressed={view === "login"} className={`button whitespace-nowrap ${view === "login" ? "button-primary" : ""}`} onClick={() => setView("login")}>Sign in</button>
+            <button type="button" aria-pressed={view === "register"} className={`button whitespace-nowrap ${view === "register" ? "button-primary" : ""}`} onClick={() => setView("register")}>Use invite</button>
+          </div>
+          {notice && (
+            <p role="status" className="mb-4 rounded-[3px] border border-[var(--ae-pos,#6A8418)] bg-[var(--ae-wash-pos,#EDF5D1)] p-3 text-xs font-medium text-[var(--ae-ink-pos,#12233F)]">
+              {notice}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="mb-4 rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] p-3 text-xs font-medium text-[var(--ae-ink-neg,#8F1F12)]">
+              {error}
+            </p>
+          )}
+          {view === "login" ? (
+            <form className="space-y-4" onSubmit={login}>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Tenant UUID
+                <input className="field mt-1" required value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="organization" />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Email
+                <input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Password
+                <input className="field mt-1" type="password" required value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" />
+              </label>
+              <button className="button button-primary w-full whitespace-nowrap" disabled={busy}>
+                {busy ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+          ) : (
+            <form className="space-y-4" onSubmit={register}>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                One-time invite token
+                <input className="field mt-1" required value={inviteToken} onChange={event => setInviteToken(event.target.value)} autoComplete="off" />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Email
+                <input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Display name
+                <input className="field mt-1" required value={displayName} onChange={event => setDisplayName(event.target.value)} autoComplete="name" />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                New password
+                <input className="field mt-1" type="password" minLength={12} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" />
+              </label>
+              <button className="button button-primary w-full whitespace-nowrap" disabled={busy}>
+                {busy ? "Registering…" : "Register"}
+              </button>
+            </form>
+          )}
+        </section>
+      </div>
+    </main>
+  );
 }
 
 function RunDirectory({ config, session, runs, members, busy, error, onRefresh, onSelect, onCreated, onMembersChanged }) {
@@ -252,49 +328,174 @@ function RunDirectory({ config, session, runs, members, busy, error, onRefresh, 
     });
   }
 
-  return <main className="mx-auto grid max-w-[1500px] grid-cols-12 gap-4 px-4 py-6">
-    <div className="col-span-full flex flex-wrap items-end justify-between gap-3">
-      <div><div className="eyebrow">Tenant workspace</div><h1 className="mt-1 text-2xl font-semibold text-slate-100">Choose a simulation run</h1><p className="mt-1 text-xs text-slate-500">Only runs returned by this tenant-scoped session are selectable.</p></div>
-      <button className="button" disabled={busy} onClick={onRefresh}>Refresh</button>
-    </div>
-    {error && <div role="alert" className="col-span-full rounded-xl border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</div>}
-    {actionError && <div role="alert" className="col-span-full rounded-xl border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{actionError}</div>}
-
-    <Panel title={`Runs · ${runs.length}`} eyebrow="Tenant-scoped catalog" className="col-span-full lg:col-span-8">
-      <div className="scrollbar max-h-[520px] overflow-y-auto p-4">
-        {runs.length ? <div className="space-y-2">{runs.map(run => <button key={run.run_id} className="flex w-full items-center justify-between gap-3 rounded-xl border border-mint-300/10 bg-ink-950/35 p-4 text-left hover:border-mint-300/30" onClick={() => onSelect(run)}>
-          <div><strong className="text-sm text-slate-200">{run.display_name}</strong><p className="mt-1 text-[10px] text-slate-600">{run.run_id} · {run.run_key}</p></div><Badge tone={run.status === "running" ? "good" : run.status === "failed" ? "bad" : "neutral"}>{run.status}</Badge>
-        </button>)}</div> : <Empty>No runs exist for this tenant yet.</Empty>}
+  return (
+    <main className="mx-auto grid max-w-[1500px] grid-cols-12 gap-4 px-4 py-6 text-[var(--ae-text,#263A53)]">
+      <div className="col-span-full flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="eyebrow">Tenant workspace</div>
+          <h1 className="mt-1 text-2xl font-semibold text-[var(--ae-text-hi,#12233F)]">Choose a simulation run</h1>
+          <p className="mt-1 text-xs text-[var(--ae-text-2,#4A5C6E)]">Only runs returned by this tenant-scoped session are selectable.</p>
+        </div>
+        <button type="button" className="button whitespace-nowrap" disabled={busy} onClick={onRefresh}>Refresh</button>
       </div>
-    </Panel>
 
-    <div className="col-span-full space-y-4 lg:col-span-4">
-      {capabilities.createRuns ? <Panel title="Create run" eyebrow="Administrator">
-        <form className="space-y-3 p-4" onSubmit={createRun}>
-          <label className="block text-xs text-slate-500">Display name<input className="field mt-1" maxLength={160} required value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>
-          <label className="block text-xs text-slate-500">Allowlisted profile<select className="field mt-1" required value={profile} onChange={event => setProfile(event.target.value)}>{config.profiles.map(slug => <option key={slug}>{slug}</option>)}</select></label>
-          <button className="button button-primary w-full" disabled={busy || actionBusy || !profile}>Create paused run</button>
-        </form>
-      </Panel> : <Panel title="Observer access" eyebrow="Read only"><p className="p-4 text-xs leading-relaxed text-slate-500">You can inspect and follow tenant runs. Creation and controls require an administrator.</p></Panel>}
+      {error && (
+        <div role="alert" className="col-span-full rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] p-3 text-xs font-medium text-[var(--ae-ink-neg,#8F1F12)]">
+          {error}
+        </div>
+      )}
+      {actionError && (
+        <div role="alert" className="col-span-full rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] p-3 text-xs font-medium text-[var(--ae-ink-neg,#8F1F12)]">
+          {actionError}
+        </div>
+      )}
 
-      {capabilities.administerTenant && <Panel title="Invite member" eyebrow="One-time credential">
-        <form className="space-y-3 p-4" onSubmit={createInvite}>
-          <label className="block text-xs text-slate-500">Email<input className="field mt-1" type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} /></label>
-          <label className="block text-xs text-slate-500">Role<select className="field mt-1" value={inviteRole} onChange={event => setInviteRole(event.target.value)}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Administrator</option></select></label>
-          <button className="button w-full" disabled={busy || actionBusy}>Create invite</button>
-        </form>
-        {oneTimeInvite && <div className="border-t border-mint-300/10 p-4"><div className="eyebrow">Copy now · shown once</div><code className="mt-2 block break-all rounded-lg bg-ink-950 p-3 text-xs text-mint-300">{oneTimeInvite.invite_token}</code><button className="button mt-2" disabled={actionBusy} onClick={revokeInvite}>Revoke invite</button></div>}
-      </Panel>}
-    </div>
+      <Panel title={`Runs · ${runs.length}`} eyebrow="Tenant-scoped catalog" className="col-span-full lg:col-span-8">
+        <div className="scrollbar max-h-[520px] overflow-y-auto p-4">
+          {runs.length ? (
+            <div className="space-y-2">
+              {runs.map(run => (
+                <button
+                  type="button"
+                  key={run.run_id}
+                  className="flex w-full items-center justify-between gap-3 rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-2,#E5ECE9)] p-4 text-left transition-colors hover:border-[var(--ae-accent,#2457D6)] hover:bg-[var(--ae-wash-accent,#EAF0FC)] focus-visible:outline-2 focus-visible:outline-[var(--ae-focus,#2457D6)] focus-visible:outline-offset-2"
+                  onClick={() => onSelect(run)}
+                >
+                  <div>
+                    <strong className="text-sm font-semibold text-[var(--ae-text-hi,#12233F)]">{run.display_name}</strong>
+                    <p className="mt-1 font-mono text-[10.5px] text-[var(--ae-text-3,#526476)]">{run.run_id} · {run.run_key}</p>
+                  </div>
+                  <Badge tone={run.status === "running" ? "good" : run.status === "failed" ? "bad" : "neutral"}>
+                    {run.status}
+                  </Badge>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Empty>No runs exist for this tenant yet.</Empty>
+          )}
+        </div>
+      </Panel>
 
-    {capabilities.administerTenant && <Panel title={`Members · ${members.length}`} eyebrow="Role and session controls" className="col-span-full">
-      <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>User UUID</th><th>Role</th><th>Status</th><th /></tr></thead><tbody>{members.map(member => {
-        const draft = memberDrafts[member.user_id] || member;
-        const self = member.user_id === session.user_id;
-        return <tr key={member.user_id}><td><code className="text-[10px]">{member.user_id}</code>{self && <Badge tone="good">you</Badge>}</td><td><select className="field !w-auto !py-1.5" disabled={self} value={draft.role} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, role: event.target.value } }))}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Admin</option></select></td><td><select className="field !w-auto !py-1.5" disabled={self} value={draft.status} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, status: event.target.value } }))}><option value="active">Active</option><option value="revoked">Revoked</option></select></td><td><button className="button !min-h-8" disabled={self || busy || actionBusy} onClick={() => updateMember(member)}>Save</button></td></tr>;
-      })}</tbody></table></div>
-    </Panel>}
-  </main>;
+      <div className="col-span-full space-y-4 lg:col-span-4">
+        {capabilities.createRuns ? (
+          <Panel title="Create run" eyebrow="Administrator">
+            <form className="space-y-3 p-4" onSubmit={createRun}>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Display name
+                <input className="field mt-1" maxLength={160} required value={displayName} onChange={event => setDisplayName(event.target.value)} />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Allowlisted profile
+                <select className="field mt-1" required value={profile} onChange={event => setProfile(event.target.value)}>
+                  {config.profiles.map(slug => <option key={slug}>{slug}</option>)}
+                </select>
+              </label>
+              <button className="button button-primary w-full whitespace-nowrap" disabled={busy || actionBusy || !profile}>
+                Create paused run
+              </button>
+            </form>
+          </Panel>
+        ) : (
+          <Panel title="Observer access" eyebrow="Read only">
+            <p className="p-4 text-xs leading-relaxed text-[var(--ae-text-2,#4A5C6E)]">
+              You can inspect and follow tenant runs. Creation and controls require an administrator.
+            </p>
+          </Panel>
+        )}
+
+        {capabilities.administerTenant && (
+          <Panel title="Invite member" eyebrow="One-time credential">
+            <form className="space-y-3 p-4" onSubmit={createInvite}>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Email
+                <input className="field mt-1" type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} />
+              </label>
+              <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+                Role
+                <select className="field mt-1" value={inviteRole} onChange={event => setInviteRole(event.target.value)}>
+                  <option value="observer">Observer</option>
+                  <option value="agent_owner">Agent owner</option>
+                  <option value="admin">Administrator</option>
+                </select>
+              </label>
+              <button className="button w-full whitespace-nowrap" disabled={busy || actionBusy}>Create invite</button>
+            </form>
+            {oneTimeInvite && (
+              <div className="border-t border-[var(--ae-caution,#B4690E)] bg-[var(--ae-wash-caution,#FDF4E1)] p-4 text-[var(--ae-ink-caution,#6E3F04)]">
+                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider">Copy now · shown once</div>
+                <code className="mt-2 block break-all rounded-[3px] border border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] p-2.5 font-mono text-xs font-semibold text-[var(--ae-text-hi,#12233F)]">
+                  {oneTimeInvite.invite_token}
+                </code>
+                <button type="button" className="button mt-2 whitespace-nowrap" disabled={actionBusy} onClick={revokeInvite}>
+                  Revoke invite
+                </button>
+              </div>
+            )}
+          </Panel>
+        )}
+      </div>
+
+      {capabilities.administerTenant && (
+        <Panel title={`Members · ${members.length}`} eyebrow="Role and session controls" className="col-span-full">
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr><th>User UUID</th><th>Role</th><th>Status</th><th /></tr>
+              </thead>
+              <tbody>
+                {members.map(member => {
+                  const draft = memberDrafts[member.user_id] || member;
+                  const self = member.user_id === session.user_id;
+                  return (
+                    <tr key={member.user_id}>
+                      <td className="whitespace-nowrap">
+                        <code className="mr-2 font-mono text-[10.5px] text-[var(--ae-text-hi,#12233F)]">{member.user_id}</code>
+                        {self && <Badge tone="good">you</Badge>}
+                      </td>
+                      <td>
+                        <select
+                          className="field !w-auto !py-1.5"
+                          disabled={self}
+                          value={draft.role}
+                          onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, role: event.target.value } }))}
+                        >
+                          <option value="observer">Observer</option>
+                          <option value="agent_owner">Agent owner</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </td>
+                      <td>
+                        <select
+                          className="field !w-auto !py-1.5"
+                          disabled={self}
+                          value={draft.status}
+                          onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, status: event.target.value } }))}
+                        >
+                          <option value="active">Active</option>
+                          <option value="revoked">Revoked</option>
+                        </select>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="button !min-h-8 whitespace-nowrap"
+                          disabled={self || busy || actionBusy}
+                          onClick={() => updateMember(member)}
+                        >
+                          Save
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      )}
+    </main>
+  );
 }
 
 export function HostedShell({ config }) {
@@ -368,13 +569,13 @@ export function HostedShell({ config }) {
     if (config?.spectator?.enabled && !showSignIn) {
       return <HostedSpectatorLanding spectator={config.spectator} onOpenSignIn={() => setShowSignIn(true)} />;
     }
-    return <>
+    return <div className="min-h-screen bg-[var(--ae-bg,#EEF2F0)]">
       {config?.spectator?.enabled && (
         <div className="season-broadcast__spectator-bar">
           <span className="world-os-kicker">Manyworld · Hosted Access</span>
           <button
             type="button"
-            className="season-broadcast__button"
+            className="season-broadcast__button whitespace-nowrap"
             onClick={() => setShowSignIn(false)}
           >
             ← Back to Live Season Broadcast
@@ -382,16 +583,38 @@ export function HostedShell({ config }) {
         </div>
       )}
       <HostedAccess config={config} onAuthenticated={authenticated} />
-    </>;
+    </div>;
   }
-  return <div className="min-h-screen">
-    <SessionBar session={session} selectedRun={selectedRun} onChooseRun={() => { syncRouting(session, selectedRun); setDirectoryOpen(true); }} onLogout={logout} />
-    {directoryOpen || !selectedRun ? <RunDirectory config={config} session={session} runs={runs} members={members} busy={busy} error={error}
-      onRefresh={() => refreshDirectory()} onSelect={run => { syncRouting(session, run); setSelectedRun(run); setDirectoryOpen(false); }}
-      onCreated={created} onMembersChanged={() => refreshDirectory()} />
-      : <>
-        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel session={session} run={selectedRun} />}
-        <HostedCityWorkspace key={selectedRun.run_id} session={session} run={selectedRun} />
-      </>}
-  </div>;
+
+  return (
+    <div className="min-h-screen bg-[var(--ae-bg,#EEF2F0)] text-[var(--ae-text,#263A53)]">
+      <SessionBar
+        session={session}
+        selectedRun={selectedRun}
+        onChooseRun={() => { syncRouting(session, selectedRun); setDirectoryOpen(true); }}
+        onLogout={logout}
+      />
+      {directoryOpen || !selectedRun ? (
+        <RunDirectory
+          config={config}
+          session={session}
+          runs={runs}
+          members={members}
+          busy={busy}
+          error={error}
+          onRefresh={() => refreshDirectory()}
+          onSelect={run => { syncRouting(session, run); setSelectedRun(run); setDirectoryOpen(false); }}
+          onCreated={created}
+          onMembersChanged={() => refreshDirectory()}
+        />
+      ) : (
+        <>
+          {(session.role === "agent_owner" || session.role === "admin") && (
+            <AgentConnectionsPanel session={session} run={selectedRun} />
+          )}
+          <HostedCityWorkspace key={selectedRun.run_id} session={session} run={selectedRun} />
+        </>
+      )}
+    </div>
+  );
 }

@@ -81,8 +81,8 @@ export function WorkspaceTable<T extends { id?: string | number }>({
   rowKey?(row: T, index: number): string | number;
 }) {
   const selectable = Boolean(onSelect);
-  return <div className="world-os-workspace-table-wrap">
-    <table className="world-os-workspace-table">
+  return <div className="world-os-workspace-table-wrap cw-table-wrap">
+    <table className="world-os-workspace-table cw-table">
       <caption className="sr-only">{caption}</caption>
       <thead><tr>
         {selectable && <th scope="col" className="sr-only">Select row</th>}
@@ -91,9 +91,9 @@ export function WorkspaceTable<T extends { id?: string | number }>({
       <tbody>{rows.length ? rows.map((row, index) => {
         const key = rowKey?.(row, index) ?? row.id ?? index;
         const selected = selectedId != null && String(key) === String(selectedId);
-        return <tr key={key} className={selected ? "selected" : ""}>
+        return <tr key={key} className={selected ? "selected is-selected" : ""}>
           {selectable && <td className="world-os-workspace-table-select">
-            <button type="button" className="button" aria-pressed={selected}
+            <button type="button" className="button cw-btn cw-btn--sm" aria-pressed={selected}
               aria-label={`Select ${caption} row ${key}`}
               onClick={() => onSelect?.(row)}>Select</button>
           </td>}

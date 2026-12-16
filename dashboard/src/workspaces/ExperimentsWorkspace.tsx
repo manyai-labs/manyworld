@@ -13,6 +13,7 @@ import {
   workspaceUrl,
   useWorkspaceProjection,
 } from "./workspaceShared";
+import "./counterfactual-studio.css";
 
 type EvidenceRow = { id: number; [key: string]: unknown };
 type ExperimentsProjection = {
@@ -64,14 +65,40 @@ export function ExperimentsWorkspace() {
     });
   };
   const experimentUrl = (id: number) => workspaceUrl(projection.runId, `experiments/${id}`, projection.observerState);
-  const operatorUrl = workspaceUrl(projection.runId, "overview", projection.observerState);
+  const operatorUrl = workspaceUrl(projection.runId, "operations", projection.observerState);
+  const multiverseUrl = workspaceUrl(projection.runId, "multiverse", projection.observerState);
+  const investigationsUrl = workspaceUrl(projection.runId, "investigations", projection.observerState);
 
-  return <section className="world-os-experiments-workspace">
-    <WorkspaceHeader title="Experiments" kicker="Evidence scope and counterfactual lab"
-      sourceLabel="Experiments workspace committed projection" envelope={projection.envelope} />
+  return <section className="world-os-experiments-workspace research-studio">
+    <WorkspaceHeader
+      title="Experiments"
+      kicker="Research & Analysis Studio · Evidence scope and counterfactual lab"
+      sourceLabel="Experiments workspace committed projection"
+      envelope={projection.envelope}
+      actions={<span className="research-studio__guard-pill">$0 Paid LLM Spend Guard</span>}
+    />
+
     <WorkspaceState loading={projection.loading} error={projection.error}>
+      <nav className="research-studio__bar" aria-label="Research & Analysis Studio navigation">
+        <div className="research-studio__tabs" role="group" aria-label="Experiment evidence view">
+          {(["evidence", "rehearsals", "forecasts", "campaigns", "inputs", "price-studies", "counterfactual-studio", "decisions"] as View[]).map(item => (
+            <button type="button" key={item} aria-pressed={view === item} onClick={() => choose(item)}>
+              {item === "price-studies" ? "Price studies" : item === "counterfactual-studio" ? "Counterfactual Studio" : text(item)}
+            </button>
+          ))}
+        </div>
+        <div className="research-studio__crosslinks">
+          <Link to={multiverseUrl} className="research-studio__crosslink">
+            Multiverse Diff <span className="research-studio__pillar-arrow" aria-hidden="true">↗</span>
+          </Link>
+          <Link to={investigationsUrl} className="research-studio__crosslink">
+            Causal Lab <span className="research-studio__pillar-arrow" aria-hidden="true">↗</span>
+          </Link>
+        </div>
+      </nav>
+
       {view !== "price-studies" && view !== "counterfactual-studio" && <>
-      <dl className="world-os-summary-strip" aria-label="Experiment summary">
+      <dl className="world-os-summary-strip research-studio__summary" aria-label="Experiment summary">
         <div><dt>Acceptance records</dt><dd>{model.acceptance.length}</dd></div>
         <div><dt>Checkpoints</dt><dd>{model.checkpoints.length}</dd></div>
         <div><dt>Predictions</dt><dd>{model.predictions.length}</dd></div>
@@ -79,22 +106,22 @@ export function ExperimentsWorkspace() {
         <div><dt>Results</dt><dd>{model.results.length}</dd></div>
       </dl>
       {model.currentOnlyArtifactsOmitted && <p className="world-os-stale-callout">Current-only campaign artifacts are intentionally omitted from this historical view.</p>}
-      <aside className="world-os-experiment-boundary" aria-label="Experiment action boundary">
-        <div><p className="world-os-kicker">Operator boundary</p><strong>Observer routes never start provider spend or mutate the run.</strong></div>
-        <p>{actions.reason || "The run is paused at the live boundary; authorized operator controls may prepare a fork or shock."}</p>
-        <Link to={operatorUrl}>Review authorized run controls <span>↗</span></Link>
+      <aside className="research-studio__boundary" aria-label="Experiment action boundary">
+        <div>
+          <p className="world-os-kicker">Operator boundary</p>
+          <strong>Observer routes never start provider spend or mutate the run.</strong>
+          <p>{actions.reason || "The run is paused at the live boundary; authorized operator controls may prepare a fork or shock."}</p>
+        </div>
+        <Link to={operatorUrl}>Review authorized run controls <span aria-hidden="true">↗</span></Link>
       </aside>
       </>}
-      <div className="world-os-view-switch world-os-experiment-tabs" role="group" aria-label="Experiment evidence view">
-        {(["evidence", "rehearsals", "forecasts", "campaigns", "inputs", "price-studies", "counterfactual-studio", "decisions"] as View[]).map(item => <button type="button" key={item} aria-pressed={view === item} onClick={() => choose(item)}>{item === "price-studies" ? "Price studies" : item === "counterfactual-studio" ? "Counterfactual Studio" : text(item)}</button>)}
-      </div>
 
       {view === "price-studies" && <PriceStudyWorkbench />}
       {view === "counterfactual-studio" && <CounterfactualStudioWorkspace />}
       {view === "decisions" && <article className="world-os-workspace-card">
         <header><div><p className="world-os-kicker">Bounded economic choices</p><h3>Agent decisions</h3></div></header>
         <p>Latest {projection.data?.decisions?.items.length || 0} of {projection.data?.decisions?.total || 0} recorded decisions at this tick. Confidence describes answer concentration, not the probability of economic success. Accepted actions passed engine validation.</p>
-        {projection.data?.decisions?.totals && <dl className="world-os-summary-strip" aria-label="All bounded decisions through this tick">
+        {projection.data?.decisions?.totals && <dl className="world-os-summary-strip research-studio__summary" aria-label="All bounded decisions through this tick">
           <div><dt>All decision calls</dt><dd>{projection.data.decisions.totals.provider_calls}</dd></div>
           <div><dt>All decision cost (USD)</dt><dd>${projection.data.decisions.totals.cost_usd.toFixed(6)}</dd></div>
           <div><dt>Actions accepted</dt><dd>{projection.data.decisions.totals.accepted}/{projection.data.decisions.totals.attempted}</dd></div>
@@ -124,9 +151,9 @@ export function ExperimentsWorkspace() {
         </>}
       </article>}
 
-      {view === "evidence" && <section className="world-os-evidence-cards" aria-label="Acceptance and release evidence">
-        {(model.acceptance as unknown as EvidenceRow[]).map(item => <article key={item.id} className={`world-os-evidence-card world-os-evidence-card--${item.classification}`}>
-          <header><span>{text(item.classification)}</span><small>{item.scheduled_tick == null ? "Unscheduled" : `Tick ${item.scheduled_tick}`}</small></header>
+      {view === "evidence" && <section className="world-os-evidence-cards research-studio__evidence-grid" aria-label="Acceptance and release evidence">
+        {(model.acceptance as unknown as EvidenceRow[]).map(item => <article key={item.id} className={`world-os-evidence-card research-studio__evidence-card world-os-evidence-card--${item.classification}`}>
+          <header><span className="research-studio__evidence-badge">{text(item.classification)}</span><small>{item.scheduled_tick == null ? "Unscheduled" : `Tick ${item.scheduled_tick}`}</small></header>
           <h3>{text(item.question, `Evidence record ${item.id}`)}</h3>
           <p>{classificationCopy(item.classification)}</p>
           {item.detail != null && item.detail !== "" && <small>{text(item.detail)}</small>}

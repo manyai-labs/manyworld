@@ -16,7 +16,12 @@ import {
 import "./counterfactual-studio.css";
 
 const STUDIO_BASE = "/api/v2/operator/research/studio";
-const ARM_PALETTE = ["#2f7cf6", "#e06c2b", "#1ca57c", "#9b5de5"];
+const ARM_PALETTE = [
+  "var(--ae-accent, #2457D6)",
+  "var(--ae-neg, #E44732)",
+  "var(--ae-cyan, #48AEB0)",
+  "var(--ae-pos, #6A8418)",
+];
 
 type StudioArm = {
   name: string;
@@ -134,17 +139,16 @@ function MultiSeedFanChart({
               x2={W - padR}
               y1={yt.y}
               y2={yt.y}
-              stroke="currentColor"
-              strokeOpacity="0.14"
-              strokeDasharray="3 3"
+              stroke="var(--ae-border-soft, #C8D0D3)"
+              strokeWidth="1"
             />
             <text
               x={padL - 8}
               y={yt.y + 3.5}
               textAnchor="end"
               fontSize="10"
-              fill="currentColor"
-              opacity="0.72"
+              fontFamily="var(--ae-font-mono, Cascadia Code, monospace)"
+              fill="var(--ae-text-3, #526476)"
             >
               {formatStudioNumber(yt.val, { digits: 2 })}
             </text>
@@ -158,8 +162,8 @@ function MultiSeedFanChart({
             y={H - 12}
             textAnchor="middle"
             fontSize="10"
-            fill="currentColor"
-            opacity="0.72"
+            fontFamily="var(--ae-font-mono, Cascadia Code, monospace)"
+            fill="var(--ae-text-3, #526476)"
           >
             Day {tick}
           </text>
@@ -177,7 +181,7 @@ function MultiSeedFanChart({
             .join(" ");
           return (
             <g key={series.arm}>
-              <path d={bandPath} fill={color} fillOpacity="0.16" />
+              <path d={bandPath} fill={color} fillOpacity="0.15" />
               <path d={meanPath} fill="none" stroke={color} strokeWidth="2.4" />
               {series.points.map((p) => (
                 <circle key={p.tick} cx={xOf(p.tick)} cy={yOf(p.mean)} r="2.6" fill={color} />
@@ -193,7 +197,7 @@ function MultiSeedFanChart({
               className="cf-studio__swatch"
               style={{ background: ARM_PALETTE[idx % ARM_PALETTE.length] }}
             />
-            <strong>{series.arm}</strong> (mean line · shaded p10–p90)
+            <strong>{series.arm}</strong> (mean · p10–p90 band)
           </span>
         ))}
       </div>
@@ -454,9 +458,10 @@ export function CounterfactualStudioWorkspace() {
       <section className="cf-studio" aria-label="Parallel Counterfactual Studio">
         <header className="cf-studio__header">
           <div>
-            <p className="world-os-kicker">Phase 3B · Counterfactual Studio</p>
+            <p className="world-os-kicker">Counterfactual Studio · Local Operator Lab</p>
             <h2 className="cf-studio__title">Parallel Counterfactual Studio</h2>
           </div>
+          <span className="cf-studio__pill cf-studio__pill--pos">$0 Paid LLM Spend Guard</span>
         </header>
         <p className="cf-studio__notice">
           Counterfactual Studio executes local parallel multi-seed worlds and DuckDB/Parquet
@@ -472,9 +477,10 @@ export function CounterfactualStudioWorkspace() {
       <section className="cf-studio" aria-label="Parallel Counterfactual Studio">
         <header className="cf-studio__header">
           <div>
-            <p className="world-os-kicker">Phase 3B · Counterfactual Studio</p>
+            <p className="world-os-kicker">Counterfactual Studio · Live Boundary Required</p>
             <h2 className="cf-studio__title">Parallel Counterfactual Studio</h2>
           </div>
+          <span className="cf-studio__pill cf-studio__pill--pos">$0 Paid LLM Spend Guard</span>
         </header>
         <p className="cf-studio__notice">
           Return to the <strong>live</strong> run boundary to design, launch, or cryptographically
@@ -502,14 +508,13 @@ export function CounterfactualStudioWorkspace() {
       <header className="cf-studio__header">
         <div>
           <p className="world-os-kicker">
-            Phase 3B · DuckDB / Parquet Monte Carlo & Coupling-Gain (γ) Diagnostics
+            DuckDB / Parquet Monte Carlo &amp; Coupling-Gain (γ) Diagnostics
           </p>
           <h2 className="cf-studio__title">Parallel Counterfactual Studio</h2>
           <p className="cf-studio__lead">
-            Design and execute N-seed × M-arm paired counterfactual studies in parallel across
-            isolated SQLite worlds, stream read-only to ZSTD Parquet, separate socially coupled
-            cascades (γ &gt; 0) from independent priors (γ ≈ 0), and export offline-verifiable
-            publication bundles.
+            Execute N-seed × M-arm paired counterfactual studies across isolated SQLite worlds,
+            stream read-only to ZSTD Parquet, separate socially coupled cascades (γ &gt; 0) from
+            independent priors (γ ≈ 0), and export offline-verifiable bundles.
           </p>
         </div>
         <div className="cf-studio__pills">
@@ -520,8 +525,8 @@ export function CounterfactualStudioWorkspace() {
       </header>
 
       <div className="cf-studio__layout">
-        {/* LEFT COLUMN: Experiment Designer + Saved Studies Rail */}
-        <div style={{ display: "grid", gap: "16px" }}>
+        {/* LEFT RAIL: Saved Studies & Experiment Designer */}
+        <div className="cf-studio__rail">
           <article className="cf-studio__card" aria-label="Experiment Designer">
             <div className="cf-studio__card-head">
               <h3>Experiment Designer</h3>
@@ -571,59 +576,72 @@ export function CounterfactualStudioWorkspace() {
                   onChange={(e) => setTicksInput(Number(e.target.value))}
                 />
               </label>
-              <label className="cf-studio__field">
-                <span>Parallel Workers (1–4)</span>
-                <input
-                  type="number"
-                  className="cf-studio__input"
-                  min={1}
-                  max={4}
-                  value={workersInput}
-                  onChange={(e) => setWorkersInput(Number(e.target.value))}
-                />
-              </label>
-              <label className="cf-studio__field">
-                <span>Citizens / World (8–100)</span>
-                <input
-                  type="number"
-                  className="cf-studio__input"
-                  min={8}
-                  max={100}
-                  value={popInput}
-                  onChange={(e) => setPopInput(Number(e.target.value))}
-                />
-              </label>
             </div>
 
-            <label className="cf-studio__field">
-              <span>Custom Study ID (optional)</span>
-              <input
-                type="text"
-                className="cf-studio__input"
-                placeholder="e.g. r21-fiscal-20seed"
-                value={studyIdInput}
-                onChange={(e) => setStudyIdInput(e.target.value)}
-              />
-            </label>
-
-            <div className="cf-studio__arm-list" aria-label="Configured Arms">
-              {armsDraft.map((arm, idx) => (
-                <div key={`${arm.name}-${idx}`} className="cf-studio__arm-row">
-                  <div className="cf-studio__arm-top">
-                    <strong>{arm.label || arm.name}</strong>
-                    <span
-                      className={`cf-studio__pill ${arm.is_baseline ? "cf-studio__pill--pos" : ""}`}
-                    >
-                      {arm.is_baseline ? "Baseline" : "Treatment"}
-                    </span>
-                  </div>
-                  <span className="cf-studio__mono">
-                    key: {arm.name} · {arm.shocks.length} shock{arm.shocks.length === 1 ? "" : "s"}
-                  </span>
-                  {arm.description && <span className="cf-studio__mono">{arm.description}</span>}
+            <details className="cf-studio__advanced">
+              <summary>
+                <span>Advanced parameters</span>
+                <span className="cf-studio__mono">
+                  {workersInput}w · {popInput} pop · {armsDraft.length} arm{armsDraft.length === 1 ? "" : "s"}
+                </span>
+              </summary>
+              <div className="cf-studio__advanced-body">
+                <div className="cf-studio__field-grid">
+                  <label className="cf-studio__field">
+                    <span>Parallel Workers (1–4)</span>
+                    <input
+                      type="number"
+                      className="cf-studio__input"
+                      min={1}
+                      max={4}
+                      value={workersInput}
+                      onChange={(e) => setWorkersInput(Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="cf-studio__field">
+                    <span>Citizens / World (8–100)</span>
+                    <input
+                      type="number"
+                      className="cf-studio__input"
+                      min={8}
+                      max={100}
+                      value={popInput}
+                      onChange={(e) => setPopInput(Number(e.target.value))}
+                    />
+                  </label>
                 </div>
-              ))}
-            </div>
+
+                <label className="cf-studio__field">
+                  <span>Custom Study ID (optional)</span>
+                  <input
+                    type="text"
+                    className="cf-studio__input"
+                    placeholder="e.g. r21-fiscal-20seed"
+                    value={studyIdInput}
+                    onChange={(e) => setStudyIdInput(e.target.value)}
+                  />
+                </label>
+
+                <div className="cf-studio__arm-list" aria-label="Configured Arms">
+                  {armsDraft.map((arm, idx) => (
+                    <div key={`${arm.name}-${idx}`} className="cf-studio__arm-row">
+                      <div className="cf-studio__arm-top">
+                        <strong>{arm.label || arm.name}</strong>
+                        <span
+                          className={`cf-studio__pill ${arm.is_baseline ? "cf-studio__pill--pos" : ""}`}
+                        >
+                          {arm.is_baseline ? "Baseline" : "Treatment"}
+                        </span>
+                      </div>
+                      <span className="cf-studio__mono">
+                        key: {arm.name} · {arm.shocks.length} shock{arm.shocks.length === 1 ? "" : "s"}
+                      </span>
+                      {arm.description && <span className="cf-studio__mono">{arm.description}</span>}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </details>
 
             {!formCheck.valid && (
               <div role="alert" className="cf-studio__notice cf-studio__notice--error">
@@ -688,13 +706,16 @@ export function CounterfactualStudioWorkspace() {
                   >
                     <strong>{item.title}</strong>
                     <span className="cf-studio__mono">
-                      {item.study_id} · {item.counts?.seeds || 0} seeds × {item.counts?.arms || 0}{" "}
-                      arms
+                      {item.counts?.seeds || 0} seeds × {item.counts?.arms || 0} arms ·{" "}
+                      {String(item.bundle_sha256 || item.study_id).slice(0, 12)}
                     </span>
-                    <span className="cf-studio__mono">
-                      Replay {item.counts?.replay_verified_cells || 0}/
-                      {item.counts?.total_cells || 0}
-                      {item.r21_calibration?.enabled ? " · R21 Real-US" : ""}
+                    <span className="cf-studio__status-row">
+                      <span className="cf-studio__dot" aria-hidden="true" />
+                      <span className="cf-studio__mono">
+                        Replay {item.counts?.replay_verified_cells || 0}/
+                        {item.counts?.total_cells || 0}
+                        {item.r21_calibration?.enabled ? " · R21 Real-US" : ""}
+                      </span>
                     </span>
                   </button>
                 ))}
@@ -703,13 +724,15 @@ export function CounterfactualStudioWorkspace() {
           </article>
         </div>
 
-        {/* RIGHT COLUMN: Study Evidence, Fan Chart, Paired Effects, Emergence γ, Proofs */}
+        {/* RIGHT ANALYTICAL WORKSPACE */}
         <div className="cf-studio__results">
           {!effectiveStudyId ? (
             <article className="cf-studio__card">
-              <h3>Select or launch a Counterfactual Study</h3>
+              <div className="cf-studio__card-head">
+                <h3>Select or launch a Counterfactual Study</h3>
+              </div>
               <p className="cf-studio__notice">
-                Results will display DuckDB/Parquet multi-seed fan charts, paired bootstrap
+                Results display DuckDB/Parquet multi-seed fan charts, paired bootstrap
                 treatment-effect tables, social coupling-gain (γ) diagnostics, R21 SCF/SUSB
                 calibration provenance, and offline SHA-256 replay proof verification.
               </p>
@@ -817,96 +840,111 @@ export function CounterfactualStudioWorkspace() {
                   )}
                 </article>
 
-                {/* Emergence & Coupling-Gain (γ) Diagnostics */}
-                {emergence && (
-                  <article
-                    className="cf-studio__card"
-                    aria-label="Emergence and Coupling Gain Diagnostics"
-                  >
+                {/* Top 2-Column Analytical Row: Fan Chart + Emergence (γ) */}
+                <div className={emergence ? "cf-studio__analytical-row" : undefined}>
+                  <article className="cf-studio__card" aria-label="Multi-Seed Trajectory Fan Chart">
                     <div className="cf-studio__card-head">
-                      <h3>Emergence & Coupling-Gain (γ) Diagnostics</h3>
-                      <span className="cf-studio__mono">
-                        Null γ ≈ 0 (uncoupled) · Coupled cascades γ &gt; 0
-                      </span>
+                      <h3>Multi-Seed Trajectory Fan Chart</h3>
+                      {availableMetrics.length > 0 && availableMetrics.length <= 6 ? (
+                        <div className="cf-studio__metric-pills" role="group" aria-label="Fan chart metric">
+                          {availableMetrics.map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              className="cf-studio__metric-pill"
+                              aria-pressed={activeMetric === m}
+                              onClick={() => setSelectedMetric(m)}
+                            >
+                              {m.replaceAll("_", " ")}
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <label style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
+                          <span className="cf-studio__mono">Metric</span>
+                          <select
+                            className="cf-studio__select"
+                            style={{ width: "auto" }}
+                            value={activeMetric}
+                            onChange={(e) => setSelectedMetric(e.target.value)}
+                            aria-label="Fan chart metric"
+                          >
+                            {availableMetrics.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
                     </div>
-                    <div className="cf-studio__gamma-grid">
-                      {Object.entries(emergence.by_arm || {}).map(([arm, diag]: [string, any]) => {
-                        const tone = emergenceVerdictTone(diag?.verdict);
-                        return (
-                          <div key={arm} className="cf-studio__gamma-card">
-                            <div className="cf-studio__arm-top">
-                              <strong>{arm}</strong>
-                              <span className={`cf-studio__pill cf-studio__pill--${tone}`}>
-                                {emergenceVerdictLabel(diag?.verdict)}
+                    <MultiSeedFanChart
+                      metric={activeMetric}
+                      fanMap={summary.fan_series?.[activeMetric]}
+                    />
+                  </article>
+
+                  {emergence && (
+                    <article
+                      className="cf-studio__card"
+                      aria-label="Emergence and Coupling Gain Diagnostics"
+                    >
+                      <div className="cf-studio__card-head">
+                        <h3>Emergence &amp; Coupling-Gain (γ)</h3>
+                        <span className="cf-studio__mono">Null γ ≈ 0 · Coupled γ &gt; 0</span>
+                      </div>
+                      <div className="cf-studio__gamma-grid">
+                        {Object.entries(emergence.by_arm || {}).map(([arm, diag]: [string, any]) => {
+                          const tone = emergenceVerdictTone(diag?.verdict);
+                          return (
+                            <div key={arm} className="cf-studio__gamma-card">
+                              <div className="cf-studio__arm-top">
+                                <strong>{arm}</strong>
+                                <span className={`cf-studio__pill cf-studio__pill--${tone}`}>
+                                  {emergenceVerdictLabel(diag?.verdict)}
+                                </span>
+                              </div>
+                              <div className="cf-studio__gamma-val">
+                                γ = {formatStudioNumber(diag?.mean_gamma, { digits: 4, signed: true })}
+                              </div>
+                              <span className="cf-studio__mono">
+                                95% CI: {formatConfidenceInterval(diag?.ci95_bootstrap, { digits: 4 })}
+                              </span>
+                              <span className="cf-studio__mono">
+                                Bank withdrawal γ:{" "}
+                                {formatStudioNumber(diag?.mean_bank_withdrawal_gamma, {
+                                  digits: 4,
+                                  signed: true,
+                                })}{" "}
+                                · Branching:{" "}
+                                {formatStudioNumber(diag?.mean_cascade_branching_ratio, { digits: 2 })}
                               </span>
                             </div>
-                            <div className="cf-studio__gamma-val">
-                              γ = {formatStudioNumber(diag?.mean_gamma, { digits: 4, signed: true })}
-                            </div>
-                            <span className="cf-studio__mono">
-                              95% CI: {formatConfidenceInterval(diag?.ci95_bootstrap, { digits: 4 })}
-                            </span>
-                            <span className="cf-studio__mono">
-                              Bank withdrawal γ:{" "}
-                              {formatStudioNumber(diag?.mean_bank_withdrawal_gamma, {
-                                digits: 4,
-                                signed: true,
-                              })}{" "}
-                              · Branching:{" "}
-                              {formatStudioNumber(diag?.mean_cascade_branching_ratio, { digits: 2 })}
-                            </span>
+                          );
+                        })}
+                      </div>
+
+                      {Object.entries(emergence.pairwise_vs_baseline || {}).map(
+                        ([arm, comp]: [string, any]) => (
+                          <div key={arm} className="cf-studio__notice">
+                            <strong>
+                              Paired Coupling Delta ({arm} vs {emergence.baseline_arm}):
+                            </strong>{" "}
+                            Δγ ={" "}
+                            <code>
+                              {formatStudioNumber(comp?.mean_gamma_delta, { digits: 4, signed: true })}
+                            </code>{" "}
+                            · 95% CI{" "}
+                            <code>{formatConfidenceInterval(comp?.ci95_bootstrap, { digits: 4 })}</code>{" "}
+                            · permutation p ={" "}
+                            <code>{formatStudioNumber(comp?.permutation_p_value, { digits: 4 })}</code>{" "}
+                            ({emergenceVerdictLabel(comp?.verdict)})
                           </div>
-                        );
-                      })}
-                    </div>
-
-                    {Object.entries(emergence.pairwise_vs_baseline || {}).map(
-                      ([arm, comp]: [string, any]) => (
-                        <div key={arm} className="cf-studio__notice">
-                          <strong>
-                            Paired Coupling Delta ({arm} vs {emergence.baseline_arm}):
-                          </strong>{" "}
-                          Δγ ={" "}
-                          <code>
-                            {formatStudioNumber(comp?.mean_gamma_delta, { digits: 4, signed: true })}
-                          </code>{" "}
-                          · 95% CI{" "}
-                          <code>{formatConfidenceInterval(comp?.ci95_bootstrap, { digits: 4 })}</code>{" "}
-                          · permutation p ={" "}
-                          <code>{formatStudioNumber(comp?.permutation_p_value, { digits: 4 })}</code>{" "}
-                          ({emergenceVerdictLabel(comp?.verdict)})
-                        </div>
-                      ),
-                    )}
-                  </article>
-                )}
-
-                {/* Multi-Seed DuckDB/Parquet Fan Chart */}
-                <article className="cf-studio__card" aria-label="Multi-Seed Trajectory Fan Chart">
-                  <div className="cf-studio__card-head">
-                    <h3>Multi-Seed Trajectory Fan Chart (Parquet Rollup)</h3>
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                      <span className="cf-studio__mono">Metric</span>
-                      <select
-                        className="cf-studio__select"
-                        style={{ width: "auto" }}
-                        value={activeMetric}
-                        onChange={(e) => setSelectedMetric(e.target.value)}
-                        aria-label="Fan chart metric"
-                      >
-                        {availableMetrics.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <MultiSeedFanChart
-                    metric={activeMetric}
-                    fanMap={summary.fan_series?.[activeMetric]}
-                  />
-                </article>
+                        ),
+                      )}
+                    </article>
+                  )}
+                </div>
 
                 {/* Paired Bootstrap Treatment-Effect Table */}
                 <article className="cf-studio__card" aria-label="Paired Treatment Effects">
@@ -943,7 +981,7 @@ export function CounterfactualStudioWorkspace() {
                                 <td>{formatStudioNumber(stats?.mean, { digits: 4 })}</td>
                                 <td>
                                   {isBase ? (
-                                    "baseline"
+                                    <span className="cf-studio__pill">baseline</span>
                                   ) : (
                                     <span
                                       className={

@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { installCityFixture } from "./fixtures/city";
 
 async function renderedContrast(locator: Locator) {
   return locator.evaluate(element => {
@@ -113,14 +114,44 @@ test("native controls use the color scheme of their visual surface", async ({ pa
     shell.appendChild(world);
     document.body.appendChild(shell);
 
-    const result = {
+    const read = () => ({
       observatory: getComputedStyle(document.querySelector(".civic-observatory")!).colorScheme,
       shell: getComputedStyle(shell).colorScheme,
       world: getComputedStyle(world).colorScheme,
-    };
+    });
+    const lightDefault = read();
+    document.documentElement.setAttribute("data-theme", "dark");
+    const darkMode = read();
+    document.documentElement.setAttribute("data-theme", "light");
+    const lightRestored = read();
+    document.documentElement.removeAttribute("data-theme");
     shell.remove();
-    return result;
+    return { lightDefault, darkMode, lightRestored };
   });
 
-  expect(schemes).toEqual({ observatory: "light", shell: "dark", world: "dark" });
+  expect(schemes.lightDefault).toEqual({ observatory: "light", shell: "light", world: "light" });
+  expect(schemes.darkMode).toEqual({ observatory: "light", shell: "dark", world: "dark" });
+  expect(schemes.lightRestored).toEqual({ observatory: "light", shell: "light", world: "light" });
+});
+
+test("header theme toggle switches between daylit light default and dark parity", async ({ page }) => {
+  await installCityFixture(page);
+  await page.goto("/runs/city-fixture/world");
+  await expect(page.getByRole("heading", { name: "City", exact: true })).toBeVisible();
+
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator(".world-os-shell")).toHaveCSS("color-scheme", "light");
+  const toDark = page.getByRole("button", { name: "Switch to dark theme" });
+  await expect(toDark).toHaveAttribute("aria-pressed", "false");
+
+  await toDark.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator(".world-os-shell")).toHaveCSS("color-scheme", "dark");
+  const toLight = page.getByRole("button", { name: "Switch to light theme" });
+  await expect(toLight).toHaveAttribute("aria-pressed", "true");
+
+  await toLight.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator(".world-os-shell")).toHaveCSS("color-scheme", "light");
+  await expect(page.getByRole("button", { name: "Switch to dark theme" })).toHaveAttribute("aria-pressed", "false");
 });

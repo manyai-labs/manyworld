@@ -74,6 +74,73 @@ function shortSha(value: unknown) {
   return s ? s.slice(0, 10) : "—";
 }
 
+function lawPillTone(value: unknown) {
+  const s = String(value || "").toLowerCase();
+  if (["enacted", "active", "executed", "approved", "disclosed", "yes", "regime active"].includes(s)) {
+    return { background: "var(--ae-wash-pos, #EDF5D1)", color: "var(--ae-ink-pos, #12233F)", borderColor: "var(--ae-pos, #6A8418)" };
+  }
+  if (["rejected", "failed", "blocked", "no", "undisclosed", "breach"].includes(s)) {
+    return { background: "var(--ae-wash-neg, #FCECE9)", color: "var(--ae-ink-neg, #8F1F12)", borderColor: "var(--ae-neg, #E44732)" };
+  }
+  if (["pending", "under_review", "filed", "introduced", "review"].includes(s)) {
+    return { background: "var(--ae-wash-caution, #FDF4E1)", color: "var(--ae-ink-caution, #6E3F04)", borderColor: "var(--ae-caution, #B4690E)" };
+  }
+  return { background: "var(--ae-surface-2, #E5ECE9)", color: "var(--ae-text-2, #4A5C6E)", borderColor: "var(--ae-border-soft, #C8D0D3)" };
+}
+
+function LawPill({ value, tone }: { value: unknown; tone?: { background: string; color: string; borderColor: string } }) {
+  const style = tone || lawPillTone(value);
+  return <span
+    className="cw-pill"
+    style={{
+      display: "inline-flex",
+      alignItems: "center",
+      padding: "2px 7px",
+      borderRadius: "3px",
+      borderWidth: "1px",
+      borderStyle: "solid",
+      borderColor: style.borderColor,
+      background: style.background,
+      color: style.color,
+      fontFamily: "var(--ae-font-mono)",
+      fontSize: "10px",
+      fontWeight: 600,
+      letterSpacing: "0.05em",
+      textTransform: "uppercase",
+      whiteSpace: "nowrap",
+    }}
+  >{text(value)}</span>;
+}
+
+const LAW_CARD_STYLE = {
+  padding: 0,
+  background: "var(--ae-surface-1, #FAFCFA)",
+  border: "1px solid var(--ae-border-soft, #C8D0D3)",
+  borderRadius: "8px",
+  overflow: "hidden",
+} as const;
+
+const LAW_CARD_HEAD_STYLE = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "10px",
+  padding: "10px 14px",
+  margin: 0,
+  background: "var(--ae-surface-2, #E5ECE9)",
+  borderBottom: "1px solid var(--ae-border-soft, #C8D0D3)",
+} as const;
+
+const LAW_CAUTION_STYLE = {
+  margin: 0,
+  padding: "8px 12px",
+  borderRadius: "4px",
+  border: "1px solid var(--ae-caution, #B4690E)",
+  background: "var(--ae-wash-caution, #FDF4E1)",
+  color: "var(--ae-ink-caution, #6E3F04)",
+  fontSize: "12px",
+} as const;
+
 export function PoliticsLawWorkspace() {
   const projection = useWorkspaceProjection<PoliticsLawProjection>("workspace.politics-law", "/api/v2/workspaces/politics-law");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -114,296 +181,413 @@ export function PoliticsLawWorkspace() {
 
   const timelineSection = (
     <section
-      className="world-os-workspace-card world-os-constitutional-timeline"
+      className="cw-card world-os-workspace-card world-os-constitutional-timeline"
       aria-label="Rule revision timeline markers"
+      style={LAW_CARD_STYLE}
     >
-      <header>
+      <header style={LAW_CARD_HEAD_STYLE}>
         <div>
-          <p className="world-os-kicker">Constitutional Sandbox</p>
-          <h3>Rule revision timeline</h3>
+          <p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Constitutional Sandbox</p>
+          <h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Rule revision timeline</h3>
         </div>
-        <span className="world-os-pack-pill">
-          {markers.length} {markers.length === 1 ? "marker" : "markers"}
-        </span>
+        <LawPill value={`${markers.length} ${markers.length === 1 ? "marker" : "markers"}`} />
       </header>
-      {markers.length === 0 ? (
-        <p className="world-os-timeline-empty">
-          No constitutional rule revisions have been enacted at this tick. Enacted bills and
-          bounded regime shifts appear here with their exact effective lag and causal trace.
-        </p>
-      ) : (
-        <ol className="world-os-timeline-track">
-          {markers.map(marker => {
-            const traceHref = eventInvestigationUrl(marker.causal_event_id);
-            const isEffective = marker.kind === "effective";
-            return (
-              <li
-                key={marker.id}
-                className="world-os-timeline-marker"
-                data-kind={isEffective ? "effective" : "enacted"}
-              >
-                <div className="world-os-timeline-marker-head">
-                  <span className="world-os-timeline-tick">{tick(marker.tick)}</span>
-                  <span className="world-os-timeline-kind">
-                    {isEffective ? "Regime active" : "Enacted"}
-                  </span>
-                  <span className="world-os-pack-pill">{text(marker.pack_name)}</span>
-                </div>
-                <p className="world-os-timeline-summary">{marker.summary}</p>
-                <div className="world-os-timeline-meta">
-                  <span>
-                    +{marker.effective_lag_ticks}t lag · Effective {tick(marker.effective_tick)}
-                  </span>
-                  <code className="world-os-sha-code">sha256:{shortSha(marker.revision_sha256)}</code>
-                  {traceHref && (
-                    <Link to={traceHref} className="world-os-timeline-trace">
-                      Trace causal chain ↗
-                    </Link>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      )}
+      <div style={{ padding: "12px 14px" }}>
+        {markers.length === 0 ? (
+          <p className="world-os-timeline-empty" style={{ margin: 0, fontSize: "12px", lineHeight: 1.5, color: "var(--ae-text-2, #4A5C6E)" }}>
+            No constitutional rule revisions have been enacted at this tick. Enacted bills and
+            bounded regime shifts appear here with their exact effective lag and causal trace.
+          </p>
+        ) : (
+          <ol className="world-os-timeline-track" style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: "10px" }}>
+            {markers.map(marker => {
+              const traceHref = eventInvestigationUrl(marker.causal_event_id);
+              const isEffective = marker.kind === "effective";
+              return (
+                <li
+                  key={marker.id}
+                  className="world-os-timeline-marker"
+                  data-kind={isEffective ? "effective" : "enacted"}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: "4px",
+                    border: "1px solid var(--ae-border-soft, #C8D0D3)",
+                    borderLeft: `3px solid ${isEffective ? "var(--ae-pos, #6A8418)" : "var(--ae-accent, #2457D6)"}`,
+                    background: "var(--ae-surface-3, #F3F6F4)",
+                    display: "grid",
+                    gap: "6px",
+                  }}
+                >
+                  <div className="world-os-timeline-marker-head" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }}>
+                    <span style={{ fontFamily: "var(--ae-font-mono)", fontSize: "11px", fontWeight: 700, color: "var(--ae-text-hi, #12233F)" }}>{tick(marker.tick)}</span>
+                    <LawPill
+                      value={isEffective ? "Regime active" : "Enacted"}
+                      tone={isEffective
+                        ? { background: "var(--ae-wash-pos, #EDF5D1)", color: "var(--ae-ink-pos, #12233F)", borderColor: "var(--ae-pos, #6A8418)" }
+                        : { background: "var(--ae-wash-accent, #EAF0FC)", color: "var(--ae-accent, #2457D6)", borderColor: "var(--ae-accent, #2457D6)" }}
+                    />
+                    <LawPill value={marker.pack_name} />
+                  </div>
+                  <p className="world-os-timeline-summary" style={{ margin: 0, fontSize: "13px", color: "var(--ae-text-hi, #12233F)" }}>{marker.summary}</p>
+                  <div className="world-os-timeline-meta" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", fontFamily: "var(--ae-font-mono)", fontSize: "11px", color: "var(--ae-text-2, #4A5C6E)" }}>
+                    <span>
+                      +{marker.effective_lag_ticks}t lag · Effective {tick(marker.effective_tick)}
+                    </span>
+                    <code className="world-os-sha-code" style={{ color: "var(--ae-text-3, #526476)" }}>sha256:{shortSha(marker.revision_sha256)}</code>
+                    {traceHref && (
+                      <Link to={traceHref} className="world-os-timeline-trace" style={{ color: "var(--ae-accent, #2457D6)", fontWeight: 600, textDecoration: "underline" }}>
+                        Trace causal chain ↗
+                      </Link>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
     </section>
   );
 
-  return <section className="world-os-politics-law-workspace">
+  return <section
+    className="world-os-politics-law-workspace"
+    style={{ display: "grid", gap: "12px", color: "var(--ae-text, #263A53)" }}
+  >
     <WorkspaceHeader title="Politics & Law" kicker="Institutional record spine"
       sourceLabel="Politics and law committed projection" envelope={projection.envelope} />
     <WorkspaceState loading={projection.loading} error={projection.error}>
-      <dl className="world-os-summary-strip" aria-label="Politics and law summary">
-        <div><dt>Bills</dt><dd>{model.bills.length}</dd></div>
-        <div><dt>Rules</dt><dd>{model.rules.length}</dd></div>
-        <div><dt>Rule revisions</dt><dd>{model.ruleRevisions.length}</dd></div>
-        <div><dt>Contracts</dt><dd>{model.contracts.length}</dd></div>
-        <div><dt>Legal matters</dt><dd>{model.matters.length}</dd></div>
-        <div><dt>Mergers</dt><dd>{model.mergers.length}</dd></div>
-      </dl>
-      <div className="world-os-institution-state">
-        {!model.configuration.politicsEnabled && !model.constitutionalSandboxEnabled && (
-          <p className="world-os-disabled-callout">Politics is configured disabled; retained political rows are not shown.</p>
-        )}
-        {model.configuration.politicsEnabled && !model.configuration.institutionalActionsEnabled && (
-          <p className="world-os-disabled-callout">Institutional political actions are configured disabled.</p>
-        )}
-        {!model.configuration.legalEnabled && (
-          <p className="world-os-disabled-callout">Legal systems are configured disabled; retained legal rows are not shown.</p>
-        )}
-      </div>
-      <div className="world-os-view-switch world-os-politics-tabs" role="group" aria-label="Institutional evidence view">
-        {(["legislation", "constitutional", "lobbying", "legal", "mergers"] as View[]).map(item => (
-          <button
-            type="button"
-            key={item}
-            aria-pressed={view === item}
-            onClick={() => choose(item)}
-          >
-            {item === "mergers"
-              ? "M&A"
-              : item === "constitutional"
-                ? `Constitutional${model.ruleRevisions.length ? ` (${model.ruleRevisions.length})` : ""}`
-                : text(item)}
-          </button>
+      <dl
+        className="cw-kpi-strip"
+        aria-label="Politics and law summary"
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+          gap: "1px",
+          margin: 0,
+          background: "var(--ae-border-soft, #C8D0D3)",
+          border: "1px solid var(--ae-border-soft, #C8D0D3)",
+          borderRadius: "8px",
+          overflow: "hidden",
+        }}
+      >
+        {[
+          ["Bills", model.bills.length],
+          ["Rules", model.rules.length],
+          ["Rule revisions", model.ruleRevisions.length],
+          ["Contracts", model.contracts.length],
+          ["Legal matters", model.matters.length],
+          ["Mergers", model.mergers.length],
+        ].map(([term, val]) => (
+          <div key={String(term)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "9px 12px", background: "var(--ae-surface-2, #E5ECE9)" }}>
+            <dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", fontWeight: 600, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>{term}</dt>
+            <dd style={{ margin: 0, fontFamily: "var(--ae-font-mono)", fontSize: "14px", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "var(--ae-text-hi, #12233F)" }}>{val}</dd>
+          </div>
         ))}
+      </dl>
+
+      {(!model.configuration.politicsEnabled || !model.configuration.institutionalActionsEnabled || !model.configuration.legalEnabled) && (
+        <div className="world-os-institution-state" style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+          {!model.configuration.politicsEnabled && !model.constitutionalSandboxEnabled && (
+            <p className="world-os-disabled-callout" style={LAW_CAUTION_STYLE}>Politics is configured disabled; retained political rows are not shown.</p>
+          )}
+          {model.configuration.politicsEnabled && !model.configuration.institutionalActionsEnabled && (
+            <p className="world-os-disabled-callout" style={LAW_CAUTION_STYLE}>Institutional political actions are configured disabled.</p>
+          )}
+          {!model.configuration.legalEnabled && (
+            <p className="world-os-disabled-callout" style={LAW_CAUTION_STYLE}>Legal systems are configured disabled; retained legal rows are not shown.</p>
+          )}
+        </div>
+      )}
+
+      <div
+        className="cw-tabs"
+        role="group"
+        aria-label="Institutional evidence view"
+        style={{
+          display: "inline-flex",
+          flexWrap: "wrap",
+          gap: "2px",
+          padding: "2px",
+          width: "max-content",
+          maxWidth: "100%",
+          borderRadius: "3px",
+          border: "1px solid var(--ae-border-soft, #C8D0D3)",
+          background: "var(--ae-surface-2, #E5ECE9)",
+        }}
+      >
+        {(["legislation", "constitutional", "lobbying", "legal", "mergers"] as View[]).map(item => {
+          const active = view === item;
+          return (
+            <button
+              type="button"
+              key={item}
+              aria-pressed={active}
+              onClick={() => choose(item)}
+              style={{
+                minHeight: "34px",
+                padding: "0 12px",
+                borderRadius: "3px",
+                border: "none",
+                background: active ? "var(--ae-accent, #2457D6)" : "transparent",
+                color: active ? "var(--ae-accent-ink, #FAFCFA)" : "var(--ae-text-2, #4A5C6E)",
+                fontSize: "12px",
+                fontWeight: active ? 700 : 600,
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+              }}
+            >
+              {item === "mergers"
+                ? "M&A"
+                : item === "constitutional"
+                  ? `Constitutional${model.ruleRevisions.length ? ` (${model.ruleRevisions.length})` : ""}`
+                  : text(item)}
+            </button>
+          );
+        })}
       </div>
 
-      {view === "legislation" && <div className="world-os-politics-stack">
+      {view === "legislation" && <div className="world-os-politics-stack" style={{ display: "grid", gap: "12px" }}>
         {markers.length > 0 && timelineSection}
-        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Legislative lifecycle</p><h3>Bills</h3></div></header>
-          <WorkspaceTable caption="Bills" rows={model.bills as EvidenceRow[]} empty={model.configuration.politicsEnabled ? "No bills are committed at this tick." : "Politics is disabled for this run."} columns={[
-            { key: "title", label: "Bill", render: row => text(row.title, `Bill ${row.id}`) },
-            { key: "chamber", label: "Origin", render: row => text(row.origin_chamber) },
-            { key: "version", label: "Version", render: row => text(row.current_version) },
-            { key: "status", label: "Status", render: row => text(row.status) },
-            { key: "tick", label: "Introduced", render: row => tick(row.introduced_tick) },
-          ]} />
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Legislative lifecycle</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Bills</h3></div></header>
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable caption="Bills" rows={model.bills as EvidenceRow[]} empty={model.configuration.politicsEnabled ? "No bills are committed at this tick." : "Politics is disabled for this run."} columns={[
+              { key: "title", label: "Bill", render: row => text(row.title, `Bill ${row.id}`) },
+              { key: "chamber", label: "Origin", render: row => text(row.origin_chamber) },
+              { key: "version", label: "Version", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.current_version)}</span> },
+              { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+              { key: "tick", label: "Introduced", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.introduced_tick)}</span> },
+            ]} />
+          </div>
         </article>
         <div className="world-os-politics-grid">
-          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Recorded choices</p><h3>Votes</h3></div></header>
-            <WorkspaceTable caption="Legislative votes" rows={model.votes as EvidenceRow[]} empty="No votes are committed at this tick." columns={[
-              { key: "tick", label: "Tick", render: row => text(row.tick) }, { key: "bill", label: "Bill", render: row => text(row.bill_id) },
-              { key: "stage", label: "Stage", render: row => text(row.stage) }, { key: "vote", label: "Vote", render: row => text(row.vote) },
-            ]} />
+          <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+            <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Recorded choices</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Votes</h3></div></header>
+            <div style={{ padding: "10px 12px" }}>
+              <WorkspaceTable caption="Legislative votes" rows={model.votes as EvidenceRow[]} empty="No votes are committed at this tick." columns={[
+                { key: "tick", label: "Tick", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.tick)}</span> }, { key: "bill", label: "Bill", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.bill_id)}</span> },
+                { key: "stage", label: "Stage", render: row => text(row.stage) }, { key: "vote", label: "Vote", render: row => <LawPill value={row.vote} /> },
+              ]} />
+            </div>
           </article>
-          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Effective policy</p><h3>Rules</h3></div></header>
-            <WorkspaceTable caption="Policy rules" rows={model.rules as EvidenceRow[]} empty="No rules are enacted at this tick." columns={[
-              { key: "rule", label: "Rule", render: row => text(row.rule_key) }, { key: "status", label: "Status", render: row => text(row.status) },
-              { key: "enacted", label: "Enacted", render: row => tick(row.enacted_tick) }, { key: "effective", label: "Effective", render: row => tick(row.effective_tick) },
-            ]} />
+          <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+            <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Effective policy</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Rules</h3></div></header>
+            <div style={{ padding: "10px 12px" }}>
+              <WorkspaceTable caption="Policy rules" rows={model.rules as EvidenceRow[]} empty="No rules are enacted at this tick." columns={[
+                { key: "rule", label: "Rule", render: row => <code>{text(row.rule_key)}</code> }, { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+                { key: "enacted", label: "Enacted", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.enacted_tick)}</span> }, { key: "effective", label: "Effective", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.effective_tick)}</span> },
+              ]} />
+            </div>
           </article>
         </div>
       </div>}
 
-      {view === "constitutional" && <div className="world-os-politics-stack">
+      {view === "constitutional" && <div className="world-os-politics-stack" style={{ display: "grid", gap: "12px" }}>
         {timelineSection}
-        <article className="world-os-workspace-card">
-          <header>
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}>
             <div>
-              <p className="world-os-kicker">Immutable provenance ledger</p>
-              <h3>Constitutional rule revisions</h3>
+              <p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Immutable provenance ledger</p>
+              <h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Constitutional rule revisions</h3>
             </div>
           </header>
-          <WorkspaceTable
-            caption="Constitutional rule revisions"
-            rows={model.ruleRevisions as EvidenceRow[]}
-            empty="No constitutional rule revisions are enacted at this tick."
-            columns={[
-              {
-                key: "revision",
-                label: "Revision",
-                render: row => (
-                  <span className="world-os-revision-cell" title={String(row.revision_key ?? `rev-${row.id}`)}>
-                    <code>#{String(row.id)}</code>
-                    <code className="world-os-sha-code">{shortSha(row.revision_sha256)}</code>
-                  </span>
-                ),
-              },
-              { key: "pack", label: "Domain Pack", render: row => <span className="world-os-pack-pill">{text(row.pack_name)}</span> },
-              { key: "rule", label: "Parameter", render: row => <code>{String(row.rule_key ?? "—")}</code> },
-              {
-                key: "shift",
-                label: "Shift",
-                render: row => `${formatRuleValue(row.previous_value)} → ${formatRuleValue(row.new_value)}`,
-              },
-              {
-                key: "lag",
-                label: "Enacted / Effective",
-                render: row => `${tick(row.enacted_tick)} (+${row.effective_lag_ticks ?? "?"}t) → ${tick(row.effective_tick)}`,
-              },
-              { key: "status", label: "Status", render: row => text(row.status) },
-              {
-                key: "guardrails",
-                label: "Guardrails",
-                render: row => (row.conservation_checked && row.bounds_checked ? "Bounds & zero-sum OK" : "Pending"),
-              },
-              {
-                key: "provenance",
-                label: "Causal provenance",
-                render: row => {
-                  const targetEvent = row.applied_event_id ?? row.enacted_event_id ?? row.vote_event_id ?? row.introduced_event_id;
-                  const href = eventInvestigationUrl(targetEvent);
-                  const unsealedIds = Array.isArray(row.lobbying_message_ids) ? row.lobbying_message_ids : [];
-                  const sealedCount = Number(row.sealed_lobbying_count ?? 0);
-                  return (
-                    <span className="world-os-provenance-links">
-                      {href ? <Link to={href}>Event #{String(targetEvent)} ↗</Link> : <span>—</span>}
-                      {unsealedIds.length > 0 && (
-                        <span className="world-os-pack-pill">{unsealedIds.length} unsealed DM</span>
-                      )}
-                      {sealedCount > 0 && (
-                        <span className="world-os-pack-pill">{sealedCount} sealed DM</span>
-                      )}
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable
+              caption="Constitutional rule revisions"
+              rows={model.ruleRevisions as EvidenceRow[]}
+              empty="No constitutional rule revisions are enacted at this tick."
+              columns={[
+                {
+                  key: "revision",
+                  label: "Revision",
+                  render: row => (
+                    <span className="world-os-revision-cell" title={String(row.revision_key ?? `rev-${row.id}`)}>
+                      <code>#{String(row.id)}</code>{" "}
+                      <code className="world-os-sha-code">{shortSha(row.revision_sha256)}</code>
                     </span>
-                  );
+                  ),
                 },
-              },
-            ]}
-          />
+                { key: "pack", label: "Domain Pack", render: row => <LawPill value={row.pack_name} /> },
+                { key: "rule", label: "Parameter", render: row => <code>{String(row.rule_key ?? "—")}</code> },
+                {
+                  key: "shift",
+                  label: "Shift",
+                  render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{`${formatRuleValue(row.previous_value)} → ${formatRuleValue(row.new_value)}`}</span>,
+                },
+                {
+                  key: "lag",
+                  label: "Enacted / Effective",
+                  render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{`${tick(row.enacted_tick)} (+${row.effective_lag_ticks ?? "?"}t) → ${tick(row.effective_tick)}`}</span>,
+                },
+                { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+                {
+                  key: "guardrails",
+                  label: "Guardrails",
+                  render: row => <LawPill
+                    value={row.conservation_checked && row.bounds_checked ? "Bounds & zero-sum OK" : "Pending"}
+                    tone={row.conservation_checked && row.bounds_checked
+                      ? { background: "var(--ae-wash-pos, #EDF5D1)", color: "var(--ae-ink-pos, #12233F)", borderColor: "var(--ae-pos, #6A8418)" }
+                      : { background: "var(--ae-wash-caution, #FDF4E1)", color: "var(--ae-ink-caution, #6E3F04)", borderColor: "var(--ae-caution, #B4690E)" }}
+                  />,
+                },
+                {
+                  key: "provenance",
+                  label: "Causal provenance",
+                  render: row => {
+                    const targetEvent = row.applied_event_id ?? row.enacted_event_id ?? row.vote_event_id ?? row.introduced_event_id;
+                    const href = eventInvestigationUrl(targetEvent);
+                    const unsealedIds = Array.isArray(row.lobbying_message_ids) ? row.lobbying_message_ids : [];
+                    const sealedCount = Number(row.sealed_lobbying_count ?? 0);
+                    return (
+                      <span className="world-os-provenance-links" style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                        {href ? <Link to={href} style={{ color: "var(--ae-accent, #2457D6)", fontWeight: 600 }}>Event #{String(targetEvent)} ↗</Link> : <span>—</span>}
+                        {unsealedIds.length > 0 && (
+                          <LawPill value={`${unsealedIds.length} unsealed DM`} tone={{ background: "var(--ae-wash-cyan, #E4F4F4)", color: "var(--ae-ink-cyan, #134C4E)", borderColor: "var(--ae-cyan, #48AEB0)" }} />
+                        )}
+                        {sealedCount > 0 && (
+                          <LawPill value={`${sealedCount} sealed DM`} tone={{ background: "var(--ae-wash-caution, #FDF4E1)", color: "var(--ae-ink-caution, #6E3F04)", borderColor: "var(--ae-caution, #B4690E)" }} />
+                        )}
+                      </span>
+                    );
+                  },
+                },
+              ]}
+            />
+          </div>
         </article>
-        <article className="world-os-workspace-card">
-          <header>
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}>
             <div>
-              <p className="world-os-kicker">Declarative fail-closed guardrails</p>
-              <h3>Governable parameter registry</h3>
+              <p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Declarative fail-closed guardrails</p>
+              <h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Governable parameter registry</h3>
             </div>
-            <span className="world-os-pack-pill">{registryRows.length} parameters</span>
+            <LawPill value={`${registryRows.length} parameters`} />
           </header>
-          <WorkspaceTable
-            caption="Governable parameter registry"
-            rows={registryRows as unknown as EvidenceRow[]}
-            empty="Governable parameter registry metadata is unavailable for this run."
-            columns={[
-              { key: "pack", label: "Domain Pack", render: row => <span className="world-os-pack-pill">{text(row.pack_name)}</span> },
-              { key: "key", label: "Rule key", render: row => <code>{String(row.rule_key ?? "—")}</code> },
-              { key: "type", label: "Type", render: row => String(row.value_type ?? "—") },
-              { key: "default", label: "Default", render: row => formatRuleValue(row.default_value) },
-              { key: "bounds", label: "Constitutional bounds", render: row => formatRuleBounds(row) },
-              { key: "lag", label: "Min lag", render: row => `+${row.min_effective_lag_ticks ?? 1}t` },
-              {
-                key: "invariant",
-                label: "Conservation invariant",
-                render: row => <span className="world-os-invariant-text">{String(row.conservation_invariant ?? "—")}</span>,
-              },
-            ]}
-          />
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable
+              caption="Governable parameter registry"
+              rows={registryRows as unknown as EvidenceRow[]}
+              empty="Governable parameter registry metadata is unavailable for this run."
+              columns={[
+                { key: "pack", label: "Domain Pack", render: row => <LawPill value={row.pack_name} /> },
+                { key: "key", label: "Rule key", render: row => <code>{String(row.rule_key ?? "—")}</code> },
+                { key: "type", label: "Type", render: row => String(row.value_type ?? "—") },
+                { key: "default", label: "Default", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{formatRuleValue(row.default_value)}</span> },
+                { key: "bounds", label: "Constitutional bounds", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{formatRuleBounds(row)}</span> },
+                { key: "lag", label: "Min lag", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{`+${row.min_effective_lag_ticks ?? 1}t`}</span> },
+                {
+                  key: "invariant",
+                  label: "Conservation invariant",
+                  render: row => <span className="world-os-invariant-text">{String(row.conservation_invariant ?? "—")}</span>,
+                },
+              ]}
+            />
+          </div>
         </article>
       </div>}
 
-      {view === "lobbying" && <article className="world-os-workspace-card">
-        <header><div><p className="world-os-kicker">Influence disclosures</p><h3>Lobbying</h3></div></header>
-        <WorkspaceTable caption="Lobbying records" rows={model.lobbying as unknown as EvidenceRow[]} empty={model.configuration.politicsEnabled ? "No lobbying is committed at this tick." : "Politics is disabled for this run."} columns={[
-          { key: "tick", label: "Tick", render: row => text(row.tick) }, { key: "bill", label: "Bill", render: row => text(row.bill_id) },
-          { key: "sponsor", label: "Sponsor", render: row => `${text(row.sponsor_type)} ${text(row.sponsor_id)}` },
-          { key: "position", label: "Position", render: row => text(row.position) },
-          { key: "amount", label: "Amount (cents)", render: row => Number.isFinite(row.amount_cents) ? `${row.amount_cents} cents` : "—" },
-          { key: "disclosure", label: "Disclosure", render: row => text(row.disclosure_state) },
-        ]} />
+      {view === "lobbying" && <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+        <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Influence disclosures</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Lobbying</h3></div></header>
+        <div style={{ padding: "10px 12px" }}>
+          <WorkspaceTable caption="Lobbying records" rows={model.lobbying as unknown as EvidenceRow[]} empty={model.configuration.politicsEnabled ? "No lobbying is committed at this tick." : "Politics is disabled for this run."} columns={[
+            { key: "tick", label: "Tick", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.tick)}</span> }, { key: "bill", label: "Bill", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.bill_id)}</span> },
+            { key: "sponsor", label: "Sponsor", render: row => `${text(row.sponsor_type)} ${text(row.sponsor_id)}` },
+            { key: "position", label: "Position", render: row => text(row.position) },
+            { key: "amount", label: "Amount (cents)", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{Number.isFinite(row.amount_cents) ? `${row.amount_cents} cents` : "—"}</span> },
+            { key: "disclosure", label: "Disclosure", render: row => <LawPill value={row.disclosure_state} /> },
+          ]} />
+        </div>
       </article>}
 
-      {view === "legal" && <div className="world-os-politics-stack">
-        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Public agreements</p><h3>Contracts</h3></div></header>
-          <WorkspaceTable caption="Contracts" rows={model.contracts as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No contracts are offered at this tick." : "Legal systems are disabled for this run."} columns={[
-            { key: "title", label: "Contract", render: row => text(row.title, `Contract ${row.id}`) }, { key: "type", label: "Type", render: row => text(row.contract_type) },
-            { key: "jurisdiction", label: "Jurisdiction", render: row => text(row.jurisdiction) }, { key: "status", label: "Status", render: row => text(row.status) },
-          ]} />
+      {view === "legal" && <div className="world-os-politics-stack" style={{ display: "grid", gap: "12px" }}>
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Public agreements</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Contracts</h3></div></header>
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable caption="Contracts" rows={model.contracts as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No contracts are offered at this tick." : "Legal systems are disabled for this run."} columns={[
+              { key: "title", label: "Contract", render: row => text(row.title, `Contract ${row.id}`) }, { key: "type", label: "Type", render: row => text(row.contract_type) },
+              { key: "jurisdiction", label: "Jurisdiction", render: row => text(row.jurisdiction) }, { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+            ]} />
+          </div>
         </article>
         <div className="world-os-politics-grid">
-          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Duties</p><h3>Obligations</h3></div></header>
-            <WorkspaceTable caption="Obligations" rows={model.obligations as EvidenceRow[]} empty="No obligations are present at this tick." columns={[
-              { key: "contract", label: "Contract", render: row => text(row.contract_id) }, { key: "type", label: "Type", render: row => text(row.obligation_type) },
-              { key: "due", label: "Due", render: row => tick(row.due_tick) }, { key: "amount", label: "Amount", render: row => amount(row.amount_cents, row.currency_code) },
-              { key: "status", label: "Status", render: row => text(row.status) },
-            ]} />
+          <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+            <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Duties</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Obligations</h3></div></header>
+            <div style={{ padding: "10px 12px" }}>
+              <WorkspaceTable caption="Obligations" rows={model.obligations as EvidenceRow[]} empty="No obligations are present at this tick." columns={[
+                { key: "contract", label: "Contract", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.contract_id)}</span> }, { key: "type", label: "Type", render: row => text(row.obligation_type) },
+                { key: "due", label: "Due", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.due_tick)}</span> }, { key: "amount", label: "Amount", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{amount(row.amount_cents, row.currency_code)}</span> },
+                { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+              ]} />
+            </div>
           </article>
-          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Cases</p><h3>Legal matters</h3></div></header>
-            <WorkspaceTable caption="Legal matters" rows={model.matters as EvidenceRow[]} empty="No matters are filed at this tick." columns={[
-              { key: "type", label: "Matter", render: row => text(row.matter_type) }, { key: "claim", label: "Claim", render: row => text(row.claim_type) },
-              { key: "venue", label: "Venue", render: row => text(row.venue) }, { key: "status", label: "Status", render: row => text(row.status) },
-              { key: "filed", label: "Filed", render: row => tick(row.filed_tick) },
-            ]} />
+          <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+            <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Cases</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Legal matters</h3></div></header>
+            <div style={{ padding: "10px 12px" }}>
+              <WorkspaceTable caption="Legal matters" rows={model.matters as EvidenceRow[]} empty="No matters are filed at this tick." columns={[
+                { key: "type", label: "Matter", render: row => text(row.matter_type) }, { key: "claim", label: "Claim", render: row => text(row.claim_type) },
+                { key: "venue", label: "Venue", render: row => text(row.venue) }, { key: "status", label: "Status", render: row => <LawPill value={row.status} /> },
+                { key: "filed", label: "Filed", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.filed_tick)}</span> },
+              ]} />
+            </div>
           </article>
         </div>
       </div>}
 
-      {view === "legal" && <section className="world-os-workspace-card world-os-legal-money" aria-label="Payments and estate reserves">
-        <header><div><p className="world-os-kicker">Cash at the selected day</p><h3>Payments and estate reserves</h3></div></header>
-        <p>Earlier payments count toward the award. Tax and net cash describe collections on the award. Cash held for a dispute remains in the estate until a recorded decision or settlement.</p>
-        {!model.monetaryRelief.length && <p>No public monetary settlement records are available at this tick.</p>}
-        {(model.monetaryRelief as ReliefRow[]).map(row => <article className="world-os-legal-money-record" key={row.id} aria-label={`Matter ${row.id} financial details`}>
-          <h4>Matter {row.id}</h4>
-          {row.visibility === "withheld" ? <p>Financial details withheld</p> : <dl>
-            <div><dt>Award{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd>{row.award ? amount(row.award.awarded_cents, row.award.currency_code) : "Awaiting decision"}</dd></div>
-            <div><dt>Earlier payments{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd>{amount(row.award?.credited_cents, row.award?.currency_code)}</dd></div>
-            <div><dt>{row.award?.payment_basis === "gross_wages" ? "Paid on award (gross)" : "Collected on award"}</dt><dd>{amount(row.award?.paid_cents, row.award?.currency_code)}</dd></div>
-            <div><dt>Still unpaid{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd>{amount(row.award?.outstanding_cents, row.award?.currency_code)}</dd></div>
-            {row.award?.payment_basis === "gross_wages" && <>
-              <div><dt>Tax withheld</dt><dd>{amount(row.award.tax_cents, row.award.currency_code)}</dd></div>
-              <div><dt>Net received</dt><dd>{amount(row.award.net_received_cents, row.award.currency_code)}</dd></div>
-            </>}
-            {Number(row.award?.written_off_cents ?? 0) > 0 && <div><dt>Written off</dt><dd>{amount(row.award?.written_off_cents, row.award?.currency_code)}</dd></div>}
-            {Number(row.award?.credited_loss_cents ?? 0) > 0 && <div><dt>Previously discharged</dt><dd>{amount(row.award?.credited_loss_cents, row.award?.currency_code)}</dd></div>}
-            <div><dt>Disputed cash held</dt><dd>{row.estate_reserve ? `${amount(row.estate_reserve.held_cents, row.estate_reserve.currency_code)} · ${text(row.estate_reserve.status)}` : "—"}</dd></div>
-          </dl>}
-        </article>)}
+      {view === "legal" && <section className="cw-card world-os-workspace-card world-os-legal-money" aria-label="Payments and estate reserves" style={LAW_CARD_STYLE}>
+        <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Cash at the selected day</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Payments and estate reserves</h3></div></header>
+        <div style={{ padding: "12px 14px", display: "grid", gap: "10px" }}>
+          <p style={{ margin: 0, fontSize: "12px", color: "var(--ae-text-2, #4A5C6E)" }}>Earlier payments count toward the award. Tax and net cash describe collections on the award. Cash held for a dispute remains in the estate until a recorded decision or settlement.</p>
+          {!model.monetaryRelief.length && <p style={{ margin: 0, fontSize: "12px", color: "var(--ae-text-2, #4A5C6E)" }}>No public monetary settlement records are available at this tick.</p>}
+          {(model.monetaryRelief as ReliefRow[]).map(row => <article
+            className="world-os-legal-money-record"
+            key={row.id}
+            aria-label={`Matter ${row.id} financial details`}
+            style={{
+              padding: "10px 12px",
+              borderRadius: "4px",
+              border: "1px solid var(--ae-border-soft, #C8D0D3)",
+              background: "var(--ae-surface-3, #F3F6F4)",
+            }}
+          >
+            <h4 style={{ margin: "0 0 8px", fontSize: "13px", fontWeight: 700, color: "var(--ae-text-hi, #12233F)" }}>Matter {row.id}</h4>
+            {row.visibility === "withheld" ? <p style={{ margin: 0, fontSize: "12px", color: "var(--ae-text-2, #4A5C6E)" }}>Financial details withheld</p> : <dl style={{ margin: 0, display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px" }}>
+              <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Award{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{row.award ? amount(row.award.awarded_cents, row.award.currency_code) : "Awaiting decision"}</dd></div>
+              <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Earlier payments{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award?.credited_cents, row.award?.currency_code)}</dd></div>
+              <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>{row.award?.payment_basis === "gross_wages" ? "Paid on award (gross)" : "Collected on award"}</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award?.paid_cents, row.award?.currency_code)}</dd></div>
+              <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Still unpaid{row.award?.payment_basis === "gross_wages" ? " (gross)" : ""}</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award?.outstanding_cents, row.award?.currency_code)}</dd></div>
+              {row.award?.payment_basis === "gross_wages" && <>
+                <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Tax withheld</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award.tax_cents, row.award.currency_code)}</dd></div>
+                <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Net received</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award.net_received_cents, row.award.currency_code)}</dd></div>
+              </>}
+              {Number(row.award?.written_off_cents ?? 0) > 0 && <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Written off</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award?.written_off_cents, row.award?.currency_code)}</dd></div>}
+              {Number(row.award?.credited_loss_cents ?? 0) > 0 && <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Previously discharged</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{amount(row.award?.credited_loss_cents, row.award?.currency_code)}</dd></div>}
+              <div><dt style={{ fontFamily: "var(--ae-font-mono)", fontSize: "10px", textTransform: "uppercase", color: "var(--ae-text-3, #526476)" }}>Disputed cash held</dt><dd style={{ margin: "2px 0 0", fontFamily: "var(--ae-font-mono)", fontSize: "12px", color: "var(--ae-text-hi, #12233F)" }}>{row.estate_reserve ? `${amount(row.estate_reserve.held_cents, row.estate_reserve.currency_code)} · ${text(row.estate_reserve.status)}` : "—"}</dd></div>
+            </dl>}
+          </article>)}
+        </div>
       </section>}
 
       {view === "mergers" && <div className="world-os-politics-grid">
-        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Transactions</p><h3>Mergers & acquisitions</h3></div></header>
-          <WorkspaceTable caption="Mergers" rows={model.mergers as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No mergers are proposed at this tick." : "Legal systems are disabled for this run."} columns={[
-            { key: "acquirer", label: "Acquirer", render: row => { const href = organizationUrl(row.acquirer_firm_id); return href ? <Link to={href}>Organization {text(row.acquirer_firm_id)}</Link> : "—"; } },
-            { key: "target", label: "Target", render: row => { const href = organizationUrl(row.target_firm_id); return href ? <Link to={href}>Organization {text(row.target_firm_id)}</Link> : "—"; } },
-            { key: "price", label: "Consideration", render: row => amount(row.price_cents, row.currency_code) },
-            { key: "status", label: "Status", render: row => text(row.status) }, { key: "tick", label: "Proposed", render: row => tick(row.proposed_tick) },
-          ]} />
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Transactions</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>Mergers & acquisitions</h3></div></header>
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable caption="Mergers" rows={model.mergers as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No mergers are proposed at this tick." : "Legal systems are disabled for this run."} columns={[
+              { key: "acquirer", label: "Acquirer", render: row => { const href = organizationUrl(row.acquirer_firm_id); return href ? <Link to={href} style={{ color: "var(--ae-accent, #2457D6)", fontWeight: 600 }}>Organization {text(row.acquirer_firm_id)}</Link> : "—"; } },
+              { key: "target", label: "Target", render: row => { const href = organizationUrl(row.target_firm_id); return href ? <Link to={href} style={{ color: "var(--ae-accent, #2457D6)", fontWeight: 600 }}>Organization {text(row.target_firm_id)}</Link> : "—"; } },
+              { key: "price", label: "Consideration", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{amount(row.price_cents, row.currency_code)}</span> },
+              { key: "status", label: "Status", render: row => <LawPill value={row.status} /> }, { key: "tick", label: "Proposed", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{tick(row.proposed_tick)}</span> },
+            ]} />
+          </div>
         </article>
-        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Competition review</p><h3>M&A reviews</h3></div></header>
-          <WorkspaceTable caption="Merger reviews" rows={model.mergerReviews as EvidenceRow[]} empty="No competition reviews are committed at this tick." columns={[
-            { key: "tick", label: "Tick", render: row => text(row.tick) }, { key: "merger", label: "Merger", render: row => text(row.merger_id) },
-            { key: "pre", label: "Pre HHI", render: row => text(row.pre_hhi) }, { key: "post", label: "Post HHI", render: row => text(row.post_hhi) },
-            { key: "outcome", label: "Outcome", render: row => text(row.outcome) },
-          ]} />
+        <article className="cw-card world-os-workspace-card" style={LAW_CARD_STYLE}>
+          <header style={LAW_CARD_HEAD_STYLE}><div><p className="world-os-kicker" style={{ margin: 0, color: "var(--ae-text-3, #526476)" }}>Competition review</p><h3 style={{ margin: "2px 0 0", color: "var(--ae-text-hi, #12233F)" }}>M&A reviews</h3></div></header>
+          <div style={{ padding: "10px 12px" }}>
+            <WorkspaceTable caption="Merger reviews" rows={model.mergerReviews as EvidenceRow[]} empty="No competition reviews are committed at this tick." columns={[
+              { key: "tick", label: "Tick", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.tick)}</span> }, { key: "merger", label: "Merger", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.merger_id)}</span> },
+              { key: "pre", label: "Pre HHI", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.pre_hhi)}</span> }, { key: "post", label: "Post HHI", render: row => <span style={{ fontFamily: "var(--ae-font-mono)" }}>{text(row.post_hhi)}</span> },
+              { key: "outcome", label: "Outcome", render: row => <LawPill value={row.outcome} /> },
+            ]} />
+          </div>
         </article>
       </div>}
     </WorkspaceState>

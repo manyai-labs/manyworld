@@ -92,7 +92,7 @@ export function UnsealingVault() {
   const summary = unsealingVaultSummary(data);
 
   return (
-    <section id="unsealing-vault" className="unsealing-vault" aria-label="Unsealing Vault">
+    <section id="unsealing-vault" className="cw-card unsealing-vault" aria-label="Unsealing Vault">
       <header className="unsealing-vault__header">
         <div>
           <p className="world-os-kicker">Delayed disclosure · Pure observer projection</p>
@@ -104,11 +104,11 @@ export function UnsealingVault() {
         </div>
         <div className="unsealing-vault__actions">
           {query.data && (
-            <span className="unsealing-dossier__provenance">Day {query.data.tick}</span>
+            <span className="cw-pill cw-pill--neutral unsealing-dossier__provenance">Day {query.data.tick}</span>
           )}
           <button
             type="button"
-            className="unsealing-vault__refresh"
+            className="cw-btn cw-btn--secondary unsealing-vault__refresh"
             aria-disabled={query.isFetching}
             onClick={() => { if (!query.isFetching) void query.refetch(); }}
           >

@@ -35,11 +35,19 @@ export function InvestigationExportActions({ investigationId }: { investigationI
     }
   };
 
-  return <div className="world-os-export-actions">
-    <button className="button" type="button" disabled={Boolean(pending)}
-      onClick={() => download("json")}>Download JSON</button>
-    <button className="button" type="button" disabled={Boolean(pending)}
-      onClick={() => download("md")}>Download Markdown</button>
-    {error && <p className="world-os-form-error" role="alert">Export failed: {error}</p>}
+  return <div className="world-os-export-actions flex flex-wrap items-center gap-2">
+    <button
+      className="button whitespace-nowrap"
+      type="button"
+      disabled={Boolean(pending)}
+      onClick={() => download("json")}
+    >Download JSON</button>
+    <button
+      className="button whitespace-nowrap"
+      type="button"
+      disabled={Boolean(pending)}
+      onClick={() => download("md")}
+    >Download Markdown</button>
+    {error && <p className="world-os-form-error rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] px-2.5 py-1 text-xs text-[var(--ae-ink-neg,#8F1F12)]" role="alert">Export failed: {error}</p>}
   </div>;
 }

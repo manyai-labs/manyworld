@@ -15,11 +15,13 @@ export function CityAtlasViewport({ camera, onCameraChange, disabled, children }
       const bounds = element.getBoundingClientRect();
       if (!bounds.width || !bounds.height) return;
       const atlas = element.parentElement;
-      const overlays = [...atlas.querySelectorAll('.civic-city__legend, .civic-city__mobile-peek, .civic-city__coordinates')]
-        .map(node=>node.getBoundingClientRect()).filter(rect=>rect.width&&rect.height&&rect.top>bounds.top);
-      const meta = atlas.querySelector('.civic-city__atlas-meta')?.getBoundingClientRect();
-      const top = meta?.height ? Math.max(44, meta.bottom-bounds.top+8) : 44;
-      const bottom = Math.min(bounds.bottom, ...overlays.map(rect=>rect.top)) - bounds.top - 8;
+      const midY = bounds.top + bounds.height / 2;
+      const overlayRects = [...atlas.querySelectorAll('.civic-city__atlas-meta, .civic-city__map-camera, .civic-city__map-bottom, .civic-city__legend, .civic-city__mobile-peek, .civic-city__coordinates')]
+        .map(node=>node.getBoundingClientRect()).filter(rect=>rect.width&&rect.height);
+      const topOverlays = overlayRects.filter(rect=>rect.bottom<=midY);
+      const bottomOverlays = overlayRects.filter(rect=>rect.top>=midY);
+      const top = Math.max(44, ...topOverlays.map(rect=>rect.bottom-bounds.top+8));
+      const bottom = Math.min(bounds.bottom, ...bottomOverlays.map(rect=>rect.top)) - bounds.top - 8;
       const buttons = [...element.querySelectorAll('.city-atlas-plane button')];
       buttons.forEach(button => { button.style.translate = ''; });
       const targets = buttons.map(button => {
@@ -36,7 +38,7 @@ export function CityAtlasViewport({ camera, onCameraChange, disabled, children }
     arrange();
     const observer = new ResizeObserver(arrange);
     observer.observe(element);
-    element.parentElement.querySelectorAll('.civic-city__legend, .civic-city__mobile-peek').forEach(node=>observer.observe(node));
+    element.parentElement.querySelectorAll('.civic-city__atlas-meta, .civic-city__map-camera, .civic-city__map-bottom, .civic-city__legend, .civic-city__mobile-peek, .city-camera').forEach(node=>observer.observe(node));
     return () => observer.disconnect();
   }, [children, camera.x, camera.y, scale]);
   return <div className="city-atlas-viewport" data-testid="city-atlas-viewport"

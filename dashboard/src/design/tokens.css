@@ -1,22 +1,10 @@
 /*
- * Manyworld design tokens — ported from the variant-d2 specimen.
+ * Manyworld — Civic Weather Room design tokens.
  *
- * CONTRAST (WCAG 2.1 relative luminance, measured against --surface-1 #161a21,
- * which is the ground for essentially all text):
- *   --text-hi  #eef1f6  16.05:1   headline figures, names, counts
- *   --text     #c9d0da  11.70:1   body / table values
- *   --text-2   #98a1af   6.97:1   secondary labels, role codes, kind codes
- *   --text-3   #838c9c   5.15:1   units, micro labels, provenance, empty states
- *                        4.77:1   ...and against --surface-2, the panel head/foot
- *   --text-4   #5f6875   3.22:1   NON-TEXT ONLY: bar fills, segments, dormant dot
- *   --pos      #3fbf8c   7.82:1
- *   --neg      #ff7a6e   7.15:1
- *   --caution  #e6a94a   8.77:1
- *   --accent   #6ea8ff   7.54:1
- * Body text is never below 4.5:1 (the lowest body token is --text-3 at 4.82:1).
- * Non-text and disabled ink stays above 3:1 (--text-4 3.22:1; --border #5a6574 is
- * 3.07:1 against the panel it outlines). Panels detach by surface AND border,
- * never by shadow. The light theme mirrors the same ladder.
+ * Daylit Light is the default (:root and [data-theme="light"]), with full
+ * paired Dark parity ([data-theme="dark"]). Every body, secondary, and muted
+ * text token clears >= 4.5:1 WCAG AA on its paired surface; disabled ink
+ * remains >= 3.0:1. Zero resting box-shadows, zero glassmorphism.
  *
  * UNIT CONVENTION — one everywhere: <value><thin space><unit>.
  * DIRECTION vs JUDGEMENT — two channels: glyph carries direction, hue carries
@@ -24,62 +12,75 @@
  * SALIENCE — tracks exceptionality, never frequency.
  */
 
-:root {
-  color-scheme: dark;
+:root,
+[data-theme="light"] {
+  color-scheme: light;
 
   /* ---- surface + line ---- */
-  --ae-bg: #07090c;
-  --ae-surface-1: #161a21;
-  --ae-surface-2: #1c212a;
-  --ae-surface-3: #232935;
-  --ae-inset: #0f1319;
-  --ae-border: #5a6574;
-  --ae-border-soft: #333b47;
-  --ae-divider: #262c36;
+  --ae-bg: #EEF2F0;              /* Cool Chart Paper */
+  --ae-surface-1: #FAFCFA;       /* Porcelain White — panels, tables, inspectors */
+  --ae-surface-2: #E5ECE9;       /* Pale Survey Wash — headers, toolbar bands */
+  --ae-surface-3: #F3F6F4;       /* Subtle inset / secondary hover */
+  --ae-inset: #E8EFEC;           /* Recessed code / field inset */
+
+  /* ---- top command bar (Survey Navy) ---- */
+  --ae-header-bg: #12233F;
+  --ae-header-ink: #FAFCFA;
+  --ae-header-muted: #B8C7D9;
+  --ae-header-rule: rgba(250, 252, 250, 0.16);
+  --ae-header-surface: #1C3152;
+  --ae-header-surface-hover: #253E66;
+  --ae-header-disabled-ink: #9BB0C7;
+
+  /* ---- borders + hairlines ---- */
+  --ae-border: #8FA0AA;          /* Strong hairline rule */
+  --ae-border-soft: #C8D0D3;     /* Rule Gray — primary 1px panel divider */
+  --ae-divider: #DCE3E5;
 
   /* ---- ink ---- */
-  --ae-text-hi: #eef1f6;
-  --ae-text: #c9d0da;
-  --ae-text-2: #98a1af;
-  /* Lifted from the specimen's #7b8494. That value clears 4.5:1 against
-     --surface-1 but only reaches 4.28:1 against --surface-2, which is the ground
-     for every panel head and foot — so it failed exactly where provenance,
-     latency, and row counts are read. #838c9c measures 5.15:1 on --surface-1 and
-     4.77:1 on --surface-2, so the quietest *text* tier clears the floor on both. */
-  --ae-text-3: #838c9c;
-  /* Non-text only: bar fills, phase segments, the dormant connection dot. */
-  --ae-text-4: #5f6875;
-  /*
-   * WHERE --text-3 MAY SIT. It is calibrated against --surface-1 (5.15:1) and
-   * --surface-2 (4.77:1) and clears the floor on both. It does NOT clear it on
-   * --surface-3: 4.30:1. So --surface-3 is a CHROME surface — key caps, the
-   * active segment of a switch, an avatar disc — where the ink is --text-hi or
-   * --text-2. A row or list-item selection wash carries quiet ink by
-   * definition, so selection steps surface-1 -> surface-2, never to surface-3.
-   */
+  --ae-text-hi: #12233F;         /* Survey Navy — titles, figures */
+  --ae-text: #263A53;            /* Slate Ink — body copy */
+  --ae-text-2: #4A5C6E;          /* Secondary labels (>= 6.7:1 on #FAFCFA) */
+  --ae-text-3: #526476;          /* Muted / metadata (>= 5.8:1 on #FAFCFA, >= 4.9:1 on #E5ECE9) */
+  --ae-text-4: #647485;          /* Non-text bars / quiet indicators (>= 4.5:1 on #FAFCFA) */
+  --ae-disabled-ink: #647485;    /* >= 4.1:1 on #EAEFED, >= 4.5:1 on #FAFCFA */
+  --ae-disabled-bg: #EAEFED;
 
-  /* ---- judgement ---- */
-  --ae-pos: #3fbf8c;
-  --ae-neg: #ff7a6e;
-  --ae-caution: #e6a94a;
-  --ae-accent: #6ea8ff;
-  --ae-wash-neg: #2b1a18;
-  --ae-wash-caution: #241d10;
-  --ae-wash-accent: #141c28;
-  --ae-focus: #9cc4ff;
+  /* ---- named semantic signals — paired wash + foreground ink ---- */
+  --ae-accent: #2457D6;          /* Blueprint Cobalt */
+  --ae-accent-hover: #1848BC;
+  --ae-accent-ink: #FAFCFA;
+  --ae-wash-accent: #EAF0FC;
+  --ae-focus: #2457D6;
+
+  --ae-pos: #6A8418;             /* Chartreuse bar/border */
+  --ae-pos-dot: #B7D64A;         /* Field Chartreuse beacon */
+  --ae-wash-pos: #EDF5D1;        /* Pale chartreuse Settled/Completed wash */
+  --ae-ink-pos: #12233F;         /* 13.8:1 on #EDF5D1 */
+
+  --ae-neg: #E44732;             /* Signal Vermilion */
+  --ae-wash-neg: #FCECE9;
+  --ae-ink-neg: #8F1F12;         /* 7.5:1 on #FCECE9 */
+
+  --ae-cyan: #48AEB0;            /* Instrument Cyan — runtime/comms */
+  --ae-wash-cyan: #E4F4F4;
+  --ae-ink-cyan: #134C4E;        /* 8.9:1 on #E4F4F4 */
+
+  --ae-caution: #B4690E;         /* Pending / Vault / Untrusted prose */
+  --ae-wash-caution: #FDF4E1;
+  --ae-ink-caution: #6E3F04;     /* 7.6:1 on #FDF4E1 */
 
   /* ---- state ---- */
-  --ae-skeleton: #2c333f;
-  --ae-skeleton-dim: #212733;
-  --ae-spark-fill: #1f2530;
-  --ae-track: #242a34;
-  /* Shown at a scroll container's edge only while content continues past it, so a
-     half-visible row reads as "there is more below" and never as a clipped glyph. */
-  --ae-scroll-edge: rgba(0, 0, 0, .55);
+  --ae-skeleton: #DCE3E5;
+  --ae-skeleton-dim: #E5ECE9;
+  --ae-spark-fill: #E5ECE9;
+  --ae-track: #DCE3E5;
+  --ae-scroll-edge: rgba(18, 35, 63, 0.18);
 
-  /* ---- type ---- */
-  --ae-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --ae-font-mono: ui-monospace, "SF Mono", "Segoe UI Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  /* ---- type (strictly sans + mono — never serif) ---- */
+  --ae-font-display: "Bahnschrift SemiCondensed", "Barlow Condensed", "DIN Alternate", "Arial Narrow", sans-serif;
+  --ae-font-ui: "Segoe UI Variable", "Segoe UI", "Inter", system-ui, sans-serif;
+  --ae-font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
   --ae-fs-hero: 58px;
   --ae-fs-1: 22px;
   --ae-fs-2: 16px;
@@ -87,27 +88,17 @@
   --ae-fs-4: 12px;
   --ae-fs-5: 11px;
   --ae-fs-6: 10px;
-  --ae-ls-cap: .09em;
-  --ae-ls-hero: -.022em;
+  --ae-ls-cap: .08em;
+  --ae-ls-hero: -.025em;
 
   /* ---- rhythm: one grid, one pitch ---- */
-  /* One height for the shell's top band, used by BOTH the rail's brand block and
-     the workbench topbar, so the rule under them is a single unbroken line
-     across the seam instead of two rules 5px apart. */
-  --ae-h-topbar: 72px;
-  --ae-h-chrome: 46px;
-  --ae-h-panelhead: 34px;
-  --ae-h-colhead: 26px;
+  --ae-h-topbar: 52px;
+  --ae-h-chrome: 44px;
+  --ae-h-panelhead: 36px;
+  --ae-h-colhead: 28px;
   --ae-h-row: 28px;
   --ae-h-foot: 30px;
   --ae-rail-w: 216px;
-  /*
-   * The event stream's five columns need 352px of floor, the agent roster's six
-   * need 425px, and the table primitive enforces both. These are the same floors
-   * plus the panel's own 24px of padding and 2px of border, so the band's two
-   * columns can never be handed less than their ledgers require: the stream gives
-   * ground first, and only once both are at their floor does anything scroll.
-   */
   --ae-roster-min: 451px;
   --ae-stream-min: 378px;
   --ae-stream-w: 432px;
@@ -115,12 +106,7 @@
   --ae-pad: 12px;
   --ae-gap: 12px;
 
-  /*
-   * SPACING SCALE — one ladder, 4px pitch, and every gap in the shell chrome and
-   * in the workspace chrome row is drawn from it. Before this existed the chrome
-   * band ran on 2/6/7/9/10/12/16px gaps picked per item, which is exactly what a
-   * reader sees as "hand-placed" rather than "systematic".
-   */
+  /* ---- spacing ladder (4px base) ---- */
   --ae-space-0: 2px;
   --ae-space-1: 4px;
   --ae-space-2: 8px;
@@ -129,35 +115,21 @@
   --ae-space-5: 24px;
   --ae-space-6: 32px;
 
-  /* ---- radii + elevation (elevation is surface + line, never shadow) ---- */
-  --ae-radius-sm: 2px;
-  --ae-radius: 6px;
-  --ae-radius-lg: 10px;
+  /* ---- radii + elevation (flat hairline rules, zero resting shadows) ---- */
+  --ae-radius-sm: 3px;
+  --ae-radius: 8px;
+  --ae-radius-lg: 12px;
   --ae-elev-0: none;
   --ae-elev-1: inset 0 0 0 1px var(--ae-border-soft);
   --ae-elev-2: 0 0 0 1px var(--ae-border);
 
-  /*
-   * ---- Live City ----
-   * The one surface where the ground is not a panel. A map read at a glance
-   * needs a darker field than any panel provides and a person-mark that stays
-   * findable at 7px against it, so the city gets its own short ladder rather
-   * than bending the panel tokens out of shape. Three grounds, one per beat of
-   * the recorded day, so the hour is legible from the field colour alone —
-   * dawn cool, business neutral, evening warm. Each is measured against
-   * --ae-city-ink, the ink every overlay on the map uses:
-   *   ink #e8eef7 on sky-morning #0a1420  15.6:1
-   *   ink on sky-business #0c1119          16.3:1
-   *   ink on sky-evening  #16111a          15.4:1
-   * The three person hues sit above 4.5:1 on all three grounds as fills and
-   * are never the only channel: shape and the legend carry the same split.
-   */
+  /* ---- Live City / Recorded-day projection field ---- */
   --ae-city-sky-morning: #0a1420;
   --ae-city-sky-business: #0c1119;
   --ae-city-sky-evening: #16111a;
   --ae-city-ink: #e8eef7;
-  --ae-city-veil: rgba(7, 9, 12, .82);
-  --ae-city-panel: rgba(14, 18, 25, .84);
+  --ae-city-veil: rgba(20, 26, 34, .78);
+  --ae-city-panel: rgba(18, 24, 32, .88);
   --ae-city-line: rgba(140, 168, 196, .26);
   --ae-city-line-soft: rgba(140, 168, 196, .12);
   --ae-city-halo-core: rgba(74, 128, 178, .17);
@@ -171,17 +143,6 @@
   --ae-city-unrecorded: #838c9c;
   --ae-city-anon: #b48ad8;
   --ae-city-chip: 7px;
-  /*
-   * TERRITORY. The hull of a region's own places is real geography — every
-   * place carries a region_id and a coordinate — so a polity gets a ground and
-   * an edge. Deliberately ONE neutral pair for all three rather than a hue per
-   * region: the three person hues already spend blue/green/amber on home, work
-   * and commons, and a second hue system on the same field would make "which
-   * colour am I reading" the first question asked of every mark.
-   */
-  /* The ground a name plate sits on. More opaque than a chrome panel because it
-     lies UNDER the people: at panel opacity the commuters crossing it read as
-     shredding the letterforms rather than passing in front of them. */
   --ae-city-plate: rgba(10, 14, 20, .94);
   --ae-city-land: rgba(140, 168, 196, .052);
   --ae-city-land-edge: rgba(140, 168, 196, .30);
@@ -189,54 +150,75 @@
   --ae-city-focus: #9cc4ff;
 }
 
-[data-theme="light"] {
-  color-scheme: light;
-  --ae-bg: #e5e9ef;
-  --ae-surface-1: #ffffff;
-  --ae-surface-2: #f3f6fa;
-  --ae-surface-3: #e8edf4;
-  --ae-inset: #eef1f6;
-  --ae-border: #858fa0;
-  --ae-border-soft: #c3cbd7;
-  --ae-divider: #e2e7ee;
-  --ae-text-hi: #0e131b;
-  --ae-text: #1e242e;
-  --ae-text-2: #4a5462;
-  --ae-text-3: #5c6675;
-  --ae-text-4: #767f8d;
-  --ae-pos: #0a7a52;
-  --ae-neg: #bd3226;
-  --ae-caution: #7f5405;
-  --ae-accent: #1a56c4;
-  --ae-wash-neg: #fbeceb;
-  --ae-wash-caution: #fdf4e3;
-  --ae-wash-accent: #eaf0fc;
-  --ae-focus: #1a56c4;
-  --ae-skeleton: #dbe1ea;
-  --ae-skeleton-dim: #e9edf3;
-  --ae-spark-fill: #eef1f6;
-  --ae-track: #dde3ea;
-  --ae-scroll-edge: rgba(14, 19, 27, .22);
+/* Dark Mode Parity ([data-theme="dark"]) */
+[data-theme="dark"] {
+  color-scheme: dark;
 
-  /*
-   * The city keeps its dark field in the light theme. A map is not a document:
-   * inverting it would put 300 small marks on white and cost the whole surface
-   * its legibility, so only the chrome that sits ON the map follows the theme.
-   * The three beat grounds and the person hues are unchanged above.
-   */
-  --ae-city-veil: rgba(20, 26, 34, .78);
-  --ae-city-panel: rgba(18, 24, 32, .88);
+  --ae-bg: #0B121E;              /* Deep Survey Slate */
+  --ae-surface-1: #121C2D;       /* Survey Panel */
+  --ae-surface-2: #1A273D;       /* Raised Slate */
+  --ae-surface-3: #22324D;
+  --ae-inset: #0E1726;
+
+  --ae-header-bg: #0D182B;
+  --ae-header-ink: #EEF2F0;
+  --ae-header-muted: #98A9BE;
+  --ae-header-rule: #2B3B54;
+  --ae-header-surface: #121C2D;
+  --ae-header-surface-hover: #1A273D;
+  --ae-header-disabled-ink: #8FA1B5;
+
+  --ae-border: #485E7D;
+  --ae-border-soft: #2B3B54;
+  --ae-divider: #1F2D44;
+
+  --ae-text-hi: #EEF2F0;
+  --ae-text: #C9D5E3;
+  --ae-text-2: #9FB0C4;
+  --ae-text-3: #8FA1B5;          /* >= 5.1:1 on #121C2D & >= 4.5:1 on #1A273D */
+  --ae-text-4: #7D8FA4;
+  --ae-disabled-ink: #7D8FA4;
+  --ae-disabled-bg: #162033;
+
+  --ae-accent: #73A6FF;          /* >= 6.2:1 on #162642 & #1A273D, 7.7:1 with #0B121E ink */
+  --ae-accent-hover: #8EB8FF;
+  --ae-accent-ink: #0B121E;
+  --ae-wash-accent: #162642;
+  --ae-focus: #8BB1FF;
+
+  --ae-pos: #B7D64A;
+  --ae-pos-dot: #B7D64A;
+  --ae-wash-pos: #182919;
+  --ae-ink-pos: #D8EE86;
+
+  --ae-neg: #FF7362;
+  --ae-wash-neg: #2D1719;
+  --ae-ink-neg: #FFB0A6;
+
+  --ae-cyan: #58C4C6;
+  --ae-wash-cyan: #112A30;
+  --ae-ink-cyan: #9AE3E5;
+
+  --ae-caution: #E6A94A;
+  --ae-wash-caution: #292012;
+  --ae-ink-caution: #F5C97B;
+
+  --ae-skeleton: #22324D;
+  --ae-skeleton-dim: #1A273D;
+  --ae-spark-fill: #1A273D;
+  --ae-track: #1F2D44;
+  --ae-scroll-edge: rgba(0, 0, 0, 0.55);
+
+  --ae-city-veil: rgba(7, 9, 12, .82);
+  --ae-city-panel: rgba(14, 18, 25, .84);
 }
 
 /*
- * The single .world-os-shell definition. It used to be declared four times
- * (index.css:245, index.css:327, civic-weather-room.css:22, :1296) with the last
- * import silently winning. Everything below is now derived from the tokens above,
- * and the legacy --os-* names are kept as a bridge so the workspaces that have not
- * been ported yet keep resolving.
+ * Single .world-os-shell definition derived from the Civic Weather Room token
+ * ladder, with legacy --os-* aliases kept as a paired-contrast bridge.
  */
 .world-os-shell {
-  color-scheme: dark;
+  color-scheme: light;
 
   --os-ink: var(--ae-bg);
   --os-ink-soft: var(--ae-inset);
@@ -249,24 +231,14 @@
   --os-text: var(--ae-text);
   --os-muted: var(--ae-text-2);
   --os-dim: var(--ae-text-3);
-  /*
-   * The legacy sheet spent one mint on two jobs: identifiers/selection ("this is
-   * the interactive thing, this row is chosen") and judgement ("this is healthy").
-   * Tokens keep those channels apart — hue carries whether a direction is welcome
-   * — so the bridge resolves mint to the interaction hue, and the handful of
-   * genuine health readouts (the live dots, the mint metric signal) name --ae-pos
-   * for themselves. Before this, every selected row and every mono identifier in
-   * the nine workspaces was painted "good".
-   */
   --os-mint: var(--ae-accent);
   --os-mint-soft: var(--ae-accent);
-  --os-amber: var(--ae-caution);
-  --os-coral: var(--ae-neg);
+  --os-amber: var(--ae-ink-caution);
+  --os-coral: var(--ae-ink-neg);
 
   position: relative;
   isolation: isolate;
-  display: grid;
-  grid-template-columns: 252px minmax(0, 1fr);
+  display: block;
   min-height: 100vh;
   overflow: clip;
   background: var(--ae-bg);
@@ -275,11 +247,11 @@
   font-size: var(--ae-fs-3);
 }
 
-[data-theme="light"] .world-os-shell {
-  color-scheme: light;
+[data-theme="dark"] .world-os-shell {
+  color-scheme: dark;
 }
 
 .world-os-shell :focus-visible {
   outline: 2px solid var(--ae-focus);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }

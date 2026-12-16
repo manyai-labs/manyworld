@@ -144,6 +144,16 @@ type BranchDiffData = {
   };
 };
 
+function rowFateBadge(row: EntityFateRow): { label: string; modifier: string } {
+  if (row.fate === "improved") return { label: "Improved", modifier: "improved" };
+  if (row.fate === "distressed") return { label: "Distressed", modifier: "distressed" };
+  const changed = row.base_status !== row.branch_status
+    || (row.delta_metric !== null && Math.abs(row.delta_metric) > 1e-9);
+  return changed
+    ? { label: "Changed", modifier: "changed" }
+    : { label: "Unchanged", modifier: "unchanged" };
+}
+
 export function MultiverseDiffWorkspace() {
   const hosted = Boolean(useHostedSession());
   const { runId = "run" } = useParams();
@@ -418,7 +428,7 @@ export function MultiverseDiffWorkspace() {
                   : "3D City Delta Overlay requires comparing against the currently active city run."}
                 onClick={open3dDeltaOverlay}
               >
-                Show 3D City Delta Overlay
+                Show 3D City Delta Overlay →
                 {diffData && (
                   <span className="multiverse-mono">
                     (+{overlaySummary.counts.improved} / −{overlaySummary.counts.distressed})
@@ -560,30 +570,50 @@ export function MultiverseDiffWorkspace() {
                     onChange={e => setLabel(e.target.value)}
                   />
                 </label>
-
-                <label className="multiverse-field">
-                  <span>Neutral rate override (optional bps)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={5000}
-                    placeholder="Keep parent"
-                    value={neutralRateBps}
-                    onChange={e => setNeutralRateBps(e.target.value)}
-                  />
-                </label>
-
-                <label className="multiverse-field">
-                  <span>Model route override (optional)</span>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    placeholder="Keep parent"
-                    value={modelOverride}
-                    onChange={e => setModelOverride(e.target.value)}
-                  />
-                </label>
               </div>
+
+              <details className="multiverse-advanced">
+                <summary>
+                  <span>Advanced parameters</span>
+                  <span className="multiverse-mono">
+                    Policy overrides &amp; baseline control
+                  </span>
+                </summary>
+                <div className="multiverse-advanced__body">
+                  <div className="multiverse-fork-grid">
+                    <label className="multiverse-field">
+                      <span>Neutral rate override (optional bps)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={5000}
+                        placeholder="Keep parent"
+                        value={neutralRateBps}
+                        onChange={e => setNeutralRateBps(e.target.value)}
+                      />
+                    </label>
+
+                    <label className="multiverse-field">
+                      <span>Model route override (optional)</span>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        placeholder="Keep parent"
+                        value={modelOverride}
+                        onChange={e => setModelOverride(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <label className="multiverse-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={createControl}
+                      onChange={e => setCreateControl(e.target.checked)}
+                    />
+                    Also run matching no-shock baseline fork (recommended for live-tick forks)
+                  </label>
+                </div>
+              </details>
 
               <div className="multiverse-actions" style={{ marginTop: 14 }}>
                 <button
@@ -593,14 +623,6 @@ export function MultiverseDiffWorkspace() {
                 >
                   {forkMutation.isPending ? "Forking & stepping timeline…" : "Create & run fork"}
                 </button>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={createControl}
-                    onChange={e => setCreateControl(e.target.checked)}
-                  />
-                  Also run matching no-shock baseline fork (recommended for live-tick forks)
-                </label>
                 <span className="multiverse-mono">
                   Parent DB stays bit-for-bit unmodified · max {family.maxAdvanceTicks} advance ticks
                 </span>
@@ -778,25 +800,46 @@ export function MultiverseDiffWorkspace() {
                       <div className="multiverse-chart-wrap" role="img" aria-label={`${activeCard.label} timeline comparison chart`}>
                         <ResponsiveContainer width="100%" height="100%">
                           <LineChart data={chartSeries} margin={{ top: 8, right: 20, bottom: 4, left: 6 }}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(128,144,160,0.22)" />
-                            <XAxis dataKey="tick" tickFormatter={t => `D${t}`} fontSize={11} />
-                            <YAxis fontSize={11} width={64} />
+                            <CartesianGrid strokeDasharray="3 3" stroke="var(--ae-border-soft, #C8D0D3)" />
+                            <XAxis
+                              dataKey="tick"
+                              tickFormatter={t => `D${t}`}
+                              fontSize={11}
+                              stroke="var(--ae-text-3, #526476)"
+                            />
+                            <YAxis
+                              fontSize={11}
+                              width={64}
+                              stroke="var(--ae-text-3, #526476)"
+                            />
                             <Tooltip
+                              contentStyle={{
+                                background: "var(--ae-surface-1, #FAFCFA)",
+                                border: "1px solid var(--ae-border-soft, #C8D0D3)",
+                                borderRadius: "3px",
+                                color: "var(--ae-text-hi, #12233F)",
+                                fontSize: "12px",
+                              }}
                               labelFormatter={t => `Day ${t}`}
                               formatter={(val: unknown) => formatMetricValue(val, activeCard.unit)}
                             />
                             <Legend />
                             <ReferenceLine
                               x={diffData.fork_tick}
-                              stroke="#48AEB0"
+                              stroke="var(--ae-cyan, #48AEB0)"
                               strokeDasharray="4 4"
-                              label={{ value: `Fork D${diffData.fork_tick}`, position: "top", fill: "#48AEB0", fontSize: 11 }}
+                              label={{
+                                value: `Fork D${diffData.fork_tick}`,
+                                position: "top",
+                                fill: "var(--ae-ink-cyan, #134C4E)",
+                                fontSize: 11,
+                              }}
                             />
                             <Line
                               type="monotone"
                               dataKey="base"
                               name={diffData.base.label}
-                              stroke="#2457D6"
+                              stroke="var(--ae-accent, #2457D6)"
                               strokeWidth={2}
                               dot={{ r: 2.5 }}
                               isAnimationActive={false}
@@ -805,7 +848,7 @@ export function MultiverseDiffWorkspace() {
                               type="monotone"
                               dataKey="branch"
                               name={diffData.branch.label}
-                              stroke="#E44732"
+                              stroke="var(--ae-neg, #E44732)"
                               strokeWidth={2}
                               strokeDasharray="5 3"
                               dot={{ r: 2.5 }}
@@ -933,14 +976,23 @@ export function MultiverseDiffWorkspace() {
                   <header className="multiverse-card__head">
                     <div>
                       <p className="world-os-kicker">
-                        3D Delta Overlay source · {diffData.entity_fates.counts.improved} improved ·{" "}
-                        {diffData.entity_fates.counts.distressed} distressed ·{" "}
-                        {diffData.entity_fates.counts.unchanged} unchanged
+                        3D Delta Overlay source
                         {diffData.entity_fates.truncated
                           ? ` · Showing top ${diffData.entity_fates.items.length} of ${diffData.entity_fates.total}`
                           : ""}
                       </p>
                       <h3>Entity fate diff</h3>
+                      <div className="multiverse-fate-summary" aria-label="Entity fate summary counts">
+                        <span className="multiverse-fate-pill multiverse-fate-pill--improved">
+                          +{diffData.entity_fates.counts.improved} improved
+                        </span>
+                        <span className="multiverse-fate-pill multiverse-fate-pill--distressed">
+                          -{diffData.entity_fates.counts.distressed} distressed
+                        </span>
+                        <span className="multiverse-fate-pill multiverse-fate-pill--unchanged">
+                          {diffData.entity_fates.counts.unchanged} unchanged
+                        </span>
+                      </div>
                     </div>
                     <div className="multiverse-filter-bar">
                       <label className="multiverse-field">
@@ -990,11 +1042,14 @@ export function MultiverseDiffWorkspace() {
                       {
                         key: "fate",
                         label: "Fate",
-                        render: row => (
-                          <span className={`multiverse-fate-pill multiverse-fate-pill--${row.fate}`}>
-                            {row.fate}
-                          </span>
-                        ),
+                        render: row => {
+                          const badge = rowFateBadge(row);
+                          return (
+                            <span className={`multiverse-fate-pill multiverse-fate-pill--${badge.modifier}`}>
+                              {badge.label}
+                            </span>
+                          );
+                        },
                       },
                       {
                         key: "status",

@@ -148,6 +148,8 @@ export function StudyLibrary() {
   if (!live) return <div className="world-os-empty"><h3>Saved studies use the current operator workspace</h3>
     <p>Return the observer cursor to Live to open the local study library. Historical world evidence stays at the selected tick.</p></div>;
 
+  const verifiedComparison = comparison?.verification.status === "verified";
+
   return <section className="study-library price-lab" aria-label="Saved price studies">
     <header className="price-lab__intro"><div><p className="world-os-kicker">Local operator · Price Discovery Lab</p><h3>Compare saved studies</h3>
       <p>Inspect paired worlds, missing observations and preserved evidence. These studies are independent of the world currently open.</p></div></header>
@@ -173,8 +175,13 @@ export function StudyLibrary() {
     {study && <StudyOrigin origin={study.origin_details} />}
     {study?.policy_design && study.provider_allowance && <StudyPolicyEvidence design={study.policy_design} allowance={study.provider_allowance} />}
     {study?.policy_design && <p>Model-draw selection filters individual execution evidence. Paired estimates retain all declared draws.</p>}
-    {working && <section className="study-library__verdict" aria-label="Working study progress">
-      <h4>Working study · {words(working.state)}</h4>
+    {working && <section className="study-library__verdict study-library__verdict--attention" aria-label="Working study progress">
+      <div className="study-library__verdict-head">
+        <h4>Working study · {words(working.state)}</h4>
+        <span className="study-library__badge study-library__badge--caution">
+          {working.verification.status === "verified" ? "Checkpoint verified · Pending" : "Unverified checkpoint"}
+        </span>
+      </div>
       <p>{working.verification.status === "verified" ? "Saved checkpoint verified. Study eligibility is pending." : "This checkpoint has not been verified. Refresh after execution stops or inspect the job status."}</p>
       <p>Price-effect comparisons become available after finalization and replay checks. Earlier completed cells and unfinished assignments are preserved below.</p>
       <WorkspaceTable caption="Saved study days" rows={visibleAttempts.map((row, index) => ({ ...row, id: row.cell_key || index }))} columns={[
@@ -192,8 +199,15 @@ export function StudyLibrary() {
       })}>Open study controls</button> : <p>Resume controls are available in the local operator workspace that launched this study. Command-line studies retain their original configuration and controls.</p>}
     </section>}
     {comparison && <>
-      <div className="study-library__verdict" aria-live="polite"><strong>{comparison.verification.status === "verified" ? "Evidence verified" : "Evidence needs attention"}</strong>
-        <span>Measurement ticks {comparison.measurement_window.join("–")} · exploratory paired worlds</span>
+      <div className={`study-library__verdict ${verifiedComparison ? "study-library__verdict--verified" : "study-library__verdict--attention"}`} aria-live="polite">
+        <div className="study-library__verdict-head">
+          <strong className={`study-library__badge ${verifiedComparison ? "study-library__badge--pos" : "study-library__badge--caution"}`}>
+            {verifiedComparison ? "Evidence verified" : "Evidence needs attention"}
+          </strong>
+          <span className="study-library__badge study-library__badge--neutral">
+            Measurement ticks {comparison.measurement_window.join("–")} · exploratory paired worlds
+          </span>
+        </div>
         <p>{comparison.hypothesis}</p><p>Small samples and narrow intervals do not establish real-economy fit. A zero response and an unavailable observation are different results.</p>
         <p>{comparison.policy_design ? "Arm means use complete eligible world-level observations. Paired differences match independent worlds." : "Arm means use each arm's available eligible observations. Paired differences use matching eligible seeds."}</p>
       </div>

@@ -13,13 +13,14 @@ export function CityCameraControls({ getCamera, onCameraChange, onFocus, canFocu
   };
   return <fieldset className="city-camera" disabled={disabled} aria-label="City camera controls">
     <legend className="sr-only">City camera controls</legend>
-    <button type="button" onClick={() => zoom(.35)} aria-label="Zoom into city">+</button>
-    <button type="button" onClick={() => zoom(-.35)} aria-label="Zoom out of city">−</button>
-    <button type="button" onClick={() => onCameraChange(DEFAULT_CITY_CAMERA)}>Reset camera</button>
-    <button type="button" disabled={!canFocus} onClick={onFocus}>Focus selection</button>
-    <button type="button" aria-label="Pan city left" onClick={() => pan(-5, 0)}>←</button>
-    <button type="button" aria-label="Pan city right" onClick={() => pan(5, 0)}>→</button>
-    <button type="button" aria-label="Pan city up" onClick={() => pan(0, -5)}>↑</button>
-    <button type="button" aria-label="Pan city down" onClick={() => pan(0, 5)}>↓</button>
+    <button type="button" onClick={() => zoom(.35)} aria-label="Zoom into city" title="Zoom into city">+</button>
+    <button type="button" onClick={() => zoom(-.35)} aria-label="Zoom out of city" title="Zoom out of city">−</button>
+    <button type="button" disabled={!canFocus} onClick={onFocus} aria-label="Focus selection" title="Focus selection">⌖</button>
+    <button type="button" onClick={() => onCameraChange(DEFAULT_CITY_CAMERA)} aria-label="Reset camera" title="Reset camera">↺</button>
+    <span className="city-camera__sep" aria-hidden="true" />
+    <button type="button" aria-label="Pan city left" title="Pan city left" onClick={() => pan(-5, 0)}>←</button>
+    <button type="button" aria-label="Pan city up" title="Pan city up" onClick={() => pan(0, -5)}>↑</button>
+    <button type="button" aria-label="Pan city down" title="Pan city down" onClick={() => pan(0, 5)}>↓</button>
+    <button type="button" aria-label="Pan city right" title="Pan city right" onClick={() => pan(5, 0)}>→</button>
   </fieldset>;
 }

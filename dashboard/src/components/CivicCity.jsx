@@ -513,6 +513,7 @@ export function CivicCity(props) {
       block: "start",
     });
   };
+  const hasActiveFilters = Boolean(query || activeLayer !== "all" || activeOnly);
   const runIsActive = ACTIVE_RUN_STATUSES.has(String(status).toLowerCase());
   const animateLiveActivity = tick === "live" && connected && !historical && liveAgents.length > 0;
 
@@ -555,7 +556,7 @@ export function CivicCity(props) {
         </div>
       </div>
       <details className="civic-city__filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
-        <summary>Layers and agent filters</summary>
+        <summary>{hasActiveFilters && <i className="civic-city__filter-dot" aria-hidden="true" />}<span>Layers and agent filters</span></summary>
         <div className="civic-city__filters">
       <div className="civic-city__layers" role="group" aria-label="City evidence layer">
         {CITY_LAYERS.map(layer => <button
@@ -650,6 +651,13 @@ export function CivicCity(props) {
           />
         </Suspense>}
         <div className="civic-city__map-field" hidden={cityView !== "atlas"}>
+          {cityView === "atlas" && <div className="civic-city__map-camera">
+            <CityCameraControls
+              getCamera={() => cameraPositionRef.current} onCameraChange={changeCamera}
+              canFocus={Boolean(cameraSelection)} disabled={loading || Boolean(error)}
+              onFocus={() => cameraSelection && changeCamera({ ...displayCamera, x: cameraSelection.x, y: cameraSelection.y })}
+            />
+          </div>}
           <div className="civic-city__atlas-meta">
             <span className={`civic-city__source civic-city__source--${model.coordinateMode}`}>{coordinateCopy(model.coordinateMode)}</span>
             <span>{showClusters
@@ -807,33 +815,40 @@ export function CivicCity(props) {
           <span>Agent and event marks will appear from canonical APIs.</span>
         </div>}
 
-        <div className="civic-city__legend" role="group" aria-label="City map legend">
-          <span><i className="is-thinking" />Thinking</span>
-          <span><i className="is-queued" />Queued</span>
-          <span><i className="is-settled" />Completed</span>
-          <span><i className="is-pending" />Pending</span>
-          <span><i className="is-recorded" />Recorded</span>
-          <span><i className="is-rejected" />Rejected</span>
-          <span><i className="is-cluster" />Peripheral cluster</span>
-          <span><i className="is-construction" />Construction stage</span>
-          <span><i />Assigned or resident</span>
-          <span><b />Firm footprint</span>
-        </div>
-        <div className="civic-city__coordinates" aria-hidden="true">
-          <span>GRID A-01</span><span>FIELD E-23</span><span>AE / {String(tick).padStart(4, "0")}</span>
+        <div className="civic-city__map-bottom">
+          <div className="civic-city__map-bottom-right">
+            <div className="civic-city__legend" role="group" aria-label="City map legend">
+              <span><i className="is-thinking" />Thinking</span>
+              <span><i className="is-queued" />Queued</span>
+              <span><i className="is-settled" />Completed</span>
+              <span><i className="is-pending" />Pending</span>
+              <span><i className="is-recorded" />Recorded</span>
+              <span><i className="is-rejected" />Rejected</span>
+              <span><i className="is-cluster" />Peripheral cluster</span>
+              <span><i className="is-construction" />Construction stage</span>
+              <span><i />Assigned or resident</span>
+              <span><b />Firm footprint</span>
+            </div>
+            <div className="civic-city__coordinates" aria-hidden="true">
+              <span>GRID A-01</span><span>FIELD E-23</span><span>AE / {String(tick).padStart(4, "0")}</span>
+            </div>
+          </div>
         </div>
           {(societySelected || selected || selectedPlace || selectedProject || selectedFirm) && <button
             type="button"
             className="civic-city__mobile-peek"
             onClick={openMobileLens}
           >
-            <span>
+            <span className="civic-city__mobile-peek-avatar" aria-hidden="true">
+              {selectedProject ? "▧" : selectedPlace ? "⌂" : initials(selectedHousehold?.name || selectedInstitution?.name || selectedFirm?.name || selected?.name || "C")}
+            </span>
+            <span className="civic-city__mobile-peek-copy">
               <b>{selectedHousehold?.name || selectedInstitution?.name || (societySelected ? "Selected identity unavailable" : null) || selectedFirm?.name || selectedProject?.name || selectedPlace?.name || selected?.name}</b>
               <small>{societySelected ? `Recorded evidence · tick ${model.selectedTick}` : selectedProject
                 ? `${humanize(constructionStage(selectedProject))} · ${selectedProjectMetrics.work}/${selectedProjectMetrics.requiredWork} work`
                 : selectedFirm ? humanize(selectedFirm.sector) : selectedPlace ? humanize(selectedPlace.kind) : humanize(selected?.activityState)}</small>
             </span>
-            <strong>Open evidence ↓</strong>
+            <strong>Open evidence ↑</strong>
           </button>}
         </div>
       </div>
@@ -845,30 +860,23 @@ export function CivicCity(props) {
         aria-live="polite"
         aria-label="Selected city evidence"
       >
-        {cityView !== "list" && <div className="city-map-tools">
-          <div className="city-follow">
+        <header className="civic-city__lens-top">
+          {compactCity ? <CitySelectionBreadcrumb state={observerState} household={personHousehold}
+            workplace={selectedFirm?.place_id == null ? null : model.places.find(place => String(place.id) === String(selectedFirm.place_id))}
+            onSelect={onObserverStateChange} />
+            : <div className="civic-city__lens-title"><p>Evidence lens</p><span>Observed + derived fields</span></div>}
+          <div className="civic-city__lens-nav">
+            <button type="button" onClick={() => moveSelection(-1)} disabled={visibleAgents.length < 2} aria-label="Previous visible agent">←</button>
+            <button type="button" onClick={() => moveSelection(1)} disabled={visibleAgents.length < 2} aria-label="Next visible agent">→</button>
+          </div>
+          {cityView !== "list" && <div className={`city-follow${followId ? " is-following" : ""}`}>
             <button type="button" aria-pressed={Boolean(followId)}
               disabled={!followId && (!selected || loading || Boolean(error) || selected.alive === false || selected.alive === 0)}
               onClick={toggleFollow}>{followId ? "Stop following" : "Follow person"}</button>
             <p role="status" aria-label="City follow status">{cityView === "recorded"
               ? (followId ? `Follow enabled for person #${followId}.` : "Select a person to follow their recorded day.")
               : follow.message || "Select a person to follow across committed ticks. Drag the Atlas background to pan."}</p>
-          </div>
-          {cityView !== "recorded" && cityView !== "3d" && <CityCameraControls
-            getCamera={() => cameraPositionRef.current} onCameraChange={changeCamera}
-            canFocus={Boolean(cameraSelection)} disabled={loading || Boolean(error)}
-            onFocus={() => cameraSelection && changeCamera({ ...displayCamera, x: cameraSelection.x, y: cameraSelection.y })}
-          />}
-        </div>}
-        {compactCity && <CitySelectionBreadcrumb state={observerState} household={personHousehold}
-          workplace={selectedFirm?.place_id == null ? null : model.places.find(place => String(place.id) === String(selectedFirm.place_id))}
-          onSelect={onObserverStateChange} />}
-        <header>
-          <div><p>Evidence lens</p><span>Observed + derived fields</span></div>
-          <div className="civic-city__lens-nav">
-            <button type="button" onClick={() => moveSelection(-1)} disabled={visibleAgents.length < 2} aria-label="Previous visible agent">←</button>
-            <button type="button" onClick={() => moveSelection(1)} disabled={visibleAgents.length < 2} aria-label="Next visible agent">→</button>
-          </div>
+          </div>}
         </header>
         {!society.households.available && <p className="city-society-availability">Household lens: {society.households.reason}</p>}
         {society.households.available && !society.households.items.length && <p className="city-society-availability">No core household members are exposed at this tick.</p>}

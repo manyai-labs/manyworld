@@ -33,7 +33,10 @@ function CitizenMenuContent({
 
   if (variant === "dropdown" || variant === "connections") {
     return <details className="citizen-menu-dropdown">
-      <summary>{variant === "connections" ? "Agent connections" : "Citizen menu"} <span aria-hidden="true">⌄</span></summary>
+      <summary className="whitespace-nowrap">
+        {variant === "connections" ? "Agent connections" : "Citizen menu"}{" "}
+        <span className="cw-header__chevron" aria-hidden="true">▾</span>
+      </summary>
       <nav className="citizen-menu citizen-menu--panel" aria-label="Manyworld sections">
         <MenuLinks items={items} pathname={pathname} routerReady={routerReady} />
       </nav>

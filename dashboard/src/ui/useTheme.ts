@@ -1,47 +1,60 @@
 import { useCallback, useEffect, useState } from "react";
 
 /**
- * Theme lives on the document element as data-theme, which is exactly what
- * src/design/tokens.css keys its light variant on. Dark is the default because
- * the token ladder is dark-first.
+ * Theme lives on the document element as data-theme, which is what
+ * src/design/tokens.css keys its light default and dark parity ladder on.
+ * Light is the daylit Civic Weather Room default.
+ *
+ * Storage stays strictly inside this TypeScript module (never .js/.jsx).
  */
-export type Theme = "dark" | "light";
+export type Theme = "light" | "dark";
 
 const STORAGE_KEY = "ae-theme";
 
 function readTheme(): Theme {
-  if (typeof document === "undefined") return "dark";
+  if (typeof document === "undefined") return "light";
   const attribute = document.documentElement.getAttribute("data-theme");
   if (attribute === "light" || attribute === "dark") return attribute;
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
     if (stored === "light" || stored === "dark") return stored;
   } catch {
-    /* storage is unavailable; fall through to the dark default */
+    /* storage is unavailable; fall through to the light default */
   }
-  return "dark";
+  return "light";
+}
+
+function syncRootTheme(root: HTMLElement | null, theme: Theme) {
+  if (!root) return;
+  root.setAttribute("data-theme", theme);
+  if ("dataset" in root && root.dataset) {
+    root.dataset.theme = theme;
+  }
 }
 
 /**
- * Apply the stored preference before the first render.
- *
- * The hook below only runs where a component calls it (today, Overview), so on
- * every other route a saved light theme was ignored until that workspace
- * mounted. main.jsx calls this once, ahead of createRoot, so the attribute the
- * token ladder keys on is present for the very first paint. The hosted CSP
- * forbids inline scripts, so this cannot live in index.html.
+ * Apply the stored preference (defaulting to daylit "light") before the first
+ * render. main.jsx calls this once ahead of createRoot so the attribute the
+ * token ladder keys on is present on the very first paint without inline
+ * scripts (forbidden by the hosted CSP).
  */
-export function applyStoredTheme(root: HTMLElement | null = typeof document === "undefined" ? null : document.documentElement): Theme {
+export function applyStoredTheme(
+  root: HTMLElement | null = typeof document === "undefined" ? null : document.documentElement,
+): Theme {
   const theme = readTheme();
-  root?.setAttribute("data-theme", theme);
+  syncRootTheme(root, theme);
   return theme;
 }
 
-export function useTheme(): { theme: Theme; toggleTheme(): void } {
+export function useTheme(): {
+  theme: Theme;
+  toggleTheme(): void;
+  setTheme(next: Theme): void;
+} {
   const [theme, setTheme] = useState<Theme>(readTheme);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
+    syncRootTheme(document.documentElement, theme);
     try {
       window.localStorage.setItem(STORAGE_KEY, theme);
     } catch {
@@ -54,5 +67,5 @@ export function useTheme(): { theme: Theme; toggleTheme(): void } {
     [],
   );
 
-  return { theme, toggleTheme };
+  return { theme, toggleTheme, setTheme };
 }

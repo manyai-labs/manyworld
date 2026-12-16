@@ -59,22 +59,98 @@ export function ShockModal({ library, tick, act, onClose }) {
     } finally { setSubmitting(false); }
   }
 
-  return <Modal title="Inject a controlled shock" onClose={onClose}>
-    <form onSubmit={submit} className="space-y-5">
-      <div>
-        <label className="mb-2 block text-[10px] uppercase tracking-wider text-slate-500">Shock channel</label>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{kinds.map(item => <button type="button" key={item} onClick={() => setKind(item)} className={`rounded-xl border p-3 text-left text-xs font-semibold capitalize transition ${kind === item ? "border-mint-300 bg-mint-300/10 text-mint-300" : "border-mint-300/10 bg-ink-950/40 text-slate-400 hover:border-mint-300/30"}`}>{item.replaceAll("_", " ")}</button>)}</div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-xs text-slate-500">Trigger mode<select className="field mt-1" value={triggerType} onChange={event => setTriggerType(event.target.value)}>{triggerTypes.map(item => <option key={item} value={item}>{item === "shock" ? "One-time" : item}</option>)}</select></label>
-        {triggerType !== "conditional" && <label className="text-xs text-slate-500">Start day<input className="field mt-1" type="number" min={Number(tick || 0) + 1} value={when} onChange={event => setWhen(event.target.value)} /></label>}
-        {triggerType === "trend" && <label className="text-xs text-slate-500">Duration<input className="field mt-1" type="number" min="1" value={duration} onChange={event => setDuration(event.target.value)} /></label>}
-      </div>
-      {triggerType === "conditional" && <div className="grid grid-cols-[1fr_80px_1fr] gap-2"><select className="field" value={metric} onChange={event => setMetric(event.target.value)}><option>unemployment</option><option>cpi</option><option>index</option><option>sentiment</option><option>money_supply</option><option>gini</option></select><select className="field" value={operator} onChange={event => setOperator(event.target.value)}><option>&gt;</option><option>&lt;</option></select><input className="field" type="number" step="any" value={threshold} onChange={event => setThreshold(event.target.value)} /></div>}
-      <label className="block text-xs text-slate-500">Parameters · JSON<textarea className="field mt-1 min-h-36 font-mono text-xs" value={params} onChange={event => setParams(event.target.value)} spellCheck="false" /></label>
-      <div className="rounded-xl border border-gold-300/15 bg-gold-300/[.04] p-3 text-xs leading-relaxed text-slate-400">The shock is scheduled through the same deterministic event system used by experiment files. It cannot write money or state outside the validated engine path.</div>
-      {formError && <p role="alert" className="text-xs text-coral-300">{formError}</p>}
-      <div className="flex justify-end gap-2"><button type="button" className="button" onClick={onClose}>Cancel</button><button className="button button-primary" disabled={submitting}>{submitting ? "Scheduling…" : "Schedule shock"}</button></div>
-    </form>
-  </Modal>;
+  return (
+    <Modal title="Inject a controlled shock" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-4">
+        <div>
+          <label className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--ae-text-3,#526476)]">
+            Shock channel
+          </label>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {kinds.map(item => (
+              <button
+                type="button"
+                key={item}
+                aria-pressed={kind === item}
+                onClick={() => setKind(item)}
+                className={`rounded-[3px] border px-3 py-2.5 text-left text-xs font-semibold capitalize transition-colors focus-visible:outline-2 focus-visible:outline-[var(--ae-focus,#2457D6)] focus-visible:outline-offset-2 ${
+                  kind === item
+                    ? "border-[var(--ae-accent,#2457D6)] bg-[var(--ae-wash-accent,#EAF0FC)] text-[var(--ae-text-hi,#12233F)]"
+                    : "border-[var(--ae-border-soft,#C8D0D3)] bg-[var(--ae-surface-1,#FAFCFA)] text-[var(--ae-text-2,#4A5C6E)] hover:bg-[var(--ae-surface-2,#E5ECE9)] hover:text-[var(--ae-text-hi,#12233F)]"
+                }`}
+              >
+                {item.replaceAll("_", " ")}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+            Trigger mode
+            <select className="field mt-1" value={triggerType} onChange={event => setTriggerType(event.target.value)}>
+              {triggerTypes.map(item => <option key={item} value={item}>{item === "shock" ? "One-time" : item}</option>)}
+            </select>
+          </label>
+          {triggerType !== "conditional" && (
+            <label className="text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+              Start day
+              <input className="field mt-1" type="number" min={Number(tick || 0) + 1} value={when} onChange={event => setWhen(event.target.value)} />
+            </label>
+          )}
+          {triggerType === "trend" && (
+            <label className="text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+              Duration
+              <input className="field mt-1" type="number" min="1" value={duration} onChange={event => setDuration(event.target.value)} />
+            </label>
+          )}
+        </div>
+
+        {triggerType === "conditional" && (
+          <div className="grid grid-cols-[1fr_80px_1fr] gap-2">
+            <select className="field" value={metric} onChange={event => setMetric(event.target.value)}>
+              <option>unemployment</option>
+              <option>cpi</option>
+              <option>index</option>
+              <option>sentiment</option>
+              <option>money_supply</option>
+              <option>gini</option>
+            </select>
+            <select className="field" value={operator} onChange={event => setOperator(event.target.value)}>
+              <option>&gt;</option>
+              <option>&lt;</option>
+            </select>
+            <input className="field" type="number" step="any" value={threshold} onChange={event => setThreshold(event.target.value)} />
+          </div>
+        )}
+
+        <label className="block text-xs font-medium text-[var(--ae-text-2,#4A5C6E)]">
+          Parameters · JSON
+          <textarea
+            className="field mt-1 min-h-36 font-mono text-xs"
+            value={params}
+            onChange={event => setParams(event.target.value)}
+            spellCheck="false"
+          />
+        </label>
+
+        <div className="rounded-[3px] border border-[var(--ae-caution,#B4690E)] border-l-4 bg-[var(--ae-wash-caution,#FDF4E1)] p-3 text-xs leading-relaxed text-[var(--ae-ink-caution,#6E3F04)]">
+          The shock is scheduled through the same deterministic event system used by experiment files. It cannot write money or state outside the validated engine path.
+        </div>
+
+        {formError && (
+          <p role="alert" className="rounded-[3px] border border-[var(--ae-neg,#E44732)] bg-[var(--ae-wash-neg,#FCECE9)] px-3 py-2 text-xs font-medium text-[var(--ae-ink-neg,#8F1F12)]">
+            {formError}
+          </p>
+        )}
+
+        <div className="flex justify-end gap-2">
+          <button type="button" className="button whitespace-nowrap" onClick={onClose}>Cancel</button>
+          <button className="button button-primary whitespace-nowrap" disabled={submitting}>
+            {submitting ? "Scheduling…" : "Schedule shock"}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
 }
