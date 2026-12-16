@@ -461,3 +461,176 @@ def test_non_tiered_direct_routes_record_llm_attempts_and_runtime_status(tmp_pat
         assert runtime["global"]["peak_in_flight"] >= 1
     finally:
         st.close()
+
+
+def test_openai_compat_adapter_omits_temperature_when_disabled_or_null(monkeypatch):
+    seen_bodies: list[tuple[str, dict]] = []
+
+    class RecordingClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, endpoint, *, headers, json):
+            seen_bodies.append((endpoint, dict(json)))
+            if endpoint.endswith("/responses"):
+                return _FakeResp({
+                    "output_text": '{"ok":true}',
+                    "usage": {"input_tokens": 10, "output_tokens": 5},
+                })
+            return _FakeResp({
+                "choices": [{"message": {"content": '{"ok":true}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            })
+
+    monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
+    monkeypatch.setenv("TEST_OPENAI_KEY", "sk-test")
+
+    chat_disabled = OpenAICompatAdapter({
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "TEST_OPENAI_KEY",
+        "send_temperature": False,
+        "max_tokens_field": "max_completion_tokens",
+        "request_defaults": {"reasoning_effort": "low"},
+    })
+    asyncio.run(
+        chat_disabled.complete(
+            "gpt-6.2-sol",
+            [{"role": "user", "content": "hi"}],
+            max_tokens=512,
+            temperature=0.2,
+        )
+    )
+
+    chat_null_default = OpenAICompatAdapter({
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "TEST_OPENAI_KEY",
+        "request_defaults": {"temperature": None},
+    })
+    asyncio.run(
+        chat_null_default.complete(
+            "gpt-6.2-sol",
+            [{"role": "user", "content": "hi"}],
+            temperature=0.7,
+        )
+    )
+
+    responses_disabled = OpenAICompatAdapter({
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "TEST_OPENAI_KEY",
+        "api_mode": "responses",
+        "send_temperature": False,
+    })
+    asyncio.run(
+        responses_disabled.complete(
+            "gpt-6.2-sol",
+            [{"role": "user", "content": "hi"}],
+            temperature=0.2,
+        )
+    )
+
+    chat_default = OpenAICompatAdapter({
+        "base_url": "https://api.openai.com/v1",
+        "api_key_env": "TEST_OPENAI_KEY",
+    })
+    asyncio.run(
+        chat_default.complete(
+            "gpt-4o-mini",
+            [{"role": "user", "content": "hi"}],
+            temperature=0.2,
+        )
+    )
+
+    assert "temperature" not in seen_bodies[0][1]
+    assert seen_bodies[0][1]["reasoning_effort"] == "low"
+    assert seen_bodies[0][1]["max_completion_tokens"] == 512
+    assert "temperature" not in seen_bodies[1][1]
+    assert seen_bodies[2][0].endswith("/responses")
+    assert "temperature" not in seen_bodies[2][1]
+    assert seen_bodies[3][1]["temperature"] == 0.2
+
+
+def test_mixed_openai_local_30d_profile_routes_every_role_live(tmp_path, monkeypatch):
+    from agents.typed_policy import TypedDecisionPolicy
+    from engine.store import Store
+    from llm.gateway import Gateway
+
+    cfg = load_config("runs/mixed-openai-local-30d.yaml")
+
+    missing = validate_llm_config(cfg, environ={}, raise_on_error=False)
+    assert missing["ready"] is False
+    assert "OPENAI_API_KEY" in " ".join(missing["errors"])
+
+    ready = validate_llm_config(
+        cfg,
+        environ={"OPENAI_API_KEY": "sk-test"},
+        raise_on_error=False,
+    )
+    assert ready["ready"] is True, ready["errors"]
+    assert ready["routed_providers"] == ["ollama_local", "openai"]
+    assert cfg["llm"]["decision_policy"] is None
+    assert cfg["llm"]["providers"]["openai"]["send_temperature"] is False
+    assert cfg["llm"]["providers"]["openai"]["request_defaults"]["reasoning_effort"] == "low"
+    assert cfg["llm"]["providers"]["ollama_local"]["auth"] == "none"
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    st = Store(str(tmp_path / "mixed30.db"))
+    try:
+        st.init_run_meta("mixed30-test", 42, cfg)
+        gw = Gateway(st, cfg)
+        policy = TypedDecisionPolicy(gw, cfg)
+
+        openai_pairs = [
+            ("citizen", "decision"),
+            ("citizen", "founder"),
+            ("citizen", "memory"),
+            ("citizen", "conversation"),
+            ("permit_clerk", "permit_clerk"),
+            ("reporter", "reporter"),
+            ("editor", "newsroom"),
+            ("central_banker", "central_banker"),
+            ("vc_partner", "vc_partner"),
+            ("exchange", "exchange"),
+            ("gov_official", "gov_official"),
+            ("legislator_house", "legislator_house"),
+            ("legislator_senate", "legislator_senate"),
+            ("regulator", "regulator"),
+            ("competition_regulator", "competition_regulator"),
+            ("labor_regulator", "labor_regulator"),
+            ("executive", "executive"),
+            ("lobbyist", "lobbyist"),
+            ("oracle", "oracle"),
+            ("report_narrative", "report_narrative"),
+        ]
+        for role, purpose in openai_pairs:
+            provider, model = gw.route(role, purpose)
+            assert (provider, model) == ("openai", "gpt-6.2-sol"), (role, purpose, provider, model)
+
+        local_pairs = [
+            ("credit_officer", "credit_officer"),
+            ("lawyer", "lawyer"),
+            ("persona", "persona"),
+        ]
+        for role, purpose in local_pairs:
+            provider, model = gw.route(role, purpose)
+            assert (provider, model) == ("ollama_local", "inkling-2-mini:latest"), (
+                role, purpose, provider, model
+            )
+
+        # Neither citizens nor institutional roles are hijacked by scripted decision_policy.
+        for role, purpose in [("citizen", "decision"), ("central_banker", "central_banker"), ("credit_officer", "credit_officer")]:
+            ctx = {
+                "tick": 1,
+                "purpose": purpose,
+                "agent": {"id": 1, "name": "Test Agent", "role": None if role == "citizen" else role},
+                "compute_plan": {"tier": "local"},
+                "communications": {"inbox": [], "reply_candidates": []},
+            }
+            assert policy.prepare(ctx, tick=1) is None, (role, purpose)
+    finally:
+        st.close()

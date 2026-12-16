@@ -388,6 +388,25 @@ def build_world_workspace(store, *, as_of_tick: int) -> dict:
     }
 
 
+def _politics_config_flags(config: dict) -> tuple[bool, bool, dict]:
+    raw_politics = config.get("politics")
+    politics_cfg = raw_politics if isinstance(raw_politics, dict) else None
+    raw_political_model = config.get("political_model")
+    political_model_cfg = raw_political_model if isinstance(raw_political_model, dict) else {}
+    politics_enabled = (
+        bool(politics_cfg.get("enabled", False))
+        if politics_cfg is not None
+        else bool(political_model_cfg.get("enabled", False))
+    )
+    raw_llm = config.get("llm")
+    llm_cfg = raw_llm if isinstance(raw_llm, dict) else {}
+    if politics_cfg is not None and "institutional_actions_enabled" in politics_cfg:
+        institutional_actions_enabled = bool(politics_cfg.get("institutional_actions_enabled", False))
+    else:
+        institutional_actions_enabled = bool(llm_cfg.get("institutional_role_purposes", False))
+    return politics_enabled, institutional_actions_enabled, political_model_cfg
+
+
 def build_organizations_workspace(store, *, as_of_tick: int) -> dict:
     tick = int(as_of_tick)
     config = _config(store)
@@ -421,13 +440,14 @@ def build_organizations_workspace(store, *, as_of_tick: int) -> dict:
         {"type": "bank", **row} for row in banks
     ] + agencies
     organizations.sort(key=lambda row: (str(row["type"]), int(row["id"])))
+    politics_enabled, _, _ = _politics_config_flags(config)
     return {
         "organizations": organizations,
         "firms": firms,
         "banks": banks,
         "institutions": {
             "legal_enabled": bool(config.get("legal", {}).get("enabled", False)),
-            "politics_enabled": bool(config.get("politics", {}).get("enabled", False)),
+            "politics_enabled": politics_enabled,
             "agencies": agencies,
         },
         "contracts": contracts,
@@ -650,17 +670,7 @@ def build_politics_law_workspace(store, *, as_of_tick: int) -> dict:
         "SELECT id,merger_id,tick,pre_hhi,post_hhi,delta_hhi,threshold_hhi,threshold_delta,"
         "outcome,remedy_json FROM merger_reviews WHERE tick<=? ORDER BY tick,id", (tick,)))]
     politics_cfg = config.get("politics") if isinstance(config.get("politics"), dict) else None
-    political_model_cfg = (
-        config.get("political_model") if isinstance(config.get("political_model"), dict) else {}
-    )
-    politics_enabled = (
-        bool(politics_cfg.get("enabled", False))
-        if politics_cfg is not None
-        else bool(political_model_cfg.get("enabled", False))
-    )
-    institutional_actions_enabled = bool(
-        (politics_cfg or {}).get("institutional_actions_enabled", False)
-    )
+    politics_enabled, institutional_actions_enabled, political_model_cfg = _politics_config_flags(config)
     rule_revisions = build_public_rule_revisions(store, config=config, as_of_tick=tick)
     rule_revision_markers = build_rule_revision_markers(rule_revisions)
     constitutional_registry = GovernableParameterRegistry().describe()

@@ -693,3 +693,40 @@ def test_politics_bill_status_and_version_queries_are_batched(economy):
     version_reads = [sql for sql in statements if "FROM bill_versions" in sql]
     assert len(action_reads) == 1
     assert len(version_reads) <= 2
+
+
+def test_workspace_projections_honor_political_model_and_institutional_role_purposes(economy):
+    _seed_workspace_history(economy)
+    economy.store.set_meta(
+        tick=10,
+        status="paused",
+        phase="FINALIZE",
+        config_json=json.dumps({
+            "engine_semantics_version": 20,
+            "legal": {"enabled": True},
+            "political_model": {"enabled": True},
+            "llm": {"institutional_role_purposes": True},
+        }, sort_keys=True),
+    )
+
+    orgs = build_organizations_workspace(economy.store, as_of_tick=10)
+    assert orgs["institutions"]["politics_enabled"] is True
+
+    politics_law = build_politics_law_workspace(economy.store, as_of_tick=10)
+    assert politics_law["politics"]["enabled"] is True
+    assert politics_law["politics"]["institutional_actions_enabled"] is True
+
+    economy.store.set_meta(
+        tick=10,
+        status="paused",
+        phase="FINALIZE",
+        config_json=json.dumps({
+            "engine_semantics_version": 20,
+            "legal": {"enabled": True},
+            "political_model": {"enabled": True},
+            "llm": {"institutional_role_purposes": False},
+        }, sort_keys=True),
+    )
+    disabled_actions = build_politics_law_workspace(economy.store, as_of_tick=10)
+    assert disabled_actions["politics"]["enabled"] is True
+    assert disabled_actions["politics"]["institutional_actions_enabled"] is False
