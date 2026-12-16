@@ -239,6 +239,7 @@ class OpenAICompatAdapter(Adapter):
         self.timeout = float(config.get("timeout_s", 60.0))
         self.healthcheck_path = str(config.get("healthcheck_path", "/models"))
         self.max_tokens_field = str(config.get("max_tokens_field", "max_tokens"))
+        self.send_temperature = bool(config.get("send_temperature", True))
         self.api_mode = str(config.get("api_mode", "chat_completions")).strip().lower()
         if self.api_mode not in self.API_MODES:
             raise ValueError(
@@ -262,11 +263,15 @@ class OpenAICompatAdapter(Adapter):
         headers = {"Content-Type": "application/json"}
         if not self.auth_none:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        body = {
+        body: dict[str, Any] = {
             "model": model, "messages": messages,
-            "temperature": temperature, "response_format": {"type": "json_object"},
+            "response_format": {"type": "json_object"},
         }
+        if self.send_temperature:
+            body["temperature"] = temperature
         body.update(self.request_defaults)
+        if not self.send_temperature or body.get("temperature") is None:
+            body.pop("temperature", None)
         # Provider extras are defaults; the purpose-specific gateway budget is
         # the authoritative output limit for this logical call.
         body[self.max_tokens_field] = max_tokens
@@ -331,10 +336,11 @@ class OpenAICompatAdapter(Adapter):
         body: dict[str, Any] = {
             "model": model,
             "input": input_items,
-            "temperature": temperature,
             "store": False,
             "text": {"format": {"type": "json_object"}},
         }
+        if self.send_temperature:
+            body["temperature"] = temperature
         if instructions:
             body["instructions"] = instructions
         # Apply only Responses-compatible defaults while protecting fixed fields
@@ -346,6 +352,8 @@ class OpenAICompatAdapter(Adapter):
             if key in chat_only_keys or key in protected_keys:
                 continue
             body[key] = value
+        if not self.send_temperature or body.get("temperature") is None:
+            body.pop("temperature", None)
         raw_text_defaults = self.request_defaults.get("text")
         if isinstance(raw_text_defaults, dict):
             merged_text = dict(raw_text_defaults)

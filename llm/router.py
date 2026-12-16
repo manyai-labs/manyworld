@@ -73,6 +73,8 @@ DEFAULT_PRICING = {
     "deepseek-flash": {"in": 0.30, "out": 1.20, "cache": 0.006},
     "qwen3.5:9b": {"in": 0.0, "out": 0.0, "cache": 0.0},
     "agent-economy-qwen3.5:9b-16k": {"in": 0.0, "out": 0.0, "cache": 0.0},
+    "inkling-2-mini:latest": {"in": 0.0, "out": 0.0, "cache": 0.0},
+    "gpt-6.2-sol": {"in": 2.00, "out": 10.00, "cache": 0.10},
     "claude-haiku-4-5-20251001": {"in": 1.00, "out": 5.00, "cache": 0.10},
     "claude-sonnet-5": {"in": 3.00, "out": 15.00, "cache": 0.30},
     "scripted": {"in": 0.0, "out": 0.0, "cache": 0.0},
