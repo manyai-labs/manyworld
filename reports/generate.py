@@ -254,7 +254,7 @@ async def _resolve_narrative(store: Store, world=None) -> tuple[str, dict]:
     if not isinstance(report_config, dict):
         report_config = {}
     max_tokens = max(128, min(4096, int(report_config.get("narrative_max_tokens", 600))))
-    timeout_s = max(0.1, min(120.0, float(
+    timeout_s = max(0.1, min(600.0, float(
         report_config.get("narrative_timeout_s", 45.0))))
     summary, summary_json = _bounded_summary(store)
     grounding_enabled = model_grounding_active(

@@ -25,12 +25,28 @@ export function CityAtlasViewport({ camera, onCameraChange, disabled, children }
       const targets = buttons.map(button => {
         const rect = button.getBoundingClientRect();
         return {x:rect.x+rect.width/2-bounds.x, y:rect.y+rect.height/2-bounds.y,
-          width:rect.width*1.3, height:rect.height*1.3};
+          width:rect.width+6, height:rect.height+6};
       });
       // Leave off-screen markers off-screen when the observer pans the map.
       const visible = buttons.map((button,i)=>({button,target:targets[i]}))
         .filter(({target})=>target.x>=0&&target.x<=bounds.width&&target.y>=0&&target.y<=bounds.height);
-      const offsets = packCityTargets(visible.map(row=>({...row.target,y:row.target.y-top})), bounds.width, Math.max(28,bottom-top));
+      const obstacles = [...element.querySelectorAll('.civic-city__district-label')]
+        .map(node => {
+          const rect = node.getBoundingClientRect();
+          return {
+            x: rect.x + rect.width / 2 - bounds.x,
+            y: rect.y + rect.height / 2 - bounds.y - top,
+            width: rect.width,
+            height: rect.height,
+          };
+        })
+        .filter(rect => rect.width > 0 && rect.height > 0);
+      const offsets = packCityTargets(
+        visible.map(row=>({...row.target,y:row.target.y-top})),
+        bounds.width,
+        Math.max(28,bottom-top),
+        obstacles,
+      );
       visible.forEach(({button},i)=>{button.style.translate=`${offsets[i].dx/scale}px ${offsets[i].dy/scale}px`;});
     };
     arrange();

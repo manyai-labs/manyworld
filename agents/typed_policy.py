@@ -34,6 +34,19 @@ class TypedDecisionPolicy:
                 return None
         elif context.get("purpose") != "decision":
             return None
+        # Do not let a scripted default decision_policy silently hijack seats
+        # that are explicitly routed to a live network/local LLM provider
+        # (e.g., central_banker or institutional seats in hybrid/local profiles).
+        if (
+            policy["primary"]["provider"] == "scripted"
+            and self.gateway is not None
+            and hasattr(self.gateway, "route")
+        ):
+            purpose = str(context.get("purpose") or "decision")
+            role = str((context.get("agent") or {}).get("role") or "citizen")
+            routed_provider, _ = self.gateway.route(role, purpose)
+            if routed_provider not in ("scripted", "mock"):
+                return None
         if policy["version"] in {POLICY_VERSION_V2, POLICY_VERSION_V3} and context.get("agent", {}).get("role"):
             return None
         agent_id = context["agent"]["id"]

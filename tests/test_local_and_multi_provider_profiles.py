@@ -254,7 +254,15 @@ def test_local_inkling_360d_profile_validates_keyless():
     report = validate_llm_config(cfg, environ={}, raise_on_error=False)
     assert report["ready"] is True, report["errors"]
     assert cfg["llm"]["default_route"]["provider"] == "scripted"
-    for role in ("persona", "central_banker", "credit_officer", "vc_partner", "lawyer", "oracle"):
+    for role in (
+        "persona",
+        "central_banker",
+        "credit_officer",
+        "vc_partner",
+        "lawyer",
+        "oracle",
+        "report_narrative",
+    ):
         assert cfg["llm"]["routes"][role]["provider"] == "ollama_local"
     assert cfg["llm"]["providers"]["ollama_local"]["auth"] == "none"
     assert cfg["llm"]["providers"]["ollama_local"]["base_url"] == "http://127.0.0.1:11435/v1"
@@ -262,6 +270,7 @@ def test_local_inkling_360d_profile_validates_keyless():
     assert cfg["llm"]["providers"]["ollama_local"]["request_defaults"]["reasoning_effort"] == "minimal"
     assert cfg["behavior"]["institutional_act_every"] == 30
     assert cfg["central_bank"]["meeting_interval_ticks"] == 30
+    assert cfg["reports"]["narrative_timeout_s"] == 300
 
 
 def test_mixed_local_api_profile_requires_openai_and_anthropic_keys():
@@ -283,3 +292,120 @@ def test_mixed_local_api_profile_requires_openai_and_anthropic_keys():
     assert cfg["llm"]["providers"]["openai"]["max_tokens_field"] == "max_completion_tokens"
     assert cfg["llm"]["providers"]["anthropic"]["prompt_cache_mode"] == "anthropic_ephemeral"
     assert cfg["llm"]["providers"]["ollama_local"]["auth"] == "none"
+    assert cfg["llm"]["routes"]["report_narrative"]["provider"] == "anthropic"
+
+
+def test_typed_policy_does_not_hijack_explicitly_routed_llm_institutional_seats(tmp_path):
+    from agents.typed_policy import TypedDecisionPolicy
+    from engine.store import Store
+    from llm.gateway import Gateway
+
+    cfg = load_config("runs/local-inkling-360d.yaml")
+    st = Store(str(tmp_path / "routing.db"))
+    try:
+        st.init_run_meta("routing-test", 42, cfg)
+        gw = Gateway(st, cfg)
+        policy = TypedDecisionPolicy(gw, cfg)
+
+        cb_ctx = {
+            "tick": 30,
+            "purpose": "central_banker",
+            "agent": {"id": 1, "name": "Governor Vale", "role": "central_banker"},
+            "compute_plan": {"tier": "local"},
+            "communications": {"inbox": [], "reply_candidates": []},
+        }
+        assert policy.prepare(cb_ctx, tick=30) is None
+
+        # Scripted everyday citizens still receive their bounded decision menu.
+        citizen_ctx = {
+            "tick": 30,
+            "purpose": "decision",
+            "agent": {"id": 25, "name": "Quinn Tan", "role": None},
+            "compute_plan": {"tier": "local"},
+            "communications": {"inbox": [], "reply_candidates": []},
+        }
+        assert policy.prepare(citizen_ctx, tick=30) is not None
+    finally:
+        st.close()
+
+
+def test_non_tiered_direct_routes_record_llm_attempts_and_runtime_status(tmp_path):
+    from engine.store import Store
+    from llm.adapters import Adapter, AdapterResult
+    from llm.gateway import Gateway, LLMRequest
+
+    class FakeLocalAdapter(Adapter):
+        name = "openai_compat"
+
+        async def complete(
+            self,
+            model,
+            messages,
+            *,
+            purpose="",
+            context=None,
+            max_tokens=700,
+            temperature=0.7,
+            cache_key="",
+        ) -> AdapterResult:
+            return AdapterResult(
+                text='{"reasoning":"hold","actions":[{"type":"do_nothing"}]}',
+                in_tokens=120,
+                out_tokens=20,
+                raw={"fake": True},
+            )
+
+    cfg = load_config("runs/local-inkling-360d.yaml")
+    st = Store(str(tmp_path / "runtime.db"))
+    try:
+        st.init_run_meta("runtime-test", 42, cfg)
+        gw = Gateway(st, cfg)
+        gw.adapters["ollama_local"] = FakeLocalAdapter()
+
+        resp = asyncio.run(
+            gw.complete(
+                LLMRequest(
+                    role="central_banker",
+                    purpose="central_banker",
+                    system="Return JSON",
+                    user="Decide policy rate",
+                    agent_id=1,
+                    tick=30,
+                    max_tokens=300,
+                )
+            )
+        )
+        assert resp.ok is True
+        assert resp.provider == "ollama_local"
+
+        # Scripted calls stay excluded from llm_attempts.
+        scripted_resp = asyncio.run(
+            gw.complete(
+                LLMRequest(
+                    role="citizen",
+                    purpose="decision",
+                    system="Return JSON",
+                    user="Act",
+                    agent_id=25,
+                    tick=30,
+                    max_tokens=300,
+                )
+            )
+        )
+        assert scripted_resp.provider == "scripted"
+
+        attempts = st.query("SELECT provider, outcome, llm_call_id FROM llm_attempts")
+        assert len(attempts) == 1
+        assert attempts[0]["provider"] == "ollama_local"
+        assert attempts[0]["outcome"] == "success"
+        assert int(attempts[0]["llm_call_id"]) == int(resp.call_id)
+
+        runtime = gw.runtime_status()
+        local_row = next(p for p in runtime["providers"] if p["provider"] == "ollama_local")
+        assert local_row["attempts"] == 1
+        assert local_row["failures"] == 0
+        assert local_row["peak_in_flight"] >= 1
+        assert local_row["p50_response_ms"] is not None
+        assert runtime["global"]["peak_in_flight"] >= 1
+    finally:
+        st.close()
