@@ -17,7 +17,8 @@ def decision_policy(config: dict) -> dict | None:
         return None
     allowed = {"version", "primary", "escalation", "minimum_confidence", "on_abstain",
                "population_fraction", "eligible_tiers", "activation_tick", "max_goods_offers",
-               "max_job_options", "max_quantity", "spending_bps", "max_output_tokens"}
+               "max_job_options", "max_quantity", "spending_bps", "max_output_tokens",
+               "skip_routed_live_purposes"}
     if isinstance(raw, dict) and raw.get("version") == POLICY_VERSION_V4:
         allowed |= {"domains", "services", "max_candidates", "price_steps_bps", "investment_bps",
                     "max_investment_quantity", "firm_reserve_payrolls", "strategic_review_interval_ticks"}
@@ -28,7 +29,8 @@ def decision_policy(config: dict) -> dict | None:
     value = {"minimum_confidence": 0.0, "on_abstain": "wait", "population_fraction": 1.0,
              "eligible_tiers": ["legacy", "local", "flash", "premium"], "activation_tick": 1,
              "max_goods_offers": 4, "max_job_options": 3, "max_quantity": 8,
-             "spending_bps": 2000, "max_output_tokens": 2048, **raw}
+             "spending_bps": 2000, "max_output_tokens": 2048,
+             "skip_routed_live_purposes": False, **raw}
     if value["version"] == POLICY_VERSION_V4:
         from agents.decision_domains import DOMAINS, SELECTION_SERVICES
         value = {"domains": [], "services": [], "max_candidates": 64,
@@ -78,4 +80,6 @@ def decision_policy(config: dict) -> dict | None:
                                ("spending_bps", 1, 10000), ("max_output_tokens", 128, 8192)):
         if type(value[field]) is not int or not lower <= value[field] <= upper:
             raise ValueError(f"decision_policy.{field} is outside its bounded integer range")
+    if type(value["skip_routed_live_purposes"]) is not bool:
+        raise ValueError("decision_policy.skip_routed_live_purposes must be a boolean")
     return value

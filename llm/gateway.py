@@ -872,7 +872,7 @@ class Gateway:
                 else:
                     result, attempts = await self._call_adapter(
                         provider, adapter, model, req, req.messages(), self._sampling_temperature("primary", req.temperature),
-                        provider_cache_key)
+                        provider_cache_key, plan=plan, attempt_ids_out=attempt_ids)
             except (GatewayInterrupted, BudgetExceeded):
                 raise
             except _RoutePlanExhausted as exhausted:
@@ -927,7 +927,7 @@ class Gateway:
                 self._parsed_validation_error(parsed, parsed_validator) if ok else None)
             if validation_error is not None:
                 ok = False
-            if not ok and plan.tiered and attempt_ids:
+            if not ok and attempt_ids:
                 self._mark_attempt_invalid(
                     attempt_ids[-1], validation_error or "invalid JSON contract")
             if not ok and provider not in ("scripted", "mock") and req.evaluation is None:
@@ -986,7 +986,7 @@ class Gateway:
                     else:
                         repaired_result, repair_attempts = await self._call_adapter(
                             provider, adapter, model, repair, repair.messages(), self._sampling_temperature("repair", 0.2),
-                            provider_cache_key)
+                            provider_cache_key, plan=plan, attempt_ids_out=attempt_ids)
                     repaired_result.text = _sanitize_json_text(
                         repaired_result.text, preserve_root_reasoning=True)
                     attempts += repair_attempts
@@ -1027,7 +1027,7 @@ class Gateway:
                     if ok else None)
                 if validation_error is not None:
                     ok = False
-                if not ok and plan.tiered and attempt_ids:
+                if not ok and attempt_ids:
                     self._mark_attempt_invalid(
                         attempt_ids[-1], validation_error or "invalid JSON contract")
                 operational_log(logger, logging.INFO, "llm.repair.completed",
@@ -1799,21 +1799,101 @@ class Gateway:
 
     async def _call_adapter(self, provider: str, adapter: Adapter, model: str, req: LLMRequest,
                             messages: list[dict], temperature: float,
-                            provider_cache_key: str):
+                            provider_cache_key: str, *,
+                            plan: RoutePlan | None = None,
+                            attempt_ids_out: list[int] | None = None):
         last_error: Optional[Exception] = None
         transient_attempt = 0
         total_attempts = 0
+        track_runtime = provider not in ("scripted", "mock")
+        gate = self.provider_gates.get(provider) if track_runtime else None
+        priority = self._request_priority(req) if track_runtime else 1
+        effective_target = (
+            plan.targets[0]
+            if plan is not None and plan.targets
+            else RouteTarget(
+                provider,
+                model,
+                float(self.provider_configs.get(provider, {}).get("timeout_s", 90.0)),
+                0,
+            )
+        )
+        effective_plan = (
+            plan
+            if plan is not None
+            else RoutePlan(
+                assigned_tier="legacy",
+                reason="direct_route",
+                targets=(effective_target,),
+                tiered=False,
+            )
+        )
         while True:
             await self._wait_for_provider(provider)
+            total_attempts += 1
+            activity_token = (
+                self._begin_agent_activity(req, "queued") if track_runtime else None
+            )
+            gate_acquired = False
+            queue_wait_ms = 0.0
+            provider_latency_ms = 0.0
+            active_at_start = gate.active if gate is not None else 0
+            queued_at_start = gate.queued if gate is not None else 0
+            global_active_at_start = self._live_in_flight
+            global_queued_at_start = self._global_queue_depth()
+            provider_started: float | None = None
+            attempt_recorded = False
+
+            def _record_attempt(
+                outcome: str,
+                *,
+                error: BaseException | None = None,
+                rate_limited: bool = False,
+            ) -> None:
+                nonlocal attempt_recorded
+                if not track_runtime or attempt_recorded:
+                    return
+                attempt_recorded = True
+                aid = self._insert_attempt(
+                    req,
+                    effective_plan,
+                    effective_target,
+                    outcome=outcome,
+                    queue_wait_ms=queue_wait_ms,
+                    provider_latency_ms=provider_latency_ms,
+                    active_at_start=active_at_start,
+                    queued_at_start=queued_at_start,
+                    global_active_at_start=global_active_at_start,
+                    global_queued_at_start=global_queued_at_start,
+                    error=error,
+                    rate_limited=rate_limited,
+                )
+                if aid is not None and attempt_ids_out is not None:
+                    attempt_ids_out.append(aid)
+
             try:
-                total_attempts += 1
+                wait_started = time.perf_counter()
+                if gate is not None:
+                    provider_wait_ms, active_at_start, queued_at_start = await gate.acquire(priority)
+                    gate_acquired = True
+                else:
+                    provider_wait_ms = 0.0
+                sem_wait_started = time.perf_counter()
                 async with self.semaphore:
+                    sem_wait_ms = (time.perf_counter() - sem_wait_started) * 1000.0
+                    queue_wait_ms = provider_wait_ms + sem_wait_ms
                     if self._interrupt_event.is_set():
                         raise GatewayInterrupted(
                             f"operator interrupted {provider} request")
                     active_task = asyncio.current_task()
                     if active_task is not None:
                         self._active_adapter_tasks.add(active_task)
+                    provider_started = time.perf_counter()
+                    if track_runtime:
+                        self._set_agent_activity(activity_token, "thinking")
+                        self._live_in_flight += 1
+                        self._peak_live_in_flight = max(
+                            self._peak_live_in_flight, self._live_in_flight)
                     try:
                         self._live_dispatch_count += 1
                         result = await self._dispatch_completion(
@@ -1821,32 +1901,59 @@ class Gateway:
                             max_tokens=req.max_tokens, temperature=temperature,
                             cache_key=provider_cache_key)
                     finally:
+                        provider_latency_ms = (
+                            (time.perf_counter() - provider_started) * 1000.0
+                            if provider_started is not None else 0.0
+                        )
+                        if track_runtime:
+                            self._live_in_flight = max(0, self._live_in_flight - 1)
                         if active_task is not None:
                             self._active_adapter_tasks.discard(active_task)
+                _record_attempt("success")
                 self._clear_rate_limit(provider, model, req)
                 return result, total_attempts
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as exc:
+                if provider_started is not None and provider_latency_ms == 0.0:
+                    provider_latency_ms = (time.perf_counter() - provider_started) * 1000.0
+                elif queue_wait_ms == 0.0:
+                    queue_wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                _record_attempt("cancelled", error=exc)
                 if self._interrupt_event.is_set():
                     raise GatewayInterrupted(
                         f"operator interrupted {provider} request")
                 raise
             except AdapterHTTPError as exc:
                 if exc.rate_limited:
+                    _record_attempt("rate_limited", error=exc, rate_limited=True)
                     self._record_rate_limit(provider, model, req, exc)
                     continue
+                _record_attempt("provider_error", error=exc)
                 last_error = exc
                 if not (exc.status_code == 408 or 500 <= exc.status_code < 600):
                     # Contract, authentication, and routing rejections do not
                     # heal on retry; re-sending would only bill the same error.
                     break
                 transient_attempt += 1
-            except (GatewayInterrupted, ProviderConfigurationError, BudgetExceeded):
+            except (GatewayInterrupted, ProviderConfigurationError, BudgetExceeded) as exc:
+                _record_attempt(
+                    "cancelled" if isinstance(exc, GatewayInterrupted) else "provider_error",
+                    error=exc,
+                )
                 raise
             except Exception as exc:
+                _record_attempt(
+                    "timeout" if isinstance(exc, (AdapterTimeoutError, TimeoutError, asyncio.TimeoutError))
+                    else "provider_error",
+                    error=exc,
+                )
                 last_error = exc
                 if not _transient_provider_error(exc):
                     break
                 transient_attempt += 1
+            finally:
+                if gate_acquired and gate is not None:
+                    await gate.release()
+                self._end_agent_activity(activity_token)
             if transient_attempt <= self.provider_retries:
                 operational_log(logger, logging.WARNING, "llm.request.retry",
                                 run_id=self.run_id, provider=provider, model=model,

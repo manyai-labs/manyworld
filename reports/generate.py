@@ -245,7 +245,11 @@ async def _resolve_narrative(store: Store, world=None) -> tuple[str, dict]:
         return fallback, _fallback_provenance(
             f"run_paused_{str(pause_reason['reason'])[:40]}")
 
-    provider, model = gateway.route("reporter", "report_narrative")
+    explicit_narrative_route = isinstance(getattr(gateway, "routes", None), dict) and bool(
+        gateway.routes.get("report_narrative")
+    )
+    narrative_role = "report_narrative" if explicit_narrative_route else "reporter"
+    provider, model = gateway.route(narrative_role, "report_narrative")
     if provider in {"scripted", "mock"}:
         return fallback, _fallback_provenance(f"offline_{provider}")
 
@@ -254,13 +258,13 @@ async def _resolve_narrative(store: Store, world=None) -> tuple[str, dict]:
     if not isinstance(report_config, dict):
         report_config = {}
     max_tokens = max(128, min(4096, int(report_config.get("narrative_max_tokens", 600))))
-    timeout_s = max(0.1, min(120.0, float(
+    timeout_s = max(0.1, min(600.0, float(
         report_config.get("narrative_timeout_s", 45.0))))
     summary, summary_json = _bounded_summary(store)
     grounding_enabled = model_grounding_active(
         config, int(store.get_meta()["tick"]))
     request = LLMRequest(
-        role="reporter",
+        role=narrative_role,
         purpose="report_narrative",
         tick=int(store.get_meta()["tick"]),
         max_tokens=max_tokens,

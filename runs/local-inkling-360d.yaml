@@ -41,13 +41,16 @@ llm:
         temperature: 0.2
         reasoning_effort: minimal
   default_route: {provider: scripted, model: scripted}
+  decision_policy:
+    skip_routed_live_purposes: true
   routes:
     persona:        {provider: ollama_local, model: "inkling-2-mini:latest"}
     central_banker: {provider: ollama_local, model: "inkling-2-mini:latest"}
     credit_officer: {provider: ollama_local, model: "inkling-2-mini:latest"}
     vc_partner:     {provider: ollama_local, model: "inkling-2-mini:latest"}
-    lawyer:         {provider: ollama_local, model: "inkling-2-mini:latest"}
-    oracle:         {provider: ollama_local, model: "inkling-2-mini:latest"}
+    lawyer:           {provider: ollama_local, model: "inkling-2-mini:latest"}
+    oracle:           {provider: ollama_local, model: "inkling-2-mini:latest"}
+    report_narrative: {provider: ollama_local, model: "inkling-2-mini:latest"}
   pricing:
     "inkling-2-mini:latest": {in: 0.0, out: 0.0, cache: 0.0}
 
@@ -59,6 +62,10 @@ behavior:
 
 central_bank:
   meeting_interval_ticks: 30
+
+reports:
+  narrative_max_tokens: 900
+  narrative_timeout_s: 300
 
 # Monthly rolling checkpoints keep disk bounded over 360-day runs while remaining resumable.
 checkpoint_every: 30
