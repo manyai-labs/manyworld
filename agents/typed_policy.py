@@ -34,11 +34,12 @@ class TypedDecisionPolicy:
                 return None
         elif context.get("purpose") != "decision":
             return None
-        # Do not let a scripted default decision_policy silently hijack seats
-        # that are explicitly routed to a live network/local LLM provider
-        # (e.g., central_banker or institutional seats in hybrid/local profiles).
+        # When explicitly opted in via persisted config, do not let a scripted
+        # default decision_policy hijack seats routed to a live LLM provider
+        # (keeping pre-change persisted runs and replays byte-for-byte intact).
         if (
-            policy["primary"]["provider"] == "scripted"
+            bool(policy.get("skip_routed_live_purposes", False))
+            and policy["primary"]["provider"] == "scripted"
             and self.gateway is not None
             and hasattr(self.gateway, "route")
         ):

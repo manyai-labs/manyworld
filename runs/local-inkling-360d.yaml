@@ -41,6 +41,8 @@ llm:
         temperature: 0.2
         reasoning_effort: minimal
   default_route: {provider: scripted, model: scripted}
+  decision_policy:
+    skip_routed_live_purposes: true
   routes:
     persona:        {provider: ollama_local, model: "inkling-2-mini:latest"}
     central_banker: {provider: ollama_local, model: "inkling-2-mini:latest"}

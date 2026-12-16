@@ -55,6 +55,8 @@ llm:
       timeout_s: 90
   # Keep everyday citizens scripted (or change default_route to ollama_local for all-LLM citizens).
   default_route: {provider: scripted, model: scripted}
+  decision_policy:
+    skip_routed_live_purposes: true
   routes:
     persona:        {provider: ollama_local, model: "inkling-2-mini:latest"}
     credit_officer: {provider: ollama_local, model: "inkling-2-mini:latest"}

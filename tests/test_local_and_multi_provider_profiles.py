@@ -325,6 +325,58 @@ def test_typed_policy_does_not_hijack_explicitly_routed_llm_institutional_seats(
             "communications": {"inbox": [], "reply_candidates": []},
         }
         assert policy.prepare(citizen_ctx, tick=30) is not None
+
+        # Pre-change persisted configs without skip_routed_live_purposes retain
+        # legacy typed-policy behavior so exact replay never breaks.
+        legacy_cfg = load_config("runs/local-inkling-360d.yaml")
+        legacy_cfg["llm"]["decision_policy"].pop("skip_routed_live_purposes", None)
+        legacy_policy = TypedDecisionPolicy(gw, legacy_cfg)
+        assert legacy_policy.prepare(cb_ctx, tick=30) is not None
+    finally:
+        st.close()
+
+
+def test_explicit_report_narrative_route_overrides_scripted_reporter(tmp_path):
+    from engine.store import Store
+    from llm.adapters import Adapter, AdapterResult
+    from reports.generate import generate_report_async
+    from world.loop import World
+
+    class NarrativeAdapter(Adapter):
+        name = "openai_compat"
+
+        async def complete(
+            self,
+            model,
+            messages,
+            *,
+            purpose="",
+            context=None,
+            max_tokens=700,
+            temperature=0.7,
+            cache_key="",
+        ) -> AdapterResult:
+            return AdapterResult(
+                text='{"narrative":"Aggregate output held steady across 1 simulated day with balanced ledgers."}',
+                in_tokens=90,
+                out_tokens=25,
+                raw={"fake": True},
+            )
+
+    cfg = load_config("runs/local-inkling-360d.yaml")
+    cfg["checkpoint_every"] = 0
+    cfg["report_dir"] = str(tmp_path / "reports")
+    cfg["llm"]["routes"]["reporter"] = {"provider": "scripted", "model": "scripted"}
+    st = Store(str(tmp_path / "narrative.db"))
+    try:
+        st.init_run_meta("narr-test", 42, cfg)
+        w = World(st, cfg)
+        w.initialize()
+        w.gateway.adapters["ollama_local"] = NarrativeAdapter()
+        out_path = asyncio.run(generate_report_async(st, w, out_dir=str(tmp_path / "reports")))
+        html = Path(out_path).read_text(encoding="utf-8")
+        assert "LLM narrative · ollama_local/inkling-2-mini:latest" in html
+        assert "Aggregate output held steady across 1 simulated day" in html
     finally:
         st.close()
 

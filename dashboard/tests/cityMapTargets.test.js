@@ -16,7 +16,14 @@ test('co-located targets remain separate and inside a narrow viewport', () => {
   assert.deepEqual(packCityTargets(targets,340,620),offsets);
 });
 
-test('packed firms and citizens clear district-label obstacles in both spiral and shelf modes', () => {
+test('sparse focused targets stay pinned on their anchor even near a district label', () => {
+  const obstacles = [{ x: 100, y: 100, width: 140, height: 40 }];
+  const targets = [{ x: 100, y: 100, width: 32, height: 32 }];
+  const offsets = packCityTargets(targets, 760, 620, obstacles);
+  assert.deepEqual(offsets, [{ dx: 0, dy: 0 }]);
+});
+
+test('packed firms and citizens clear district-label obstacles in crowded shelf mode', () => {
   const obstacles = [
     { x: 110, y: 36, width: 150, height: 42 },
     { x: 320, y: 42, width: 150, height: 42 },

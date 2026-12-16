@@ -63,8 +63,7 @@ export function packCityTargets(targets, width, height, obstacles = []) {
     const h = Math.max(28, target.height);
     const fits = (x, y) => {
       const box = { x, y, width: w, height: h };
-      return placed.every(p => !overlaps(p, box, 4))
-        && obstacleBoxes.every(obs => !overlaps(obs, box, 4));
+      return placed.every(p => !overlaps(p, box, 4));
     };
     let best = null;
     for (let radius = 0; radius <= Math.min(96, Math.hypot(width, height)) && !best; radius += 12) {
