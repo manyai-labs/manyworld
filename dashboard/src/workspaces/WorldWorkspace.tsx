@@ -14,6 +14,7 @@ import { CityControls } from '../city/CityControls';
 import { useWorkspaceProjection } from './workspaceShared';
 import { unsealingVaultSummary } from './unsealingVaultModel.js';
 import { normalizeDeltaOverlay } from './multiverseDiffModel.js';
+import { frameMatchesLiveRun } from './worldWorkspaceLiveFrame.js';
 import '../city/city-workspace.css';
 import '../city/city-district.css';
 import './multiverse-diff.css';
@@ -63,7 +64,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   const liveClock=tick==='live'&&!observerState.fork;
   const clock=useQuery({
     queryKey:['city-run-status',runId],
-    queryFn:({signal})=>workspaceApi<{run_id:string;status:string;running:boolean}>('/api/run/status',{signal}),
+    queryFn:({signal})=>workspaceApi<{run_id:string;status:string;running:boolean;tick?:number}>('/api/run/status',{signal}),
     enabled:liveClock,retry:false,refetchInterval:1000,
   });
   const city=useQuery({
@@ -73,6 +74,13 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
     refetchInterval:query=>tick==='live'&&!TERMINAL.has(String(query.state.data?.overview.data.summary?.status||'').toLowerCase())?3000:false,
   });
   const frame=!city.error?city.data?.envelope:null;
+  const liveFrameMatches=frameMatchesLiveRun({
+    frame,
+    runId,
+    liveClock,
+    clockData:clock.data,
+    transportRunId:projection.transport.runId,
+  });
   const summary=city.data?.overview.data.summary;
   const status=liveClock
     ? (!clock.isError&&clock.data?.run_id===runId ? (clock.data.running?'running':clock.data.status) : 'unavailable')
@@ -82,16 +90,16 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   const conversations=useQuery({
     queryKey:['world-os',runId,observerState.fork,'city-conversations',frame?.snapshot_version],
     queryFn:({signal})=>loadCityConversations(frame,path=>projectionApi(path,signal)),
-    enabled:cityState.view==='recorded'&&Boolean(frame),retry:false,
+    enabled:cityState.view==='recorded'&&liveFrameMatches,retry:false,
   });
   const commSummary=useQuery({
-    queryKey:['world-os',runId,observerState.fork,'communications-summary',frame?.tick??tick],
+    queryKey:['world-os',runId,observerState.fork,'communications-summary',frame?.run_id??null,frame?.tick??tick],
     queryFn:({signal})=>{
       const q=new URLSearchParams({tick:frame?String(frame.tick):tick});
       if(observerState.fork)q.set('fork_id',observerState.fork);
       return projectionApi<any>(`/api/v2/communications/summary?${q}`,signal);
     },
-    enabled:Boolean(frame),retry:false,
+    enabled:liveFrameMatches,retry:false,
   });
   const vaultSummary=unsealingVaultSummary(commSummary.data?.data);
   const diffBase=params.get('diffBase')||'';

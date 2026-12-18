@@ -90,11 +90,37 @@ def _decision_output_budget(llm_config: dict, purpose: str) -> int:
     ))
 
 
-def _decision_numeric_sources(context: dict) -> dict:
+_BASE_DECISION_NUMERIC_SOURCE_KEYS = (
+    "state",
+    "metrics",
+    "banks",
+    "prices",
+    "jobs",
+    "my_firm",
+    "estate_securities",
+    "estate_property_market",
+    "estate_unlisted_market",
+)
+_CIVIC_ATTENTION_NUMERIC_SOURCE_KEYS = (
+    "attention",
+    "civic_required_action",
+)
+
+
+def _decision_numeric_sources(
+    context: dict,
+    *,
+    include_civic_attention: bool = False,
+) -> dict:
     """Expose only the current authoritative sections named by the prompt contract."""
+    keys = (
+        _BASE_DECISION_NUMERIC_SOURCE_KEYS + _CIVIC_ATTENTION_NUMERIC_SOURCE_KEYS
+        if include_civic_attention
+        else _BASE_DECISION_NUMERIC_SOURCE_KEYS
+    )
     return {
         key: context[key]
-        for key in ("state", "metrics", "banks", "prices", "jobs", "my_firm", "estate_securities", "estate_property_market", "estate_unlisted_market")
+        for key in keys
         if key in context
     }
 
@@ -1237,6 +1263,22 @@ class AgentRuntime:
             if ws is not None and ws.is_ready(prepared.request.tick)
             else None
         )
+        sem_ver = int(
+            getattr(
+                getattr(self, "e", None),
+                "engine_semantics_version",
+                (self.config or {}).get("engine_semantics_version") or 2,
+            )
+        )
+        ground_civic_attention = (
+            sem_ver >= 28
+            or bool(
+                ((self.config or {}).get("beliefs") or {}).get(
+                    "ground_civic_attention_numbers",
+                    False,
+                )
+            )
+        )
         public_reasoning = sanitize_model_numeric_narrative(
             raw_reasoning,
             grounding_enabled=model_grounding_active(
@@ -1244,7 +1286,10 @@ class AgentRuntime:
             fallback=(
                 "I used the current structured engine facts to choose this action."
             ),
-            sources=_decision_numeric_sources(context),
+            sources=_decision_numeric_sources(
+                context,
+                include_civic_attention=ground_civic_attention,
+            ),
             claims_cache=claims_cache,
         )
         if typed is not None and typed.suppress_reasoning:

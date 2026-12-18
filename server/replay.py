@@ -127,15 +127,24 @@ class ReplayReader:
         conn = self._conn(run_id)
         if conn is None:
             return None
+        meta = conn.execute("SELECT * FROM run_meta WHERE id=1").fetchone()
+        config = _load_json(meta["config_json"], {}) or {}
+        semantics_version = (
+            config.get("engine_semantics_version")
+            if isinstance(config, dict)
+            else None
+        )
         events = [{"id": int(r["id"]), "tick": int(r["tick"]), "kind": r["kind"],
                    "phase": r["phase"], "importance": float(r["importance"]),
                    "payload": public_event_payload(
-                       r["kind"], _load_json(r["payload_json"], {}) or {})}
+                       r["kind"],
+                       _load_json(r["payload_json"], {}) or {},
+                       semantics_version=semantics_version,
+                       config=config,
+                   )}
                   for r in conn.execute(
                       "SELECT * FROM events WHERE tick=? AND kind NOT IN "
                       "('metrics_snapshot','action_rejected') ORDER BY id LIMIT 80", (tick,))]
-        meta = conn.execute("SELECT * FROM run_meta WHERE id=1").fetchone()
-        config = _load_json(meta["config_json"], {}) or {}
         grounding_enabled = model_grounding_active(config, int(tick))
         news = []
         for article in conn.execute(
@@ -158,6 +167,8 @@ class ReplayReader:
                     "payload": public_event_payload(
                         source["kind"],
                         _load_json(source["payload_json"], {}) or {},
+                        semantics_version=semantics_version,
+                        config=config,
                     ),
                     "importance": float(source["importance"]),
                 })

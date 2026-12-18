@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from engine.store import Store
 from server.projections import (
     build_experiments_workspace,
     build_markets_workspace,
@@ -15,7 +18,7 @@ from server.projections import (
     build_world_workspace,
     build_world_map_geography,
 )
-from server.projections.workspaces import _balances_as_of
+from server.projections.workspaces import _balances_as_of, _market_orders
 from server.v2_api import install_v2_routes
 
 
@@ -730,3 +733,141 @@ def test_workspace_projections_honor_political_model_and_institutional_role_purp
     disabled_actions = build_politics_law_workspace(economy.store, as_of_tick=10)
     assert disabled_actions["politics"]["enabled"] is True
     assert disabled_actions["politics"]["institutional_actions_enabled"] is False
+
+
+def test_market_orders_preserves_expired_cancelled_partial_filled_and_open_statuses(economy):
+    _seed_workspace_history(economy)
+    store = economy.store
+    # Remove the seeded orders/trades/fx_orders/fx_trades so status cases are explicit.
+    store.execute("DELETE FROM trades")
+    store.execute("DELETE FROM orders")
+    store.execute("DELETE FROM fx_trades")
+    store.execute("DELETE FROM fx_orders")
+
+    store.executemany(
+        "INSERT INTO orders (id,tick,agent_id,firm_id,side,qty,qty_remaining,seq,status) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            (10, 4, 1, 1, "buy", 10, 10, 10, "open"),
+            (11, 4, 1, 1, "sell", 10, 0, 11, "filled"),
+            (12, 4, 1, 1, "buy", 10, 6, 12, "partial"),
+            (13, 4, 1, 1, "sell", 10, 10, 13, "expired"),
+            (14, 4, 1, 1, "buy", 10, 10, 14, "cancelled"),
+            (15, 4, 1, 1, "sell", 10, 6, 15, "expired"),
+            (16, 4, 1, 1, "buy", 10, 6, 16, "cancelled"),
+        ],
+    )
+    store.executemany(
+        "INSERT INTO trades (id,tick,firm_id,buy_order_id,sell_order_id,buyer_id,seller_id,qty,price_cents) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        [
+            (10, 4, 1, 12, 11, 1, 1, 4, 100),
+            (11, 4, 1, 16, 11, 1, 1, 4, 100),
+            (12, 4, 1, 11, 11, 1, 1, 2, 100),
+            (13, 4, 1, 15, 15, 1, 1, 4, 100),
+        ],
+    )
+    store.executemany(
+        "INSERT INTO fx_orders (id,tick,actor_id,pair,base_currency,quote_currency,side,qty,"
+        "qty_remaining,seq,status) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (20, 4, 1, "USD/CAD", "USD", "CAD", "buy", 10, 10, 20, "open"),
+            (21, 4, 1, "USD/CAD", "USD", "CAD", "sell", 10, 0, 21, "filled"),
+            (22, 4, 1, "USD/CAD", "USD", "CAD", "buy", 10, 6, 22, "partial"),
+            (23, 4, 1, "USD/CAD", "USD", "CAD", "sell", 10, 10, 23, "expired"),
+            (24, 4, 1, "USD/CAD", "USD", "CAD", "buy", 10, 10, 24, "cancelled"),
+            (25, 4, 1, "USD/CAD", "USD", "CAD", "sell", 10, 6, 25, "expired"),
+            (26, 4, 1, "USD/CAD", "USD", "CAD", "buy", 10, 6, 26, "cancelled"),
+        ],
+    )
+    store.executemany(
+        "INSERT INTO fx_trades (id,tick,order_id,actor_id,pair,side,base_qty,quote_qty,rate_ppm,"
+        "base_account_id,quote_account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (21, 4, 21, 1, "USD/CAD", "sell", 10, 13, 1_300_000, 900, 900),
+            (22, 4, 22, 1, "USD/CAD", "buy", 4, 5, 1_300_000, 900, 900),
+            (25, 4, 25, 1, "USD/CAD", "sell", 4, 5, 1_300_000, 900, 900),
+            (26, 4, 26, 1, "USD/CAD", "buy", 4, 5, 1_300_000, 900, 900),
+        ],
+    )
+
+    payload = build_markets_workspace(store, as_of_tick=4)
+    orders_by_id = {row["id"]: row for row in payload["orders"]}
+    assert orders_by_id[10]["status"] == "open"
+    assert orders_by_id[10]["qty_remaining"] == 10
+    assert orders_by_id[11]["status"] == "filled"
+    assert orders_by_id[11]["qty_remaining"] == 0
+    assert orders_by_id[12]["status"] == "partial"
+    assert orders_by_id[12]["qty_remaining"] == 6
+    assert orders_by_id[13]["status"] == "expired"
+    assert orders_by_id[13]["qty_remaining"] == 10
+    assert orders_by_id[14]["status"] == "cancelled"
+    assert orders_by_id[14]["qty_remaining"] == 10
+    assert orders_by_id[15]["status"] == "expired"
+    assert orders_by_id[15]["qty_remaining"] == 6
+    assert orders_by_id[16]["status"] == "cancelled"
+    assert orders_by_id[16]["qty_remaining"] == 6
+
+    fx_by_id = {row["id"]: row for row in payload["fx_orders"]}
+    assert fx_by_id[20]["status"] == "open"
+    assert fx_by_id[20]["qty_remaining"] == 10
+    assert fx_by_id[21]["status"] == "filled"
+    assert fx_by_id[21]["qty_remaining"] == 0
+    assert fx_by_id[22]["status"] == "partial"
+    assert fx_by_id[22]["qty_remaining"] == 6
+    assert fx_by_id[23]["status"] == "expired"
+    assert fx_by_id[23]["qty_remaining"] == 10
+    assert fx_by_id[24]["status"] == "cancelled"
+    assert fx_by_id[24]["qty_remaining"] == 10
+    assert fx_by_id[25]["status"] == "expired"
+    assert fx_by_id[25]["qty_remaining"] == 6
+    assert fx_by_id[26]["status"] == "cancelled"
+    assert fx_by_id[26]["qty_remaining"] == 6
+
+
+def test_market_fx_orders_masks_future_fills_as_of_tick(economy):
+    _seed_workspace_history(economy)
+    store = economy.store
+    store.execute("DELETE FROM fx_trades")
+    store.execute("DELETE FROM fx_orders")
+    store.execute(
+        "INSERT INTO fx_orders (id,tick,actor_id,pair,base_currency,quote_currency,side,qty,"
+        "qty_remaining,seq,status) VALUES (30,2,1,'USD/CAD','USD','CAD','buy',10,0,1,'filled')",
+    )
+    store.executemany(
+        "INSERT INTO fx_trades (id,tick,order_id,actor_id,pair,side,base_qty,quote_qty,rate_ppm,"
+        "base_account_id,quote_account_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (30, 4, 30, 1, "USD/CAD", "buy", 4, 5, 1_300_000, 900, 900),
+            (31, 6, 30, 1, "USD/CAD", "buy", 6, 8, 1_300_000, 900, 900),
+        ],
+    )
+
+    at_tick_3 = _market_orders(store, "fx_orders", "fx_trades", 3)
+    assert at_tick_3[0]["qty_remaining"] == 10
+    assert at_tick_3[0]["status"] == "open"
+
+    at_tick_5 = _market_orders(store, "fx_orders", "fx_trades", 5)
+    assert at_tick_5[0]["qty_remaining"] == 6
+    assert at_tick_5[0]["status"] == "partial"
+
+    at_tick_6 = _market_orders(store, "fx_orders", "fx_trades", 6)
+    assert at_tick_6[0]["qty_remaining"] == 0
+    assert at_tick_6[0]["status"] == "filled"
+
+
+def test_markets_workspace_reports_expired_food_co_orders_in_a09fa18fda_db():
+    db_path = Path(__file__).resolve().parent.parent / "data" / "runs" / "a09fa18fda.db"
+    if not db_path.exists():
+        pytest.skip("reference run database data/runs/a09fa18fda.db not present")
+    store = Store(str(db_path), create=False, read_only=True)
+    try:
+        orders = _market_orders(store, "orders", "trades", 30)
+        assert len(orders) == 13
+        assert all(row["status"] == "expired" for row in orders)
+        assert not any(row["status"] == "open" for row in orders)
+        workspace = build_markets_workspace(store, as_of_tick=30)
+        assert len(workspace["orders"]) == 13
+        assert all(row["status"] == "expired" for row in workspace["orders"])
+    finally:
+        store.close()

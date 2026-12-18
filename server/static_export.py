@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 
 from engine.store import Store, load_json
-from world.event_visibility import PUBLIC_REPORTABLE_EVENT_KINDS, public_event_payload
+from world.event_visibility import (
+    public_event_payload,
+    public_reportable_event_kinds,
+)
 
-_PUBLIC_KINDS = tuple(sorted(PUBLIC_REPORTABLE_EVENT_KINDS))
-_PUBLIC_KIND_MARKS = ",".join("?" for _ in _PUBLIC_KINDS)
 # Resume/replay machinery, not run evidence: PRNG snapshots, the partial-tick
 # decision buffer, and governor spend accounting stay inside the run database.
 _INTERNAL_META_KEYS = (
@@ -19,6 +20,13 @@ _INTERNAL_META_KEYS = (
 def export_static_replay(store: Store, output_path: str | Path) -> Path:
     meta = dict(store.get_meta())
     config = load_json(meta.pop("config_json", None), {})
+    config_dict = config if isinstance(config, dict) else {}
+    semantics_version = config_dict.get("engine_semantics_version")
+    public_kinds = tuple(sorted(public_reportable_event_kinds(
+        semantics_version=semantics_version,
+        config=config_dict,
+    )))
+    public_kind_marks = ",".join("?" for _ in public_kinds)
     for key in _INTERNAL_META_KEYS:
         meta.pop(key, None)
     data = {
@@ -41,11 +49,15 @@ def export_static_replay(store: Store, output_path: str | Path) -> Path:
                 "kind": str(row["kind"]), "subject_type": row["subject_type"],
                 "subject_id": row["subject_id"], "importance": float(row["importance"]),
                 "payload": public_event_payload(
-                    str(row["kind"]), load_json(row["payload_json"], {}) or {}),
+                    str(row["kind"]),
+                    load_json(row["payload_json"], {}) or {},
+                    semantics_version=semantics_version,
+                    config=config_dict,
+                ),
             }
             for row in store.query(
-                f"SELECT * FROM events WHERE kind IN ({_PUBLIC_KIND_MARKS}) ORDER BY id",
-                _PUBLIC_KINDS)
+                f"SELECT * FROM events WHERE kind IN ({public_kind_marks}) ORDER BY id",
+                public_kinds)
         ],
         "dataset_manifests": [dict(row) for row in store.query(
             "SELECT * FROM dataset_manifests ORDER BY dataset_key")],

@@ -8,7 +8,10 @@ are added.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
+
+from .semantics import PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
 
 
 PUBLIC_REPORTABLE_EVENT_KINDS = frozenset({
@@ -36,6 +39,9 @@ PUBLIC_REPORTABLE_EVENT_KINDS = frozenset({
     "merger_blocked",
 })
 
+PUBLIC_DISCLOSURE_EXTRA_EVENT_KINDS = frozenset({
+    "bill_vote_passed",
+})
 
 PUBLIC_EVENT_PAYLOAD_KEYS = frozenset({
     "amount_cents", "awarded_cents", "bank_id", "bill_id", "candidate_id",
@@ -49,17 +55,79 @@ PUBLIC_EVENT_PAYLOAD_KEYS = frozenset({
     "winner_party_id",
 })
 
+PUBLIC_DISCLOSURE_EXTRA_KEYS = frozenset({
+    # Policy rate numbers.
+    "old_bps", "new_bps", "requested_bps", "via",
+    # Bill details & summaries.
+    "bill_key", "title", "origin_chamber", "chamber", "action_type",
+    "effective_tick", "yes", "seats", "electorate", "next_status", "version",
+    # Lobbyist disclosure identities.
+    "activity_id", "lobbyist_agent_id", "lobbyist_name", "sponsor_type",
+    "sponsor_id", "target_agent_id", "activity_type", "position",
+})
 
-def is_public_reportable_event(kind: str) -> bool:
-    return str(kind) in PUBLIC_REPORTABLE_EVENT_KINDS
+
+def _expose_public_details(
+    *,
+    semantics_version: int | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> bool:
+    raw_version = semantics_version
+    if raw_version is None and isinstance(config, Mapping):
+        raw_version = config.get("engine_semantics_version")
+    if raw_version is not None and not isinstance(raw_version, bool):
+        try:
+            if int(raw_version) >= PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION:
+                return True
+        except (TypeError, ValueError):
+            pass
+    if isinstance(config, Mapping):
+        info = config.get("information")
+        if isinstance(info, Mapping) and bool(info.get("public_event_details", False)):
+            return True
+    return False
 
 
-def public_event_payload(kind: str, payload: Any) -> dict:
+def public_reportable_event_kinds(
+    *,
+    semantics_version: int | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> frozenset[str]:
+    if _expose_public_details(semantics_version=semantics_version, config=config):
+        return PUBLIC_REPORTABLE_EVENT_KINDS | PUBLIC_DISCLOSURE_EXTRA_EVENT_KINDS
+    return PUBLIC_REPORTABLE_EVENT_KINDS
+
+
+def is_public_reportable_event(
+    kind: str,
+    *,
+    semantics_version: int | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> bool:
+    return str(kind) in public_reportable_event_kinds(
+        semantics_version=semantics_version, config=config
+    )
+
+
+def public_event_payload(
+    kind: str,
+    payload: Any,
+    *,
+    semantics_version: int | None = None,
+    config: Mapping[str, Any] | None = None,
+) -> dict:
     """Return a bounded public projection for an allowlisted event payload."""
-    if not is_public_reportable_event(kind) or not isinstance(payload, dict):
+    if not is_public_reportable_event(
+        kind, semantics_version=semantics_version, config=config
+    ) or not isinstance(payload, dict):
         return {}
+    allowed_keys = (
+        PUBLIC_EVENT_PAYLOAD_KEYS | PUBLIC_DISCLOSURE_EXTRA_KEYS
+        if _expose_public_details(semantics_version=semantics_version, config=config)
+        else PUBLIC_EVENT_PAYLOAD_KEYS
+    )
     out: dict[str, Any] = {}
-    for key in sorted(PUBLIC_EVENT_PAYLOAD_KEYS):
+    for key in sorted(allowed_keys):
         if key not in payload:
             continue
         value = payload[key]

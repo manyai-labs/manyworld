@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 from .ledger import Ledger, SYS_GOV
 from .legal import LegalInstitution
 from .packs.constitutional_rules import ConstitutionalSandbox
+from .semantics import PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
 from .store import Store
 from .local_participation import is_local
 
@@ -189,8 +190,17 @@ class PoliticalEconomy:
             summary=str(data.get("summary", title))[:1000], text_json=json.dumps({
                 "title": title, "policy_changes": changes}, sort_keys=True))
         self._bill_action(bill_id, tick, "introduced", actor_id, {"committee_id": int(committee["id"])})
-        intro_event_id = self.store.log_event(tick, "bill_introduced", {"bill_id": bill_id, "bill_key": bill_key,
-            "title": title, "origin_chamber": legislator["chamber"], "policy_changes": changes},
+        intro_payload: dict[str, Any] = {
+            "bill_id": bill_id,
+            "bill_key": bill_key,
+            "title": title,
+            "origin_chamber": legislator["chamber"],
+            "policy_changes": changes,
+        }
+        if self._expose_public_event_details():
+            intro_payload["summary"] = str(data.get("summary", title))[:300]
+        intro_event_id = self.store.log_event(
+            tick, "bill_introduced", intro_payload,
             phase="EXECUTION", subject_type="bill", subject_id=bill_id, importance=3.0)
         if use_sandbox:
             self._merge_bill_metadata(bill_id, {"introduced_event_id": intro_event_id})
@@ -331,7 +341,12 @@ class PoliticalEconomy:
         if action == "veto":
             self.store.update("bills", bill_id, status="vetoed", executive_action_tick=tick)
             self._bill_action(bill_id, tick, "vetoed", actor_id, {})
-            self.store.log_event(tick, "bill_vetoed", {"bill_id": bill_id}, phase="EXECUTION",
+            vetoed_payload: dict[str, Any] = {"bill_id": bill_id}
+            if self._expose_public_event_details():
+                bill_title = str(bill["title"] or "")[:200]
+                vetoed_payload["title"] = bill_title
+                vetoed_payload["summary"] = self._latest_bill_summary(bill_id, bill_title)
+            self.store.log_event(tick, "bill_vetoed", vetoed_payload, phase="EXECUTION",
                                  subject_type="bill", subject_id=bill_id, importance=3.5)
             return {"ok": True, "bill_id": bill_id, "status": "vetoed"}
         changes = json.loads(bill["policy_changes_json"] or "{}")
@@ -411,9 +426,18 @@ class PoliticalEconomy:
                           executive_action_tick=tick, effective_tick=effective_tick)
         self._bill_action(int(bill["id"]), tick, action_type, actor_id,
                           {"effective_tick": effective_tick, "policy_changes": changes})
-        enacted_event_id = self.store.log_event(tick, "bill_enacted", {"bill_id": int(bill["id"]),
-            "effective_tick": effective_tick, "policy_changes": changes,
-            "action_type": action_type}, phase="EXECUTION", subject_type="bill",
+        enacted_payload: dict[str, Any] = {
+            "bill_id": int(bill["id"]),
+            "effective_tick": effective_tick,
+            "policy_changes": changes,
+            "action_type": action_type,
+        }
+        if self._expose_public_event_details():
+            bill_title = str(bill["title"] or "")[:200]
+            enacted_payload["title"] = bill_title
+            enacted_payload["summary"] = self._latest_bill_summary(int(bill["id"]), bill_title)
+        enacted_event_id = self.store.log_event(
+            tick, "bill_enacted", enacted_payload, phase="EXECUTION", subject_type="bill",
             subject_id=int(bill["id"]), importance=4.5)
         if changes and self._bill_uses_constitutional_sandbox(bill):
             meta = self._bill_metadata(bill)
@@ -437,6 +461,21 @@ class PoliticalEconomy:
                 lobbying_message_ids=meta.get("lobbying_message_ids") or (),
                 economy=self.economy,
             )
+
+    def _expose_public_event_details(self) -> bool:
+        eco_cfg = getattr(getattr(self, "economy", None), "config", None) or {}
+        return (
+            self.engine_semantics_version >= PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+            or bool((eco_cfg.get("information") or {}).get("public_event_details", False))
+        )
+
+    def _latest_bill_summary(self, bill_id: int, fallback_title: str) -> str:
+        row = self.store.query_one(
+            "SELECT summary FROM bill_versions WHERE bill_id=? ORDER BY version DESC LIMIT 1",
+            (int(bill_id),),
+        )
+        raw = row["summary"] if row is not None and row["summary"] else fallback_title
+        return str(raw or "")[:300]
 
     def _record_vote(self, bill, legislator, stage: str, vote: str, tick: int) -> None:
         self.store.execute(
@@ -684,12 +723,37 @@ class PoliticalEconomy:
                     self.store, tick, economy=self.economy, ledger=self.ledger
                 )
             return
+        expose_details = self._expose_public_event_details()
         for row in self.store.query(
-                "SELECT id FROM lobbying_activities WHERE disclosed=0 AND disclosure_tick<=? ORDER BY id",
+                "SELECT la.*, a.name AS lobbyist_name "
+                "FROM lobbying_activities la "
+                "LEFT JOIN agents a ON a.id=la.lobbyist_agent_id "
+                "WHERE la.disclosed=0 AND la.disclosure_tick<=? ORDER BY la.id",
                 (tick,)):
             activity_id = int(row["id"])
             self.store.update("lobbying_activities", activity_id, disclosed=1)
-            self.store.log_event(tick, "lobbying_disclosed", {"activity_id": activity_id},
+            disclosed_payload: dict[str, Any] = {"activity_id": activity_id}
+            if expose_details:
+                disclosed_payload.update({
+                    "lobbyist_agent_id": int(row["lobbyist_agent_id"]),
+                    "lobbyist_name": str(row["lobbyist_name"] or ""),
+                    "sponsor_type": str(row["sponsor_type"]),
+                    "sponsor_id": int(row["sponsor_id"]),
+                    "target_agent_id": (
+                        int(row["target_agent_id"])
+                        if row["target_agent_id"] is not None
+                        else None
+                    ),
+                    "bill_id": (
+                        int(row["bill_id"])
+                        if row["bill_id"] is not None
+                        else None
+                    ),
+                    "activity_type": str(row["activity_type"]),
+                    "position": str(row["position"]),
+                    "amount_cents": int(row["amount_cents"]),
+                })
+            self.store.log_event(tick, "lobbying_disclosed", disclosed_payload,
                                  phase="NIGHT_CLOSE", subject_type="lobbying_activity",
                                  subject_id=activity_id, importance=1.5)
         for rule in self.store.query(

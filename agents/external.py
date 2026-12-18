@@ -17,8 +17,8 @@ from uuid import uuid4
 
 from engine.core import Economy
 from engine.event_visibility import (
-    PUBLIC_REPORTABLE_EVENT_KINDS,
     public_event_payload,
+    public_reportable_event_kinds,
 )
 from engine.local_participation import residence_changed_after, is_local
 from engine.semantics import AGENT_HARNESS_SEMANTICS_VERSION
@@ -38,9 +38,6 @@ TIER_SCOPES = {
     "commons": {SCOPE_COMMONS_READ, SCOPE_COMMONS_WRITE},
     "actor": {SCOPE_WORLD_READ, SCOPE_WORLD_ACT, SCOPE_COMMONS_READ, SCOPE_COMMONS_WRITE},
 }
-
-_PUBLIC_EVENT_KINDS = tuple(sorted(PUBLIC_REPORTABLE_EVENT_KINDS))
-_PUBLIC_EVENT_KIND_PARAMS = ",".join("?" for _ in _PUBLIC_EVENT_KINDS)
 
 
 def _now() -> datetime:
@@ -632,14 +629,20 @@ class ExternalAgentService:
             "json_extract(f.product_json,'$.unit_price_cents') AS unit_price_cents"
             f"{quote_metadata} FROM firms f WHERE f.status IN (?,?) ORDER BY f.id LIMIT 100",
             firm_statuses)]
+        cfg = self.config or getattr(self.economy, "config", None)
+        public_kinds = tuple(sorted(public_reportable_event_kinds(
+            semantics_version=self.economy.engine_semantics_version,
+            config=cfg,
+        )))
+        kind_params = ",".join("?" for _ in public_kinds)
         public_events = [
             {"id": int(row["id"]), "tick": int(row["tick"]), "kind": str(row["kind"]),
             "subject_type": row["subject_type"], "subject_id": row["subject_id"],
              "importance": float(row["importance"])}
             for row in self.store.query(
                 "SELECT id,tick,kind,subject_type,subject_id,importance FROM events "
-                f"WHERE kind IN ({_PUBLIC_EVENT_KIND_PARAMS}) ORDER BY id DESC LIMIT 50",
-                _PUBLIC_EVENT_KINDS)]
+                f"WHERE kind IN ({kind_params}) ORDER BY id DESC LIMIT 50",
+                public_kinds)]
         result = {"completed_tick": self.store.tick, "actor": actor, "accounts": accounts,
                   "metrics": metrics, "market": prices, "recent_public_events": public_events}
         if actor_id is not None and self.economy.ballots.active(self.store.tick + 1):
@@ -1338,14 +1341,24 @@ class ExternalAgentService:
 
     def events(self, auth: dict[str, Any], *, cursor: int = 0,
                limit: int = 100) -> dict[str, Any]:
+        cfg = self.config or getattr(self.economy, "config", None)
+        public_kinds = tuple(sorted(public_reportable_event_kinds(
+            semantics_version=self.economy.engine_semantics_version,
+            config=cfg,
+        )))
+        kind_params = ",".join("?" for _ in public_kinds)
         rows = self.store.query(
             "SELECT id,tick,phase,kind,subject_type,subject_id,importance,payload_json FROM events "
-            f"WHERE id>? AND kind IN ({_PUBLIC_EVENT_KIND_PARAMS}) ORDER BY id LIMIT ?",
-            (max(0, int(cursor)), *_PUBLIC_EVENT_KINDS, max(1, min(int(limit), 500))))
+            f"WHERE id>? AND kind IN ({kind_params}) ORDER BY id LIMIT ?",
+            (max(0, int(cursor)), *public_kinds, max(1, min(int(limit), 500))))
         events = []
         for row in rows:
             payload = public_event_payload(
-                str(row["kind"]), load_json(row["payload_json"], {}))
+                str(row["kind"]),
+                load_json(row["payload_json"], {}),
+                semantics_version=self.economy.engine_semantics_version,
+                config=cfg,
+            )
             events.append({"id": int(row["id"]), "tick": int(row["tick"]),
                            "phase": row["phase"], "kind": str(row["kind"]),
                            "subject_type": row["subject_type"], "subject_id": row["subject_id"],

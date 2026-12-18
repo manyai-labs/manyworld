@@ -1178,7 +1178,9 @@ def workforce_recovery_actions(
     cash = max(0, int(firm.get("cash", 0)))
     payroll = max(0, int(firm.get("payroll", 0)))
     price = max(0, int(firm.get("price", 0)))
-    recovery_wage = max(250_000, price * 400)
+    default_wage = max(1, int(context.get("firm_default_wage_cents", 250_000)))
+    wage_mult = max(0, int(context.get("firm_wage_price_multiplier", 400)))
+    recovery_wage = max(default_wage, price * wage_mult)
     actions: list[dict] = []
     committed_payroll = 0
     remaining_gap = gap
@@ -1390,7 +1392,9 @@ def founder_decision(context: dict, *, consumption_probe: dict | None = None) ->
         actions.append({"type": "hire", "application_id": applicants[0]["application_id"]})
         reasons.append("hiring")
     else:
-        wage = max(250_000, int(price * 400))
+        default_wage = max(1, int(context.get("firm_default_wage_cents", 250_000)))
+        wage_mult = max(0, int(context.get("firm_wage_price_multiplier", 400)))
+        wage = max(default_wage, int(price * wage_mult))
         target_headcount = int(firm.get("target_headcount", 3))
         open_jobs = int(firm.get("open_jobs", 0))
         workforce_recovery = bool(context.get("workforce_recovery_enabled"))
