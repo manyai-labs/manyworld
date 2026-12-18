@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict
-from typing import Optional
+from typing import Any, Optional
 
 from engine.core import Economy
 from engine.firm_finance import public_listings
@@ -59,6 +59,8 @@ DEFAULT_ENTREPRENEURSHIP_SECTORS = (
     "services", "technology", "manufacturing", "logistics", "healthcare",
     "energy", "agriculture",
 )
+
+NON_GOODS_FIRM_SECTORS = frozenset({"health", "insurance"})
 
 
 def _seed(agent_id: int, tick: int, salt: str = "") -> int:
@@ -118,6 +120,19 @@ class ContextBuilder:
             raise ValueError(
                 "information.citizen_bank_visibility must be public_status or "
                 "full_balance_sheet")
+
+    def _service_sector_prompts_active(self) -> bool:
+        config = getattr(self, "config", None) or {}
+        sem_ver = int(
+            getattr(
+                self,
+                "engine_semantics_version",
+                config.get("engine_semantics_version") or 2,
+            )
+        )
+        return sem_ver >= 28 or bool(
+            (config.get("firms") or {}).get("service_sector_prompts", False)
+        )
 
     def _active_recovery_settings(self, tick: int) -> dict | None:
         """Return the opt-in supply profile only after its activation tick."""
@@ -289,6 +304,13 @@ class ContextBuilder:
                     ctx["workforce_recovery_batch_size"] = max(
                         1, int(self.config.get("firms", {}).get(
                             "workforce_recovery_batch_size", 1)))
+                firms_cfg = self.config.get("firms") or {}
+                if firms_cfg.get("default_wage_cents") is not None:
+                    ctx["firm_default_wage_cents"] = max(
+                        1, int(firms_cfg["default_wage_cents"]))
+                if firms_cfg.get("wage_price_multiplier") is not None:
+                    ctx["firm_wage_price_multiplier"] = max(
+                        0, int(firms_cfg["wage_price_multiplier"]))
                 ctx["purpose"] = "founder"
                 if self.engine_semantics_version >= 7:
                     startup_work = self._startup_work(agent_row, tick, firm=firm)
@@ -498,9 +520,21 @@ class ContextBuilder:
         recipient_id = int(directory[0]["agent_id"])
         if purpose == "founder":
             subject = "Operations coordination"
-            body = (
-                "I am reviewing my firm's inventory, staffing, and growth priorities. "
-                "Do you have relevant demand, supplier, or hiring information?")
+            sector = str(
+                (context.get("my_firm") or {}).get("sector") or ""
+            ).strip().lower()
+            if (
+                self._service_sector_prompts_active()
+                and sector in NON_GOODS_FIRM_SECTORS
+            ):
+                body = (
+                    "I am reviewing my firm's operations, staffing, and service capacity "
+                    "priorities. Do you have relevant demand, supplier, or hiring information?"
+                )
+            else:
+                body = (
+                    "I am reviewing my firm's inventory, staffing, and growth priorities. "
+                    "Do you have relevant demand, supplier, or hiring information?")
         elif bool(context.get("career_day")):
             subject = "Career coordination"
             body = (
@@ -1693,9 +1727,17 @@ class ContextBuilder:
             "a.occupation "
             "FROM employments e JOIN agents a ON a.id=e.agent_id "
             "WHERE e.firm_id=? AND e.status='active' ORDER BY e.id", (firm_id,))]
-        sales = int(self.store.scalar(
-            "SELECT COUNT(*) FROM events WHERE kind='goods_sale' AND tick>=? "
-            "AND json_extract(payload_json,'$.firm_id')=?", (tick - 3, firm_id), default=0))
+        sector = str(firm["sector"] or "").strip().lower()
+        is_service_firm = (
+            self._service_sector_prompts_active()
+            and sector in NON_GOODS_FIRM_SECTORS
+        )
+        unit_cost_cents = int(
+            prod.get("base_input_cost_cents", 180) * self.e.firms.commodity_index()
+        )
+        firm_account_id = int(firm["account_id"])
+        price_cents = int(prod.get("unit_price_cents", 500))
+        cash_cents = self.e.ledger.balance(firm_account_id)
         pending_loan = self.store.query_one(
             "SELECT 1 FROM loan_applications WHERE borrower_type='firm' AND borrower_id=? AND status='pending'",
             (firm_id,))
@@ -1706,21 +1748,80 @@ class ContextBuilder:
                 "AND tick>? ORDER BY id DESC LIMIT 1", (firm_id, tick - 7))
         pending_pitch = self.store.query_one(
             "SELECT 1 FROM pitches WHERE firm_id=? AND status='pending'", (firm_id,))
-        view = {
-            "firm_id": firm_id, "name": firm["name"], "sector": firm["sector"],
-            "inventory": int(firm["inventory"]),
-            "price": int(prod.get("unit_price_cents", 500)),
-            "unit_cost": int(prod.get("base_input_cost_cents", 180) * self.e.firms.commodity_index()),
-            "cash": self.e.ledger.balance(int(firm["account_id"])),
-            "employees": int(employee_summary["n"]),
-            "employee_roster": employee_roster,
-            "payroll": int(employee_summary["pay"]),
-            "recent_sales": sales,
-            "target_headcount": target_headcount,
-            "has_pending_loan": pending_loan is not None,
-            "has_pending_pitch": pending_pitch is not None,
-            "is_private": firm["status"] == "private",
-        }
+        view: dict[str, Any]
+        if is_service_firm:
+            view = {
+                "firm_id": firm_id, "name": firm["name"], "sector": firm["sector"],
+                "service_firm": True,
+                "price": price_cents,
+                "cash": cash_cents,
+                "employees": int(employee_summary["n"]),
+                "employee_roster": employee_roster,
+                "payroll": int(employee_summary["pay"]),
+                "target_headcount": target_headcount,
+                "has_pending_loan": pending_loan is not None,
+                "has_pending_pitch": pending_pitch is not None,
+                "is_private": firm["status"] == "private",
+            }
+            if sector == "health":
+                medical_rows = self.store.query(
+                    "SELECT t.tick, t.memo, le.delta_cents "
+                    "FROM ledger_entries le JOIN transactions t ON t.id=le.txn_id "
+                    "WHERE le.account_id=? AND le.delta_cents>0 "
+                    "AND t.kind IN ('medical_cost','insurance_claim') "
+                    "AND t.tick BETWEEN ? AND ?",
+                    (firm_account_id, tick - 3, tick),
+                )
+                distinct_visits = {
+                    (int(row["tick"]), str(row["memo"] or "").rsplit(" ", 1)[-1])
+                    for row in medical_rows
+                }
+                view["recent_medical_visits"] = len(distinct_visits)
+                view["recent_revenue"] = sum(
+                    int(row["delta_cents"]) for row in medical_rows
+                )
+            elif sector == "insurance":
+                view["active_policies"] = int(self.store.scalar(
+                    "SELECT COUNT(*) FROM insurance_policies "
+                    "WHERE insurer_firm_id=? AND status='active'",
+                    (firm_id,),
+                    default=0,
+                ) or 0)
+                view["recent_premium_receipts"] = int(self.store.scalar(
+                    "SELECT COALESCE(SUM(le.delta_cents),0) "
+                    "FROM ledger_entries le JOIN transactions t ON t.id=le.txn_id "
+                    "WHERE le.account_id=? AND le.delta_cents>0 "
+                    "AND t.kind='insurance_premium' AND t.tick BETWEEN ? AND ?",
+                    (firm_account_id, tick - 3, tick),
+                    default=0,
+                ) or 0)
+                view["recent_claims_paid"] = int(self.store.scalar(
+                    "SELECT COALESCE(ABS(SUM(le.delta_cents)),0) "
+                    "FROM ledger_entries le JOIN transactions t ON t.id=le.txn_id "
+                    "WHERE le.account_id=? AND le.delta_cents<0 "
+                    "AND t.kind='insurance_claim' AND t.tick BETWEEN ? AND ?",
+                    (firm_account_id, tick - 3, tick),
+                    default=0,
+                ) or 0)
+        else:
+            sales = int(self.store.scalar(
+                "SELECT COUNT(*) FROM events WHERE kind='goods_sale' AND tick>=? "
+                "AND json_extract(payload_json,'$.firm_id')=?", (tick - 3, firm_id), default=0))
+            view = {
+                "firm_id": firm_id, "name": firm["name"], "sector": firm["sector"],
+                "inventory": int(firm["inventory"]),
+                "price": price_cents,
+                "unit_cost": unit_cost_cents,
+                "cash": cash_cents,
+                "employees": int(employee_summary["n"]),
+                "employee_roster": employee_roster,
+                "payroll": int(employee_summary["pay"]),
+                "recent_sales": sales,
+                "target_headcount": target_headcount,
+                "has_pending_loan": pending_loan is not None,
+                "has_pending_pitch": pending_pitch is not None,
+                "is_private": firm["status"] == "private",
+            }
         if workforce_recovery_enabled:
             view["open_jobs"] = int(self.store.scalar(
                 "SELECT COUNT(*) FROM jobs WHERE firm_id=? AND status='open'",
@@ -1745,7 +1846,7 @@ class ContextBuilder:
                     "WHERE offering_id=? AND status='open'", (int(active_offering["id"]),),
                     default=0)),
             } if active_offering else None)
-        if recovery_settings_at_tick is not None:
+        if recovery_settings_at_tick is not None and not is_service_firm:
             observation_ticks = int(recovery_settings_at_tick["sales_observation_ticks"])
             observation_start = max(0, int(tick) - observation_ticks)
             observation_end = int(tick) - 1
@@ -1769,7 +1870,7 @@ class ContextBuilder:
             wage_floor = int(recovery_settings_at_tick["wage_floor_cents"])
             recovery_inputs = {
                 "price_cents": int(view["price"]),
-                "input_cost_cents": int(view["unit_cost"]),
+                "input_cost_cents": unit_cost_cents,
                 "output_per_worker": int(prod.get("output_per_worker", 0)),
                 "pay_interval_ticks": int(self.config.get("firms", {}).get(
                     "pay_interval_ticks", 30)),
@@ -2734,15 +2835,40 @@ class ContextBuilder:
                 if context.get("workforce_recovery_enabled")
                 else "and applicants. "
             )
-            lines.append("[TASK] " + legal_instruction + startup_instruction
-                         + "Manage your firm from cash, unit cost, inventory, recent "
-                         "sales, payroll, employee_roster, target headcount, "
-                         + staffing_instruction
-                         + "Consider pricing, "
-                         "hiring, funding, an IPO when qualified, or a deliberate do_nothing; "
-                         "copy every supplied ID. "
-                         "Normally change price by at most 10% per review and avoid pricing "
-                         "below unit cost unless you are deliberately liquidating inventory.")
+            my_firm_sector = str(
+                (context.get("my_firm") or {}).get("sector") or ""
+            ).strip().lower()
+            if (
+                self._service_sector_prompts_active()
+                and my_firm_sector in NON_GOODS_FIRM_SECTORS
+            ):
+                if my_firm_sector == "health":
+                    revenue_metrics = "recent_medical_visits, recent_revenue"
+                    pricing_label = "service fee pricing (set_price)"
+                else:
+                    revenue_metrics = (
+                        "active_policies, recent_premium_receipts, recent_claims_paid"
+                    )
+                    pricing_label = "premium pricing (set_price)"
+                lines.append(
+                    "[TASK] " + legal_instruction + startup_instruction
+                    + f"Manage your service firm from cash, {revenue_metrics}, "
+                    "payroll, employee_roster, target headcount, "
+                    + staffing_instruction
+                    + f"Consider {pricing_label}, staffing/hiring, funding, an IPO when qualified, "
+                    "or a deliberate do_nothing; copy every supplied ID. "
+                    "Normally change price by at most 10% per review."
+                )
+            else:
+                lines.append("[TASK] " + legal_instruction + startup_instruction
+                             + "Manage your firm from cash, unit cost, inventory, recent "
+                             "sales, payroll, employee_roster, target headcount, "
+                             + staffing_instruction
+                             + "Consider pricing, "
+                             "hiring, funding, an IPO when qualified, or a deliberate do_nothing; "
+                             "copy every supplied ID. "
+                             "Normally change price by at most 10% per review and avoid pricing "
+                             "below unit cost unless you are deliberately liquidating inventory.")
         elif purpose == "vc_partner":
             startup_instruction = ("Perform the first supplied startup_work action exactly. "
                                    if context.get("startup_work") else "")

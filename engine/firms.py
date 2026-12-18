@@ -68,6 +68,7 @@ class Firms:
         *,
         engine_semantics_version: int = 1,
         city_enabled: bool = False,
+        ipo_min_age_ticks: int = 30,
     ):
         self.store = store
         self.ledger = ledger
@@ -75,6 +76,7 @@ class Firms:
         self.inventory_audit = None  # optional scientific observer, bound by runtime
         self.city_enabled = bool(
             city_enabled and self.engine_semantics_version >= 12)
+        self.ipo_min_age_ticks = max(0, int(ipo_min_age_ticks))
 
     # ── queries ──────────────────────────────────────────────────────────────
     def get(self, firm_id: int):
@@ -667,8 +669,8 @@ class Firms:
         reasons: list[str] = []
         if firm["status"] != "private":
             reasons.append("firm must be private")
-        if age < 30:
-            reasons.append("firm needs 30 ticks of operating history")
+        if age < self.ipo_min_age_ticks:
+            reasons.append(f"firm needs {self.ipo_min_age_ticks} ticks of operating history")
         if not (employees >= 2 or sales >= 3 or cash >= 100_000):
             reasons.append("firm needs scale: 2 employees, 3 sales, or 100000 cents cash")
         if int(firm["shares_outstanding"] or 0) <= 0:

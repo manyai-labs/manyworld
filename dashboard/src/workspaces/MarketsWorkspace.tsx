@@ -85,7 +85,7 @@ export function MarketsWorkspace() {
         </div>
         {(view === "orders" || view === "fx") && <div className="world-os-filters">
           <label>Side <select value={filters.side} onChange={event => patch("side", event.target.value)}><option value="">All</option><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
-          <label>Status <select value={filters.status} onChange={event => patch("status", event.target.value)}><option value="">All</option><option value="open">Open</option><option value="partial">Partial</option><option value="filled">Filled</option></select></label>
+          <label>Status <select value={filters.status} onChange={event => patch("status", event.target.value)}><option value="">All</option><option value="open">Open</option><option value="partial">Partial</option><option value="filled">Filled</option><option value="expired">Expired</option><option value="cancelled">Cancelled</option></select></label>
         </div>}
       </div>
 

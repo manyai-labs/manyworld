@@ -37,8 +37,8 @@ from agents.numeric_grounding import (
 )
 from agents.policies import conversation_turn
 from world.event_visibility import (
-    PUBLIC_REPORTABLE_EVENT_KINDS,
     public_event_payload,
+    public_reportable_event_kinds,
 )
 
 
@@ -115,7 +115,15 @@ def _public_article_projection(
             "tick": int(event["tick"]),
             "kind": event["kind"],
             "payload": public_event_payload(
-                event["kind"], load_json(event["payload_json"], {}) or {}),
+                event["kind"],
+                load_json(event["payload_json"], {}) or {},
+                semantics_version=(
+                    config.get("engine_semantics_version")
+                    if isinstance(config, dict)
+                    else None
+                ),
+                config=config,
+            ),
             "importance": float(event["importance"]),
         })
     original_headline = str(row.get("headline") or "").strip()
@@ -309,7 +317,10 @@ class Newsroom:
         for profiles that promise daily publication and never reaches backward
         to another tick, so a story cannot silently recycle yesterday's news.
         """
-        kinds = tuple(sorted(PUBLIC_REPORTABLE_EVENT_KINDS))
+        kinds = tuple(sorted(public_reportable_event_kinds(
+            semantics_version=self.e.engine_semantics_version,
+            config=self.config,
+        )))
         placeholders = ",".join("?" for _ in kinds)
         rows = self.store.query(
             f"SELECT * FROM events WHERE tick=? AND kind IN ({placeholders}) "
@@ -317,7 +328,11 @@ class Newsroom:
         return [{
             "id": int(row["id"]), "tick": int(row["tick"]), "kind": row["kind"],
             "payload": public_event_payload(
-                row["kind"], load_json(row["payload_json"], {}) or {}),
+                row["kind"],
+                load_json(row["payload_json"], {}) or {},
+                semantics_version=self.e.engine_semantics_version,
+                config=self.config,
+            ),
             "importance": float(row["importance"]),
         } for row in rows]
 
@@ -379,7 +394,11 @@ class Newsroom:
 
         source_digest = next(iter(source_digests.values()))
         source_payload = public_event_payload(
-            source["kind"], load_json(source["payload_json"], {}) or {})
+            source["kind"],
+            load_json(source["payload_json"], {}) or {},
+            semantics_version=self.e.engine_semantics_version,
+            config=self.config,
+        )
         source_candidates = []
         for event in source_digest:
             event_id = event.get("id")
@@ -407,7 +426,10 @@ class Newsroom:
                     and int(local["tick"]) == int(source["tick"])
                     and str(local["kind"]) == str(source["kind"])
                     and public_event_payload(
-                        local["kind"], load_json(local["payload_json"], {}) or {}
+                        local["kind"],
+                        load_json(local["payload_json"], {}) or {},
+                        semantics_version=self.e.engine_semantics_version,
+                        config=self.config,
                     ) == source_payload
                     and float(local["importance"]) == float(source["importance"])):
                 local_candidates.append(int(event["id"]))
@@ -523,7 +545,10 @@ class Newsroom:
             enforcement_tick=enforcement_tick)
 
     def _salient_events(self, tick: int) -> list[dict]:
-        kinds = tuple(sorted(PUBLIC_REPORTABLE_EVENT_KINDS - {"quiet_day"}))
+        kinds = tuple(sorted(public_reportable_event_kinds(
+            semantics_version=self.e.engine_semantics_version,
+            config=self.config,
+        ) - {"quiet_day"}))
         placeholders = ",".join("?" for _ in kinds)
         rows = self.store.query(
             f"SELECT * FROM events WHERE tick=? AND importance>=1.5 "
@@ -533,7 +558,11 @@ class Newsroom:
         for r in rows:
             out.append({"id": int(r["id"]), "tick": int(r["tick"]), "kind": r["kind"],
                         "payload": public_event_payload(
-                            r["kind"], load_json(r["payload_json"], {}) or {}),
+                            r["kind"],
+                            load_json(r["payload_json"], {}) or {},
+                            semantics_version=self.e.engine_semantics_version,
+                            config=self.config,
+                        ),
                         "importance": float(r["importance"])})
         return out
 

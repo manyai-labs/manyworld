@@ -48,7 +48,10 @@ from engine.ledger import (
     SYS_HOUSING,
     SYS_INFLOW,
 )
-from engine.semantics import semantics_version
+from engine.semantics import (
+    PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
+    semantics_version,
+)
 from engine.keyed_random import daily_draw, daily_seed, person_key
 from engine.store import Store, load_json
 from llm.gateway import Gateway, BudgetExceeded, GatewayInterrupted, ProviderUnavailable
@@ -1493,9 +1496,14 @@ class World:
             bool(recovery["enabled"])
             and int(tick) >= int(recovery["activation_tick"])
         )
+        terminalize_stale_applications = (
+            recovery_active
+            or self.engine_semantics_version >= PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+            or bool((self.config.get("firms") or {}).get("terminalize_stale_applications", False))
+        )
         self.economy.labor.expire_stale_jobs(
             tick,
-            terminalize_stale_applications=recovery_active,
+            terminalize_stale_applications=terminalize_stale_applications,
             phase="MARKET")
         # Expire stale pending loan applications (older than a week).
         self.store.execute(

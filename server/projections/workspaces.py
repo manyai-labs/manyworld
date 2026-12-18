@@ -32,7 +32,8 @@ def _json_fields(row: dict[str, Any], *fields: str) -> dict[str, Any]:
 
 
 def _config(store) -> dict[str, Any]:
-    return load_json(store.get_meta()["config_json"], {}) or {}
+    parsed = load_json(store.get_meta()["config_json"], {})
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _firm_status(row: dict[str, Any], as_of_tick: int) -> str:
@@ -315,8 +316,9 @@ def build_world_workspace(store, *, as_of_tick: int) -> dict:
         agents = [agent for agent in agents if cohort[agent['id']]['state'] == 'resident']
     for agent in agents:
         _mask_future_ticks(agent, tick, "died_tick")
-        agent["region_id"] = agent_regions[int(agent["id"])]
-        region = region_by_id.get(agent["region_id"])
+        region_id = agent_regions[int(agent["id"])]
+        agent["region_id"] = region_id
+        region = region_by_id.get(region_id) if region_id is not None else None
         agent["region_name"] = region["name"] if region else None
     places = [_json_fields(row, "metadata_json") for row in _dicts(store.query(
         "SELECT id,place_key,region_id,name,kind,owner_type,owner_id,x,y,capacity,"
@@ -459,11 +461,11 @@ def _market_orders(store, table: str, trades_table: str, as_of_tick: int) -> lis
     columns_by_table = {
         "orders": (
             "id", "tick", "agent_id", "firm_id", "side", "order_type",
-            "qty", "limit_price_cents", "seq",
+            "qty", "limit_price_cents", "seq", "status",
         ),
         "fx_orders": (
             "id", "tick", "actor_id", "pair", "base_currency",
-            "quote_currency", "side", "qty", "limit_rate_ppm", "seq",
+            "quote_currency", "side", "qty", "limit_rate_ppm", "seq", "status",
         ),
     }
     if table not in columns_by_table:
@@ -501,7 +503,15 @@ def _market_orders(store, table: str, trades_table: str, as_of_tick: int) -> lis
         filled = filled_by_order.get(int(row["id"]), 0)
         remaining = max(0, int(row["qty"]) - filled)
         row["qty_remaining"] = remaining
-        row["status"] = "filled" if remaining == 0 else "partial" if filled else "open"
+        db_status = str(row.get("status") or "open")
+        if remaining == 0:
+            row["status"] = "filled"
+        elif db_status in ("expired", "cancelled"):
+            row["status"] = db_status
+        elif filled > 0:
+            row["status"] = "partial"
+        else:
+            row["status"] = "open"
     return rows
 
 

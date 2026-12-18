@@ -89,11 +89,14 @@ def wire_core_institutions(
         engine_semantics_version=semantics,
         funding_policy=FundingPolicy.from_config(config, semantics),
     )
+    raw_ipo_min_age = (config.get("firms") or {}).get("ipo_min_age_ticks")
+    ipo_min_age_ticks = 30 if raw_ipo_min_age is None else int(raw_ipo_min_age)
     economy.firms = Firms(
         store,
         economy.ledger,
         engine_semantics_version=semantics,
         city_enabled=city_enabled,
+        ipo_min_age_ticks=ipo_min_age_ticks,
     )
     economy.labor = Labor(store, engine_semantics_version=semantics)
     economy.households = Households(economy, config.get("households"))

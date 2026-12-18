@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiRouting, observatoryWebSocketUrl } from "../hostedRouting.js";
 import { announcedCursor, initialCursorState, reduceCursorState } from "./cursorReducer";
+import { shouldInvalidateOnHello } from "./projectionSocketCursor.js";
 
 function socketUrl(): string {
   return observatoryWebSocketUrl(window.location);
@@ -55,15 +56,24 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
           }
           const before = cursor.current;
           const nextCursor = Number(message.event_cursor);
+          const previousState = cursorState.current;
           if (message.type === "hello") {
             const reconnect = projectionProtocol.current;
             const recoveringLineage = lineageRecovery.current;
             const helloCursor = Number(message.event_cursor);
             projectionProtocol.current = true;
             if (Number.isFinite(helloCursor)) cursor.current = helloCursor;
-            if (!historical && (recoveringLineage
-                || (reconnect && helloCursor > before))) {
+            if (shouldInvalidateOnHello({
+              historical,
+              recoveringLineage,
+              reconnect,
+              helloCursor,
+              beforeCursor: before,
+              previousState,
+              message,
+            })) {
               queryClient.invalidateQueries({ queryKey: ["world-os"] });
+              queryClient.invalidateQueries({ queryKey: ["city-run-status"] });
             }
             if (recoveringLineage) {
               lineageRecovery.current = false;
@@ -73,7 +83,6 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
               }));
             }
           }
-          const previousState = cursorState.current;
           const nextState = reduceCursorState(
             previousState,
             message,

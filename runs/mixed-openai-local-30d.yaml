@@ -20,6 +20,73 @@ budget:
 behavior:
   # Wake every institutional role frequently enough to audit all 17 roles inside 30 days.
   institutional_act_every: 5
+  portfolio_every: 3
+  career_every: 7
+
+firms:
+  count: 6
+  listed: 3
+  listed_across_regions: true
+  target_headcount: 3
+  default_wage_cents: 50000
+  wage_price_multiplier: 60
+  opening_capital_per_worker_cents: 30000
+  initial_capital_range_cents: [90000, 140000]
+  ipo_min_age_ticks: 10
+  workforce_recovery_activation_tick: 1
+  workforce_recovery_target_headcount: 3
+  workforce_recovery_operational_activation_tick: 1
+  workforce_recovery_batch_size: 2
+  service_sector_prompts: true
+  terminalize_stale_applications: true
+
+beliefs:
+  ground_civic_attention_numbers: true
+
+information:
+  public_event_details: true
+
+vc:
+  fund_cents: 1500000
+
+entrepreneurship:
+  preseed_raise_cents: 100000
+  preseed_pitch_delay_ticks: 5
+
+living_world:
+  enabled: true
+  core_agents: 12
+  promotion_interval_ticks: 30
+  require_trade_contract: true
+  fx_market_maker_inventory: 100000000
+  regions:
+    - key: northstar
+      name: Northstar Federation
+      currency: NSD
+      population: 35
+      specialization: [technology, services, finance]
+      x: 0.25
+      y: 0.35
+      legal_ruleset: northstar-us-inspired-1.0
+      rate_ppm: 1000000
+    - key: ironvale
+      name: Ironvale Union
+      currency: IVC
+      population: 11
+      specialization: [manufacturing, energy]
+      x: 0.72
+      y: 0.28
+      legal_ruleset: external-lite-1.0
+      rate_ppm: 750000
+    - key: suncoast
+      name: Suncoast Republic
+      currency: SCD
+      population: 11
+      specialization: [agriculture, logistics, tourism]
+      x: 0.55
+      y: 0.78
+      legal_ruleset: external-lite-1.0
+      rate_ppm: 1200000
 
 central_bank:
   # Governor Vale meets on Days 10, 20, and 30 during a 30-day test.

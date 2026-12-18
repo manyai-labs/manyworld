@@ -284,11 +284,53 @@ class Genesis:
         sectors = firm_cfg.get("sectors", ["food", "retail", "manufacturing", "services", "tech", "energy"])
         # Founders: pick suitable citizens.
         candidates = self.store.query(
-            "SELECT id FROM agents WHERE kind='citizen' AND age BETWEEN 28 AND 60 ORDER BY id")
+            "SELECT id, region_id FROM agents WHERE kind='citizen' AND age BETWEEN 28 AND 60 ORDER BY id")
+        region_by_agent = {
+            int(r["id"]): (int(r["region_id"]) if r["region_id"] is not None else None)
+            for r in candidates
+        }
         founders = [int(r["id"]) for r in candidates]
         self.prng.shuffle(founders)
         n_listed = int(firm_cfg.get("listed", 3))
         actual_count = min(count, len(founders))
+        listed_across_regions = bool(firm_cfg.get("listed_across_regions", False))
+        if listed_across_regions and self.e.regions.enabled and actual_count > 0:
+            buckets: dict[int, list[int]] = {}
+            for fid in founders:
+                rid = region_by_agent[fid]
+                key = -1 if rid is None else rid
+                buckets.setdefault(key, []).append(fid)
+            ordered_keys = sorted(buckets)
+            rr_founders: list[int] = []
+            while len(rr_founders) < actual_count:
+                progressed = False
+                for key in ordered_keys:
+                    bucket = buckets[key]
+                    if bucket:
+                        rr_founders.append(bucket.pop(0))
+                        progressed = True
+                        if len(rr_founders) >= actual_count:
+                            break
+                if not progressed:
+                    break
+            founders = rr_founders
+        raw_cap_range = firm_cfg.get("initial_capital_range_cents")
+        if raw_cap_range is None:
+            cap_min_cents, cap_max_cents = 500_000, 3_000_000
+        else:
+            if (
+                not isinstance(raw_cap_range, (list, tuple))
+                or len(raw_cap_range) != 2
+                or any(isinstance(v, bool) for v in raw_cap_range)
+            ):
+                raise ValueError(
+                    "firms.initial_capital_range_cents must be a 2-element [min, max] integer list"
+                )
+            cap_min_cents, cap_max_cents = int(raw_cap_range[0]), int(raw_cap_range[1])
+            if cap_min_cents < 0 or cap_max_cents < cap_min_cents:
+                raise ValueError(
+                    "firms.initial_capital_range_cents must satisfy 0 <= min <= max"
+                )
         # Maintained semantics reserve every chosen founder before any opening
         # payroll is built. Stored semantics 1-6 keep their recorded staffing
         # stream for exact replay compatibility.
@@ -309,6 +351,7 @@ class Genesis:
             and 0 >= int(recovery["activation_tick"])
             else None
         )
+        created_firms: list[tuple[int, int, int | None]] = []
         for i in range(actual_count):
             target_headcount = (
                 firm_samples[i].requested_employees
@@ -325,7 +368,7 @@ class Genesis:
             product = {"product": f"{sector}_good", "unit_price_cents": price,
                        "base_input_cost_cents": int(price * 0.4),
                        "output_per_worker": self.prng.randint(4, 8)}
-            capital = self.prng.randint(500_000, 3_000_000)
+            capital = self.prng.randint(cap_min_cents, cap_max_cents)
             capital_per_worker = firm_cfg.get(
                 "opening_capital_per_worker_cents")
             if capital_per_worker is not None and target_headcount is not None:
@@ -360,8 +403,31 @@ class Genesis:
                      **firm_samples[i].provenance()},
                     phase="NIGHT_CLOSE", subject_type="firm",
                     subject_id=firm_id, importance=0.5)
-            if i < n_listed:
+            if listed_across_regions and self.e.regions.enabled:
+                created_firms.append((firm_id, price, firm["region_id"]))
+            elif i < n_listed:
                 self._list_firm(firm_id, price)
+        if listed_across_regions and self.e.regions.enabled and n_listed > 0:
+            firm_buckets: dict[int, list[tuple[int, int]]] = {}
+            for fid, price, rid in created_firms:
+                key = -1 if rid is None else int(rid)
+                firm_buckets.setdefault(key, []).append((fid, price))
+            ordered_region_keys = sorted(firm_buckets)
+            to_list: list[tuple[int, int]] = []
+            target_listed = min(n_listed, len(created_firms))
+            while len(to_list) < target_listed:
+                progressed = False
+                for key in ordered_region_keys:
+                    bucket = firm_buckets[key]
+                    if bucket:
+                        to_list.append(bucket.pop(0))
+                        progressed = True
+                        if len(to_list) >= target_listed:
+                            break
+                if not progressed:
+                    break
+            for fid, price in to_list:
+                self._list_firm(fid, price)
         if calibrated:
             self.store.log_event(
                 0, "r21_calibration_applied", self.calibration.evidence(),
@@ -373,7 +439,12 @@ class Genesis:
                     recovery_settings_at_genesis: dict | None = None,
                     excluded_agent_ids: tuple[int, ...] = ()) -> int:
         """Create legacy staff or one viable recovery seed hire at tick zero."""
-        wage = max(250_000, price * 400)
+        firm_cfg = self.config.get("firms", {})
+        raw_default_wage = firm_cfg.get("default_wage_cents")
+        raw_wage_mult = firm_cfg.get("wage_price_multiplier")
+        default_wage = max(1, int(250_000 if raw_default_wage is None else raw_default_wage))
+        wage_mult = max(0, int(400 if raw_wage_mult is None else raw_wage_mult))
+        wage = max(default_wage, price * wage_mult)
         firm = self.e.firms.get(firm_id)
         recovery_seed_hire = recovery_settings_at_genesis is not None
         if recovery_seed_hire:
