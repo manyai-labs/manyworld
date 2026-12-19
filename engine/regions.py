@@ -1050,6 +1050,20 @@ class RegionalEconomy:
                 subject_type="agent", subject_id=int(row["id"]), importance=1.0)
 
     # ------------------------------------------------------------------ Semantics 29 multi-city growth
+    def _effective_policy_cost_cents(self, rule_key: str, default_cents: int) -> int:
+        """Read the latest persisted active policy override if present, else fallback."""
+        try:
+            row = self.store.query_one(
+                "SELECT value_json FROM policy_rules WHERE rule_key=? AND status='active' "
+                "ORDER BY effective_tick DESC, id DESC LIMIT 1",
+                (rule_key,),
+            )
+            if row is not None and row["value_json"] is not None:
+                return max(0, int(json.loads(str(row["value_json"]))))
+        except Exception:
+            pass
+        return max(0, int(default_cents))
+
     def charter_city(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
         """Found a new connected city/region organically during a live run (Semantics 29+)."""
         if self.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
@@ -1103,7 +1117,7 @@ class RegionalEconomy:
             return {"ok": False, "reason": "valid funding account required"}
         source_currency = str(acct_row["currency_code"] or "USD").upper()
         city_currency = str(data.get("currency_code") or source_currency).upper()
-        cost = int(self.city_charter_cost_cents)
+        cost = self._effective_policy_cost_cents("city_charter_cost_cents", self.city_charter_cost_cents)
         if cost > 0 and self.ledger.balance(source_acct) < cost:
             return {"ok": False, "reason": "insufficient funds for city charter"}
         specialization = list(data.get("specialization") or ["services"])
@@ -1271,7 +1285,7 @@ class RegionalEconomy:
         if not acct_row:
             return {"ok": False, "reason": "valid funding account required"}
         currency = str(acct_row["currency_code"] or "USD").upper()
-        cost = int(self.corridor_cost_cents)
+        cost = self._effective_policy_cost_cents("corridor_cost_cents", self.corridor_cost_cents)
         if cost > 0 and self.ledger.balance(source_acct) < cost:
             return {"ok": False, "reason": "insufficient funds for transit corridor"}
         with self.store.savepoint("build_corridor"):

@@ -152,9 +152,10 @@ class CourtSystem:
         used_ids.add(plaintiff_counsel)
         defense_counsel = self._pick_lawyer(used_ids) or respondent_agent or int(actor_id)
 
-        # Gather admitted evidence and optionally admit any newly cited valid event IDs.
+        # Gather admitted evidence and validate any newly cited event IDs before entering the savepoint.
         admitted = set(self.e.legal._admitted_evidence(matter_id))
         supplied_evidence = [int(eid) for eid in (action.get("evidence_event_ids") or []) if int(eid) > 0]
+        new_eids: list[int] = []
         if supplied_evidence:
             placeholders = ",".join("?" for _ in supplied_evidence)
             valid_events = {
@@ -164,23 +165,7 @@ class CourtSystem:
             if valid_events != set(supplied_evidence):
                 return {"ok": False, "reason": "trial cites missing evidence_event_ids"}
             new_eids = sorted(valid_events - admitted)
-            if new_eids:
-                filer_type = str(matter["claimant_type"])
-                filer_id = int(matter["claimant_id"])
-                self.store.insert(
-                    "legal_filings",
-                    matter_id=matter_id,
-                    tick=tick,
-                    filer_type=filer_type,
-                    filer_id=filer_id,
-                    filing_type="evidence",
-                    body="Evidence admitted during adversarial trial proceedings.",
-                    evidence_event_ids_json=json.dumps(new_eids),
-                    admitted=1,
-                    model_call_id=None,
-                    rationale_summary="trial evidence admission",
-                )
-                admitted |= set(new_eids)
+            admitted |= set(new_eids)
 
         prior_precedents = self.query_precedents(str(matter["claim_type"]), limit=3)
         precedent_ids = [int(p["id"]) for p in prior_precedents]
@@ -225,6 +210,20 @@ class CourtSystem:
         )
         try:
             with self.store.savepoint("conduct_adversarial_trial"):
+                if new_eids:
+                    self.store.insert(
+                        "legal_filings",
+                        matter_id=matter_id,
+                        tick=tick,
+                        filer_type=str(matter["claimant_type"]),
+                        filer_id=int(matter["claimant_id"]),
+                        filing_type="evidence",
+                        body="Evidence admitted during adversarial trial proceedings.",
+                        evidence_event_ids_json=json.dumps(new_eids),
+                        admitted=1,
+                        model_call_id=None,
+                        rationale_summary="trial evidence admission",
+                    )
                 if matter["status"] == "filed":
                     self.store.update("legal_matters", matter_id, status="hearing")
                 for idx, role, speaker_id, arg_text in turns_spec:

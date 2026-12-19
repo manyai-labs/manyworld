@@ -48,7 +48,7 @@ from .urban_development import UrbanDevelopment
 from .vc import VentureCapital
 from .wage_awards import WageAwards
 from .courts import CourtSystem
-from agents.life_plan import LifePlanService
+from .life_plan import LifePlanService
 
 
 def wire_core_institutions(
@@ -231,3 +231,4 @@ def bind_cross_subsystem_hooks(economy: Any) -> None:
     economy.regions.economy = economy
     economy.lifecycle.economy = economy
     economy.constitutional_sandbox.sync_active_revisions(economy.store, economy)
+    economy.politics.rehydrate_active_policies()

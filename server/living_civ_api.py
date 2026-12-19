@@ -60,6 +60,11 @@ def _active_model_tiers(store) -> dict[int, str]:
 
 
 def _latest_firm_prices(store) -> dict[int, int]:
+    """Return observed share prices ONLY from executed stock trades or cleared IPOs.
+
+    Unlisted or untraded firms remain explicitly unpriced rather than conflating
+    goods unit prices (`product_json`) with equity valuations.
+    """
     prices: dict[int, int] = {}
     if _has_table(store, "trades"):
         for row in store.query(
@@ -67,13 +72,18 @@ def _latest_firm_prices(store) -> dict[int, int]:
             "JOIN (SELECT firm_id, MAX(id) AS max_id FROM trades GROUP BY firm_id) latest "
             "ON latest.max_id=t.id"
         ):
-            prices[int(row["firm_id"])] = int(row["price_cents"] or 0)
-    for row in store.query("SELECT id, status, product_json FROM firms"):
-        fid = int(row["id"])
-        if fid not in prices:
-            raw_prod = load_json(row["product_json"], {})
-            prod = raw_prod if isinstance(raw_prod, dict) else {}
-            prices[fid] = int(prod.get("unit_price_cents", 1000 if str(row["status"]) == "listed" else 100))
+            p = int(row["price_cents"] or 0)
+            if p > 0:
+                prices[int(row["firm_id"])] = p
+    if _has_table(store, "ipo_offerings"):
+        for row in store.query(
+            "SELECT firm_id, clearing_price_cents FROM ipo_offerings "
+            "WHERE status='closed' AND clearing_price_cents IS NOT NULL AND clearing_price_cents > 0 "
+            "ORDER BY id DESC"
+        ):
+            fid = int(row["firm_id"])
+            if fid not in prices:
+                prices[fid] = int(row["clearing_price_cents"])
     return prices
 
 
@@ -390,7 +400,7 @@ def build_civilization_overview(world) -> dict[str, Any]:
     ):
         fid = int(row["id"])
         emps = int(store.scalar("SELECT COUNT(*) FROM employments WHERE firm_id=? AND status='active'", (fid,), default=0))
-        price = firm_prices.get(fid, 0)
+        price = firm_prices.get(fid)
         shares = int(row["shares_outstanding"] or 0)
         stock_market.append({
             "id": fid,
@@ -400,8 +410,9 @@ def build_civilization_overview(world) -> dict[str, Any]:
             "region_id": int(row["region_id"]) if row["region_id"] is not None else None,
             "city_name": region_names.get(int(row["region_id"]), "") if row["region_id"] is not None else "",
             "last_price_cents": price,
+            "priced": price is not None,
             "shares_outstanding": shares,
-            "market_cap_cents": price * shares,
+            "market_cap_cents": (price * shares) if price is not None else None,
             "cash_cents": int(row["cash_cents"] or 0),
             "employees": emps,
         })
@@ -515,15 +526,17 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
             "WHERE s.holder_type='agent' AND s.holder_id=? AND s.qty > 0 ORDER BY s.qty DESC",
             (aid,),
         ):
-            price = firm_prices.get(int(row["firm_id"]), 0)
-            val = int(row["qty"]) * price
-            stock_value_cents += val
+            price = firm_prices.get(int(row["firm_id"]))
+            val = (int(row["qty"]) * price) if price is not None else None
+            if val is not None:
+                stock_value_cents += val
             portfolio.append({
                 "firm_id": int(row["firm_id"]),
                 "firm_name": str(row["name"]),
                 "sector": str(row["sector"] or ""),
                 "qty": int(row["qty"]),
                 "price_cents": price,
+                "priced": price is not None,
                 "value_cents": val,
             })
 

@@ -7,6 +7,7 @@ remain the authority for teacher work; schools do not manufacture goods.
 """
 from __future__ import annotations
 
+import json
 import re
 
 from .cognition import SKILL_KEYS
@@ -355,12 +356,33 @@ class Education:
                 "major": major,
                 "idempotent_retry": True,
             }
-        # Prefer a completed university campus building owned by this firm, else its active workplace.
-        place = self.store.query_one(
-            "SELECT id, capacity FROM places WHERE owner_type='firm' AND owner_id=? AND active=1 "
-            "AND region_id=? ORDER BY CASE kind WHEN 'university' THEN 0 ELSE 1 END, id LIMIT 1",
+        # Prefer a completed university campus building owned by this firm (tagged in
+        # metadata_json by UrbanDevelopment.finalize), else fall back to its active workplace.
+        candidate_places = self.store.query(
+            "SELECT id, kind, capacity, metadata_json FROM places "
+            "WHERE owner_type='firm' AND owner_id=? AND active=1 AND region_id=? ORDER BY id",
             (firm_id, firm["region_id"]),
         )
+        def _is_university_campus(row: Any) -> bool:
+            if str(row["kind"] or "") == "university":
+                return True
+            raw_meta = row["metadata_json"]
+            if not raw_meta:
+                return False
+            try:
+                meta = json.loads(str(raw_meta))
+            except (TypeError, ValueError, json.JSONDecodeError):
+                return False
+            return isinstance(meta, dict) and (
+                str(meta.get("building_type") or "") == "university"
+                or str(meta.get("template_key") or "") == "university"
+            )
+
+        ordered_places = sorted(
+            candidate_places,
+            key=lambda r: (0 if _is_university_campus(r) else 1, int(r["id"])),
+        )
+        place = ordered_places[0] if ordered_places else None
         place_id = int(place["id"]) if place else None
         seats = int(action.get("seats", 16))
         if place is not None and place["capacity"] is not None and seats > int(place["capacity"]):

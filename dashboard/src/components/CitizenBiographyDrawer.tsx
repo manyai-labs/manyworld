@@ -24,7 +24,7 @@ type CitizenBioResponse = {
     stock_value_cents: number;
     net_worth_cents: number;
   };
-  portfolio: Array<{ firm_id: number; firm_name: string; qty: number; value_cents: number }>;
+  portfolio: Array<{ firm_id: number; firm_name: string; qty: number; value_cents: number | null; priced?: boolean }>;
   employment: { firm_id: number; firm_name: string; sector: string; wage_cents: number } | null;
   founded_firms: Array<{ id: number; name: string; sector: string; status: string }>;
   education: {
@@ -200,7 +200,7 @@ export function CitizenBiographyDrawer({
                   {bio.portfolio.length > 0 && (
                     <p className="lc-card-body">
                       <strong>Stocks:</strong>{" "}
-                      {bio.portfolio.map(p => `${p.firm_name} (${p.qty} sh · ${fmtMoney(p.value_cents)})`).join(", ")}
+                      {bio.portfolio.map(p => `${p.firm_name} (${p.qty} sh · ${p.value_cents !== null ? fmtMoney(p.value_cents) : "Unpriced"})`).join(", ")}
                     </p>
                   )}
                 </div>

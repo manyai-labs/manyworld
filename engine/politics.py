@@ -543,9 +543,19 @@ class PoliticalEconomy:
             "ORDER BY l.seat_number DESC LIMIT 1",
             (chamber,),
         )
+        incumbent_committees: list[dict[str, Any]] = []
         if incumbent is not None:
             seat_number = int(incumbent["seat_number"])
-            self.store.update("legislators", int(incumbent["id"]), active=0)
+            incumbent_id = int(incumbent["id"])
+            incumbent_committees = [
+                dict(r)
+                for r in self.store.query(
+                    "SELECT committee_id, is_chair FROM committee_members WHERE legislator_id=? ORDER BY committee_id",
+                    (incumbent_id,),
+                )
+            ]
+            self.store.execute("DELETE FROM committee_members WHERE legislator_id=?", (incumbent_id,))
+            self.store.update("legislators", incumbent_id, active=0)
         else:
             max_seat = int(
                 self.store.scalar(
@@ -566,15 +576,23 @@ class PoliticalEconomy:
             term_end_tick=int(tick) + term,
             active=1,
         )
-        # Assign to first committee in chamber if available so they can participate fully.
-        comm = self.store.query_one(
-            "SELECT id FROM committees WHERE chamber=? ORDER BY id LIMIT 1", (chamber,)
-        )
-        if comm is not None:
-            self.store.execute(
-                "INSERT OR IGNORE INTO committee_members(committee_id, legislator_id, is_chair) VALUES(?,?,0)",
-                (int(comm["id"]), legislator_id),
+        # Transfer replaced incumbent's committee memberships (preserving quorum denominators),
+        # or assign to the first committee in chamber for brand-new open seats.
+        if incumbent_committees:
+            for cm in incumbent_committees:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO committee_members(committee_id, legislator_id, is_chair) VALUES(?,?,?)",
+                    (int(cm["committee_id"]), legislator_id, int(cm["is_chair"])),
+                )
+        else:
+            comm = self.store.query_one(
+                "SELECT id FROM committees WHERE chamber=? ORDER BY id LIMIT 1", (chamber,)
             )
+            if comm is not None:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO committee_members(committee_id, legislator_id, is_chair) VALUES(?,?,0)",
+                    (int(comm["id"]), legislator_id),
+                )
         platform_summary = str(data.get("platform_summary", "")).strip()[:400]
         self.store.log_event(
             int(tick),
@@ -975,6 +993,34 @@ class PoliticalEconomy:
                              importance=4.0)
         return result
 
+    def _apply_enacted_policy_side_effect(self, rule_key: str, value: Any) -> None:
+        if self.economy is None:
+            return
+        if rule_key == "city_charter_cost_cents":
+            self.economy.regions.city_charter_cost_cents = max(0, int(value))
+        elif rule_key == "corridor_cost_cents":
+            self.economy.regions.corridor_cost_cents = max(0, int(value))
+        elif rule_key == "healthcare_coverage_bps":
+            self.economy.lifecycle.h["coverage_bps"] = max(0, min(10_000, int(value)))
+
+    def rehydrate_active_policies(self) -> None:
+        """Restore persisted active policy_rules into in-memory subsystems upon reopen/fork."""
+        if self.economy is None:
+            return
+        try:
+            rows = self.store.query(
+                "SELECT rule_key, value_json FROM policy_rules WHERE status='active' ORDER BY effective_tick ASC, id ASC"
+            )
+        except Exception:
+            return
+        for row in rows:
+            try:
+                self._apply_enacted_policy_side_effect(
+                    str(row["rule_key"]), json.loads(str(row["value_json"]))
+                )
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+
     def run_nightly(self, tick: int) -> None:
         self._run_nightly(tick)
 
@@ -1024,12 +1070,7 @@ class PoliticalEconomy:
             value = json.loads(rule["value_json"])
             if rule["rule_key"] in {"tax_rate_bps", "unemployment_benefit_cents"} or rule["rule_key"] in LIVING_CIV_POLICY_RULES:
                 self.store.record_metric(tick, rule["rule_key"], float(value))
-            if self.economy is not None and rule["rule_key"] == "city_charter_cost_cents":
-                self.economy.regions.city_charter_cost_cents = max(0, int(value))
-            elif self.economy is not None and rule["rule_key"] == "corridor_cost_cents":
-                self.economy.regions.corridor_cost_cents = max(0, int(value))
-            elif self.economy is not None and rule["rule_key"] == "healthcare_coverage_bps":
-                self.economy.lifecycle.h["coverage_bps"] = max(0, min(10_000, int(value)))
+            self._apply_enacted_policy_side_effect(str(rule["rule_key"]), value)
             if rule["rule_key"] == "competition.agency_capacity":
                 self.store.execute(
                     "UPDATE agencies SET capacity=? WHERE name='Northstar Competition Commission'",

@@ -135,30 +135,165 @@ def _gini(values: Sequence[float]) -> float:
     return round((2.0 * weighted) / (n * total) - (n + 1.0) / n, 6)
 
 
-def _bootstrap_diff_ci(
-    a_vals: Sequence[float],
-    b_vals: Sequence[float],
+def _paired_seed_bootstrap_ci(
+    paired_diffs: Sequence[float],
     *,
     n_resamples: int = 400,
     seed: int = 12345,
 ) -> dict[str, Any]:
-    """Deterministic percentile bootstrap CI for mean(a) - mean(b)."""
-    arr_a = np.asarray(list(a_vals), dtype=float)
-    arr_b = np.asarray(list(b_vals), dtype=float)
-    if arr_a.size == 0 or arr_b.size == 0:
-        return {"diff_mean": 0.0, "ci95": [0.0, 0.0], "n_a": int(arr_a.size), "n_b": int(arr_b.size)}
-    diff = float(np.mean(arr_a) - np.mean(arr_b))
+    """Deterministic percentile bootstrap CI over matched seed-pair differences.
+
+    Resamples seed-level arm differences (preserving paired-seed structure and
+    within-world citizen dependence) rather than pooling citizens independently.
+    """
+    arr = np.asarray(list(paired_diffs), dtype=float)
+    if arr.size == 0:
+        return {
+            "diff_mean": 0.0,
+            "ci95": [0.0, 0.0],
+            "n_seed_pairs": 0,
+            "unit": "matched_seed_pair",
+        }
+    diff = float(np.mean(arr))
+    if arr.size == 1:
+        val = round(diff, 4)
+        return {
+            "diff_mean": val,
+            "ci95": [val, val],
+            "n_seed_pairs": 1,
+            "unit": "matched_seed_pair",
+        }
     rng = np.random.default_rng(seed)
-    idx_a = rng.integers(0, arr_a.size, size=(n_resamples, arr_a.size))
-    idx_b = rng.integers(0, arr_b.size, size=(n_resamples, arr_b.size))
-    boot = np.mean(arr_a[idx_a], axis=1) - np.mean(arr_b[idx_b], axis=1)
+    idx = rng.integers(0, arr.size, size=(n_resamples, arr.size))
+    boot = np.mean(arr[idx], axis=1)
     lo, hi = np.percentile(boot, [2.5, 97.5])
     return {
         "diff_mean": round(diff, 4),
         "ci95": [round(float(lo), 4), round(float(hi), 4)],
-        "n_a": int(arr_a.size),
-        "n_b": int(arr_b.size),
+        "n_seed_pairs": int(arr.size),
+        "unit": "matched_seed_pair",
     }
+
+
+def _apply_child_healthcare_intervention(
+    db_path: Path,
+    *,
+    arm: str,
+    coverage_bps: int,
+    premium_cents: int,
+    advance_ticks: int,
+    seed: int,
+) -> None:
+    """Apply explicit, auditable child-only healthcare policy interventions after forking."""
+    from world.loop import World
+
+    store = Store(str(db_path))
+    world = None
+    try:
+        meta = store.get_meta()
+        child_cfg = json.loads(str(meta["config_json"])) if meta and meta["config_json"] else {}
+        world = World(store, child_cfg)
+        tick = int(store.tick)
+        updated_policies = 0
+        enrolled_policies = 0
+        boosted_hospitals = 0
+
+        # 1. Re-price and re-cover ALL persisted active insurance policies so already-insured
+        # citizens immediately experience the branch's declared coverage/premium regime.
+        active_pols = store.query("SELECT id FROM insurance_policies WHERE status='active' ORDER BY id")
+        for pol in active_pols:
+            store.update(
+                "insurance_policies",
+                int(pol["id"]),
+                coverage_bps=int(coverage_bps),
+                premium_cents=int(premium_cents),
+            )
+            updated_policies += 1
+
+        if arm == "public_health_treatment":
+            # 2. Enroll any uninsured living citizens into universal public coverage.
+            insurer = store.query_one(
+                "SELECT id FROM firms WHERE sector='health' AND status<>'bankrupt' ORDER BY id LIMIT 1"
+            )
+            if insurer is not None:
+                insurer_id = int(insurer["id"])
+                insured_ids = {
+                    int(r["agent_id"])
+                    for r in store.query("SELECT agent_id FROM insurance_policies WHERE status='active'")
+                }
+                for ag in store.query("SELECT id FROM agents WHERE kind='citizen' AND alive=1 ORDER BY id"):
+                    aid = int(ag["id"])
+                    if aid not in insured_ids:
+                        store.insert(
+                            "insurance_policies",
+                            agent_id=aid,
+                            insurer_firm_id=insurer_id,
+                            premium_cents=int(premium_cents),
+                            coverage_bps=int(coverage_bps),
+                            start_tick=tick,
+                            next_premium_tick=tick + 30,
+                            premium_interval_ticks=30,
+                            status="active",
+                        )
+                        enrolled_policies += 1
+            # 3. Expand hospital/clinic capacity for active health facilities in the treated branch.
+            for pl in store.query(
+                "SELECT p.id, p.capacity, p.metadata_json, f.sector "
+                "FROM places p LEFT JOIN firms f ON p.owner_type='firm' AND f.id=p.owner_id "
+                "WHERE p.active=1 ORDER BY p.id"
+            ):
+                meta_txt = str(pl["metadata_json"] or "")
+                is_health_place = str(pl["sector"] or "") == "health" or '"hospital"' in meta_txt
+                if is_health_place and pl["capacity"] is not None:
+                    store.update("places", int(pl["id"]), capacity=int(pl["capacity"]) + 20)
+                    boosted_hospitals += 1
+
+        store.log_event(
+            tick,
+            "lab_healthcare_intervention_applied",
+            {
+                "arm": arm,
+                "coverage_bps": int(coverage_bps),
+                "premium_cents": int(premium_cents),
+                "updated_policies": updated_policies,
+                "enrolled_policies": enrolled_policies,
+                "boosted_hospitals": boosted_hospitals,
+            },
+            phase="CONTROL",
+            subject_type="government",
+            subject_id=1,
+            importance=2.5,
+        )
+        store.commit()
+
+        if advance_ticks > 0:
+            async def _step_branch() -> None:
+                for _ in range(advance_ticks):
+                    summary = await world.step()
+                    if isinstance(summary, dict) and summary.get("paused"):
+                        break
+                    if world.status in {"finished", "halted"}:
+                        break
+            asyncio.run(_step_branch())
+            ok, diag = world.economy.ledger.reconcile()
+            if not ok:
+                raise RuntimeError(f"healthcare branch {arm} failed ledger reconciliation: {diag}")
+            if world.status not in {"finished", "halted"}:
+                world.status = "paused"
+                store.set_meta(status="paused")
+                store.commit()
+
+        cp_row = store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        if cp_row is not None and (int(cp_row[0]) != 0 or int(cp_row[1]) != int(cp_row[2])):
+            raise RuntimeError(f"healthcare branch {arm} WAL checkpoint did not complete cleanly")
+        mode_row = store.conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+        if mode_row is not None and str(mode_row[0]).lower() != "delete":
+            raise RuntimeError(f"healthcare branch {arm} failed to switch to DELETE journal mode")
+    finally:
+        if world is not None:
+            world.close()
+        else:
+            store.close()
 
 
 def _grant_cash(economy, tick: int, agent_id: int, cents: int) -> None:
@@ -185,6 +320,7 @@ def _extract_run_rows(
     arm: str,
     seed: int,
     run_id: str,
+    assigned_tiers: Mapping[int, str] | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """Collect tidy analytical panel rows and arm summary metrics from a live closed/completed world."""
     store = world.store
@@ -194,20 +330,24 @@ def _extract_run_rows(
 
     person_rows: list[dict[str, Any]] = []
     for c in overview["citizens"]:
+        aid = int(c["id"])
+        cur_tier = str(c["model_tier"])
+        assigned_tier = str(assigned_tiers.get(aid, cur_tier)) if assigned_tiers else cur_tier
         person_rows.append({
             "study": study,
             "arm": arm,
             "seed": int(seed),
             "run_id": run_id,
             "tick": tick,
-            "agent_id": int(c["id"]),
+            "agent_id": aid,
             "name": str(c["name"]),
             "occupation": str(c["occupation"]),
             "age": int(c["age"]),
             "health": str(c["health"]),
             "alive": 1 if c["alive"] else 0,
             "region_id": int(c["region_id"]),
-            "model_tier": str(c["model_tier"]),
+            "model_tier": cur_tier,
+            "assigned_model_tier": assigned_tier,
             "cash_cents": int(c["cash_cents"]),
             "savings_cents": int(c["savings_cents"]),
             "stock_value_cents": int(c["stock_value_cents"]),
@@ -382,7 +522,8 @@ def _write_parquet_panels_and_duckdb(
             ("study", "VARCHAR"), ("arm", "VARCHAR"), ("seed", "BIGINT"), ("run_id", "VARCHAR"),
             ("tick", "BIGINT"), ("agent_id", "BIGINT"), ("name", "VARCHAR"), ("occupation", "VARCHAR"),
             ("age", "BIGINT"), ("health", "VARCHAR"), ("alive", "BIGINT"), ("region_id", "BIGINT"),
-            ("model_tier", "VARCHAR"), ("cash_cents", "BIGINT"), ("savings_cents", "BIGINT"),
+            ("model_tier", "VARCHAR"), ("assigned_model_tier", "VARCHAR"),
+            ("cash_cents", "BIGINT"), ("savings_cents", "BIGINT"),
             ("stock_value_cents", "BIGINT"), ("net_worth_cents", "BIGINT"), ("degrees_count", "BIGINT"),
             ("firms_founded", "BIGINT"), ("is_legislator", "BIGINT"), ("has_life_plan", "BIGINT"),
         ],
@@ -582,13 +723,23 @@ def run_lab_study(
                 cfg = build_founding_town_config(
                     models=models, model_mode=arm, citizens=n_citizens, seed=seed
                 )
+                if arm == "cohort":
+                    cfg.setdefault("cognition", {})["duration_ticks"] = max(
+                        int(cfg.get("cognition", {}).get("duration_ticks", 3650)),
+                        n_ticks + 30,
+                    )
                 cfg["checkpoint_every"] = 0
                 cfg["external_gateway"]["public_join"]["passport_db_path"] = str(arm_dir / "passports.db")
                 store, world, run_id = open_run(cfg, None, None, data_dir=arm_dir)
                 try:
+                    assigned_tiers = {
+                        int(r["id"]): str(r["model_tier"] or "local")
+                        for r in store.query("SELECT id, model_tier FROM agents WHERE kind='citizen'")
+                    }
                     asyncio.run(world.run(max_ticks=n_ticks))
                     rows_bundle, summary = _extract_run_rows(
-                        world, study=study_slug, arm=arm, seed=seed, run_id=run_id
+                        world, study=study_slug, arm=arm, seed=seed, run_id=run_id,
+                        assigned_tiers=assigned_tiers,
                     )
                 finally:
                     world.close()
@@ -625,7 +776,7 @@ def run_lab_study(
                     fork_tick=mid_tick,
                     interventions=epidemic,
                     policy_overrides={"health": {"coverage_bps": 2000, "premium_cents": 4500}},
-                    advance_ticks=remaining,
+                    advance_ticks=0,
                     label=f"Private Baseline @ Day {mid_tick}",
                     run_id=f"s{seed}_private_baseline",
                 )
@@ -634,12 +785,29 @@ def run_lab_study(
                     fork_tick=mid_tick,
                     interventions=epidemic,
                     policy_overrides={"health": {"coverage_bps": 9500, "premium_cents": 1000}},
-                    advance_ticks=remaining,
+                    advance_ticks=0,
                     label=f"Public Health Treatment @ Day {mid_tick}",
                     run_id=f"s{seed}_public_health_treatment",
                 )
             finally:
                 base_world.close()
+
+            _apply_child_healthcare_intervention(
+                Path(str(control_res["db_path"])),
+                arm="private_baseline",
+                coverage_bps=2000,
+                premium_cents=4500,
+                advance_ticks=remaining,
+                seed=seed,
+            )
+            _apply_child_healthcare_intervention(
+                Path(str(treat_res["db_path"])),
+                arm="public_health_treatment",
+                coverage_bps=9500,
+                premium_cents=1000,
+                advance_ticks=remaining,
+                seed=seed,
+            )
 
             for arm, res in (("private_baseline", control_res), ("public_health_treatment", treat_res)):
                 b_run_id = str(res["run_id"])
@@ -720,17 +888,34 @@ def run_lab_study(
             "all_ledger_conserved": all(bool(r["ledger_conserved"]) for r in recs),
         }
 
-    # Study-specific statistical comparisons
+    # Study-specific statistical comparisons (matched seed-pair cluster bootstrap)
     comparisons: dict[str, Any] = {}
     arm0, arm1 = spec.arms[0], spec.arms[1]
-    arm0_nw = [r["net_worth_cents"] for r in all_panels["person_day"] if r["arm"] == arm0]
-    arm1_nw = [r["net_worth_cents"] for r in all_panels["person_day"] if r["arm"] == arm1]
-    comparisons["arm_net_worth_diff_cents"] = _bootstrap_diff_ci(arm1_nw, arm0_nw, seed=base_seed + 101)
+    arm0_by_seed = {int(r["seed"]): float(r["mean_net_worth_cents"]) for r in run_records if r["arm"] == arm0}
+    arm1_by_seed = {int(r["seed"]): float(r["mean_net_worth_cents"]) for r in run_records if r["arm"] == arm1}
+    shared_seeds = sorted(set(arm0_by_seed) & set(arm1_by_seed))
+    arm_paired_diffs = [arm1_by_seed[s] - arm0_by_seed[s] for s in shared_seeds]
+    comparisons["arm_net_worth_diff_cents"] = _paired_seed_bootstrap_ci(arm_paired_diffs, seed=base_seed + 101)
 
     if study_slug == "cognitive-stratification":
-        prem_nw = [r["net_worth_cents"] for r in all_panels["person_day"] if r["model_tier"] == "premium"]
-        local_nw = [r["net_worth_cents"] for r in all_panels["person_day"] if r["model_tier"] == "local"]
-        comparisons["premium_minus_local_net_worth_cents"] = _bootstrap_diff_ci(prem_nw, local_nw, seed=base_seed + 202)
+        # Intent-to-treat fixed-cohort contrast computed per matched seed within the 'cohort' arm.
+        cohort_seed_diffs: list[float] = []
+        for s in sorted({int(r["seed"]) for r in run_records if r["arm"] == "cohort"}):
+            prem = [
+                float(r["net_worth_cents"])
+                for r in all_panels["person_day"]
+                if r["arm"] == "cohort" and int(r["seed"]) == s and r["assigned_model_tier"] == "premium"
+            ]
+            loc = [
+                float(r["net_worth_cents"])
+                for r in all_panels["person_day"]
+                if r["arm"] == "cohort" and int(r["seed"]) == s and r["assigned_model_tier"] == "local"
+            ]
+            if prem and loc:
+                cohort_seed_diffs.append(float(statistics.mean(prem) - statistics.mean(loc)))
+        comparisons["premium_minus_local_net_worth_cents"] = _paired_seed_bootstrap_ci(
+            cohort_seed_diffs, seed=base_seed + 202
+        )
         comparisons["earned_minus_cohort_gini"] = round(
             arm_aggregates["earned"]["avg_gini_net_worth"] - arm_aggregates["cohort"]["avg_gini_net_worth"], 6
         )

@@ -57,10 +57,12 @@ def build_founding_town_config(
         # Everyone starts on local models and earns Flash/Premium upgrades via profits.
         cognition["initial_distribution"] = {"local": 1.0, "flash": 0.0, "premium": 0.0}
     else:
-        # Cohort IQ mode: balanced local / flash / premium cohorts from tick 0.
+        # Cohort IQ mode: balanced local / flash / premium cohorts maintained for the run horizon
+        # so assigned model cohorts do not silently expire mid-study.
         cognition.setdefault(
             "initial_distribution", {"local": 0.50, "flash": 0.35, "premium": 0.15}
         )
+        cognition["duration_ticks"] = max(int(cognition.get("duration_ticks", 7)), 3650)
 
     llm = cfg.setdefault("llm", {})
     if models == "scripted":

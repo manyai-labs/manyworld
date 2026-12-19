@@ -451,9 +451,18 @@ def _included_columns(
 
 
 def contract_row_filter(table: str, contract: dict) -> str:
-    """Keep the new additive migration outside older frozen hash contracts."""
-    if table == "schema_migrations" and contract.get("id") != "hash-contract-v14":
-        return " WHERE version<>33" if contract.get("id") == "hash-contract-v13" else " WHERE version NOT IN (32,33)"
+    """Keep newer additive migrations outside older frozen hash contracts."""
+    if table == "schema_migrations":
+        cid = contract.get("id")
+        if cid == "hash-contract-v16":
+            return ""
+        if cid == "hash-contract-v15":
+            return " WHERE version NOT IN (35)"
+        if cid == "hash-contract-v14":
+            return " WHERE version NOT IN (34,35)"
+        if cid == "hash-contract-v13":
+            return " WHERE version NOT IN (33,34,35)"
+        return " WHERE version NOT IN (32,33,34,35)"
     return ""
 
 

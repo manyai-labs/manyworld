@@ -37,8 +37,9 @@ type StockRow = {
   sector: string;
   status: string;
   city_name: string;
-  last_price_cents: number;
-  market_cap_cents: number;
+  last_price_cents: number | null;
+  market_cap_cents: number | null;
+  priced?: boolean;
   employees: number;
 };
 
@@ -575,7 +576,7 @@ export function LivingCivilizationWorkspace() {
                               {s.status === "listed" && <span className="lc-pill lc-pill--pos">IPO</span>}
                             </td>
                             <td>{s.sector}</td>
-                            <td className="lc-num">{fmtUsd(s.last_price_cents)}</td>
+                            <td className="lc-num">{s.last_price_cents !== null ? fmtUsd(s.last_price_cents) : "Unpriced"}</td>
                             <td className="lc-num">{s.employees}</td>
                           </tr>
                         ))}

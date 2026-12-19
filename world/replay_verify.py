@@ -20,6 +20,8 @@ from engine.payloads import configure_payload_reads, unpack_payload
 from engine.migrations.v031_education import TABLES as EDUCATION_TABLES
 from engine.migrations.v032_production_network import TABLES as PRODUCTION_TABLES
 from engine.migrations.v033_housing_construction import TABLES as HOUSING_TABLES
+from engine.migrations.v034_living_civilization import TABLES as LIVING_CIV_TABLES
+from engine.migrations.v035_living_institutions import TABLES as LIVING_INST_TABLES
 
 
 # Metadata and checkpoint paths are operational, not simulated world state.
@@ -30,6 +32,7 @@ EXCLUDED_TABLES = {
     # wall-clock control-plane evidence. Executed submissions and their world
     # effects remain included in the exact deterministic comparison.
     "external_agent_credentials", "external_agent_turns",
+    "external_invite_codes",
     "external_oauth_clients", "external_oauth_codes",
     "external_rate_windows", "external_security_audit",
     # Provider concurrency/failure timing and host wall-clock timing are
@@ -208,7 +211,8 @@ POPULATION_TABLES = {"person_residence_events", "population_resident_census",
 SEMANTIC_EXTENSIONS = ((17, 22, HOUSEHOLD_DECISION_TABLES), (18, 23, DAILY_TIME_TABLES),
                        (19, 24, ESTATE_CASH_TABLES), (20, 25, ASSET_SUCCESSION_TABLES),
                        (21, 26, POPULATION_TABLES), (22, 31, EDUCATION_TABLES),
-                       (23, 32, PRODUCTION_TABLES), (24, 33, HOUSING_TABLES))
+                       (23, 32, PRODUCTION_TABLES), (24, 33, HOUSING_TABLES),
+                       (29, 34, LIVING_CIV_TABLES), (29, 35, LIVING_INST_TABLES))
 URBAN_TABLES = {"urban_parcels", "urban_construction_projects", "urban_construction_receipts", "urban_projection_history"}
 FRONTIER_TABLES = {"frontier_sites", "frontier_settlements", "frontier_residences",
                    "frontier_tasks", "frontier_votes", "frontier_history"}

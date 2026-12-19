@@ -1047,7 +1047,7 @@ class ActionExecutor:
         return self.e.courts.conduct_trial(tick, actor_id, action)
 
     def _do_publish_article(self, tick, actor_id, action, phase):
-        from world.newsroom import publish_citizen_article
+        from .journalism import publish_citizen_article
         return publish_citizen_article(self.e, tick, actor_id, action)
 
     def _do_run_for_office(self, tick, actor_id, action, phase):

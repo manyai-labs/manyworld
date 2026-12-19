@@ -24,7 +24,7 @@ def domain_config(*domains):
 
 def test_every_registered_command_and_commons_operation_is_classified():
     validate_coverage(VALID_TYPES)
-    assert len(ACTION_DOMAIN) == 112
+    assert len(ACTION_DOMAIN) == 121
     assert ACTION_DOMAIN["specify_construction_materials"] == "construction"
     assert ACTION_DOMAIN["rent_construction_home"] == "construction"
     source = Path(__file__).resolve().parents[1] / "world/commons.py"
