@@ -425,6 +425,25 @@ const KIND_CODES: Record<string, string> = {
   compute_plan_cancelled: "CPUX",
   compute_sponsorship_set: "CPUS",
 
+  /* -- living civilization (Semantics 29) -- */
+  urban_ring_expanded: "URNG",
+  construction_started: "UBST",
+  construction_completed: "UBCM",
+  construction_cancelled: "UBCN",
+  construction_demolished: "UBDM",
+  university_founded: "UNVF",
+  education_scholarship_funded: "SCHF",
+  education_scholarship_awarded: "SCHA",
+  city_chartered: "CTYC",
+  city_corridor_built: "CORR",
+  life_plan_updated: "LPLN",
+  court_trial_turn_recorded: "CTRN",
+  legal_precedent_established: "LPRC",
+  citizen_entered_office: "COFC",
+  campaign_promise_made: "CPMR",
+  political_promise_evaluated: "CPME",
+  news_article_audited: "NAUD",
+
   /* -- run operations and fixtures -- */
   checkpoint_failed: "CKPF",
   checkpoint_prune_failed: "CKPP",

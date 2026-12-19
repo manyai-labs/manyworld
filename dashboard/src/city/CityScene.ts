@@ -66,7 +66,7 @@ export class CityScene {
   constructor(private host:HTMLElement,private onPick:(key:string)=>void,private onReady:()=>void,
     private onError:(message:string)=>void,private onStats:(stats:SceneStats)=>void,
     private onCameraChange?:(state:string)=>void,private onPlayback?:(state:CityPlaybackState)=>void){
-    this.renderer=new WebGLRenderer({antialias:false,alpha:false,powerPreference:'low-power'});
+    this.renderer=new WebGLRenderer({antialias:true,alpha:false,powerPreference:'default'});
     // Canvas contains geometry only; HTML labels stay at native resolution.
     // A bounded render scale keeps the 300-citizen view usable on software GPUs.
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.5));

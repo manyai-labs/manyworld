@@ -66,6 +66,7 @@ type CommandGroup = {
 
 const routeGroups: Array<{ label: string; items: RouteItem[] }> = [
   { label: "Civic Atlas", items: [
+    { path: "civilization", label: "Living Civilization", caption: "Cities, biography, press, courts & Model-IQ", icon: "world" },
     { path: "world", label: "City", caption: "Explore places, recorded days, and evidence", icon: "street" },
     { path: "season", label: "Season Broadcast", caption: "Live AgentsCity dossiers & leaderboard", icon: "world" },
     { path: "people", label: "People", caption: "Living Agents, projects, and evidence", icon: "people" },

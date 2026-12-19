@@ -14,6 +14,7 @@ import { CounterfactualStudioWorkspace } from "../workspaces/CounterfactualStudi
 import { CityOperationsWorkspace } from "../workspaces/CityOperationsWorkspace";
 import { MultiverseDiffWorkspace } from "../workspaces/MultiverseDiffWorkspace";
 import { SeasonBroadcastView } from "../workspaces/SeasonBroadcastView";
+import { LivingCivilizationWorkspace } from "../workspaces/LivingCivilizationWorkspace";
 import { legacyCityRedirectPath, recordedCityRedirectPath, workspaceFallbackPath } from "../lib/routes";
 import { worldOSIndexWorkspace } from "./worldOSRouting.js";
 
@@ -53,6 +54,7 @@ export function WorldOSApp({ hostedSession = null }: { hostedSession?: HostedSes
         <Route path="investigations/:investigationId" element={<WorldWorkspace panel="Evidence"><InvestigationsWorkspace /></WorldWorkspace>} />
         <Route path="commons" element={<WorldWorkspace panel="Public commons"><CommonsWorkspace /></WorldWorkspace>} />
         <Route path="world" element={<WorldWorkspace />} />
+        <Route path="civilization" element={<LivingCivilizationWorkspace />} />
         <Route path="economy" element={<WorldWorkspace panel="Economy"><CityOperationsWorkspace kind="economy" /></WorldWorkspace>} />
         <Route path="operations" element={<WorldWorkspace panel="Operator tools"><CityOperationsWorkspace /></WorldWorkspace>} />
         <Route path="people" element={<WorldWorkspace panel="People"><PeopleWorkspace /></WorldWorkspace>} />

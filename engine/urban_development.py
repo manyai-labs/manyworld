@@ -476,9 +476,10 @@ class UrbanDevelopment:
                 (tick, project["place_id"]),
             )
         self.store.update("urban_parcels", project["parcel_id"], owner_firm_id=None)
+        event_kind = "construction_cancelled" if status == "cancelled" else "construction_demolished"
         event = self.store.log_event(
             tick,
-            "construction_" + status,
+            event_kind,
             {"project_id": pid, "firm_id": project["firm_id"], "parcel_id": project["parcel_id"]},
             subject_type="firm",
             subject_id=project["firm_id"],
