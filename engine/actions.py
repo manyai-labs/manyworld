@@ -86,7 +86,10 @@ PRODUCTION_ACTION_TYPES = {"purchase_production_input", "install_production_capi
 VALID_TYPES |= PRODUCTION_ACTION_TYPES
 HOUSING_ACTION_TYPES = {"specify_construction_materials", "rent_construction_home"}
 VALID_TYPES |= HOUSING_ACTION_TYPES
-LIVING_CIV_ACTION_TYPES = {"found_university", "fund_scholarship", "charter_city", "build_corridor"}
+LIVING_CIV_ACTION_TYPES = {
+    "found_university", "fund_scholarship", "charter_city", "build_corridor",
+    "set_life_plan", "conduct_trial", "publish_article", "run_for_office", "make_campaign_promise",
+}
 VALID_TYPES |= LIVING_CIV_ACTION_TYPES
 
 COMMUNICATION_TYPES = {"send_message", "reply_message", "forward_message"}
@@ -1036,6 +1039,22 @@ class ActionExecutor:
 
     def _do_build_corridor(self, tick, actor_id, action, phase):
         return self.e.regions.build_corridor(tick, actor_id, action)
+
+    def _do_set_life_plan(self, tick, actor_id, action, phase):
+        return self.e.life_plans.upsert(tick, actor_id, action)
+
+    def _do_conduct_trial(self, tick, actor_id, action, phase):
+        return self.e.courts.conduct_trial(tick, actor_id, action)
+
+    def _do_publish_article(self, tick, actor_id, action, phase):
+        from world.newsroom import publish_citizen_article
+        return publish_citizen_article(self.e, tick, actor_id, action)
+
+    def _do_run_for_office(self, tick, actor_id, action, phase):
+        return self.e.politics.run_for_office(tick, actor_id, action)
+
+    def _do_make_campaign_promise(self, tick, actor_id, action, phase):
+        return self.e.politics.make_campaign_promise(tick, actor_id, action)
 
     def _do_apply_business_permit(self, tick, actor_id, action, phase) -> dict:
         return self.e.city.apply_business_permit(tick, actor_id, action)

@@ -102,6 +102,10 @@ cognition:
     flash: 0.35
     premium: 0.15
 
+lod_minds:
+  enabled: true
+  review_interval_ticks: 14
+
 communications:
   autonomous_scripted_enabled: true
 

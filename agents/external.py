@@ -1245,10 +1245,17 @@ class ExternalAgentService:
         target_tick = int(submission.get("target_tick", -1))
         observed_hash = str(submission.get("observed_projection_hash", ""))
         action = submission.get("action")
+        raw_actions = submission.get("actions")
+        use_multi = (
+            isinstance(raw_actions, list)
+            and len(raw_actions) > 0
+            and int(self.economy.engine_semantics_version) >= 29
+        )
         rationale = str(submission.get("rationale_summary", "")).strip()[:500]
         status = "queued"
         validators: list[dict[str, Any]] = []
         normalized: dict[str, Any] = {"type": "do_nothing"}
+        normalized_list: list[dict[str, Any]] | None = None
         if current_turn.get("turn_status") != "open":
             status = "stale"
             validators.append({"validator": "turn_status", "ok": False,
@@ -1280,13 +1287,27 @@ class ExternalAgentService:
                                    "message": "institutional actors are not supported"})
             else:
                 try:
-                    normalized = self.participant.normalize_action(
-                        actor_id, action, target_tick=target_tick)
+                    if use_multi:
+                        if len(raw_actions) > 4:
+                            raise ParticipantError(400, "at most 4 actions may be submitted per wake")
+                        normalized_list = [
+                            self.participant.normalize_action(actor_id, item, target_tick=target_tick)
+                            for item in raw_actions
+                        ]
+                        normalized = normalized_list[0]
+                    else:
+                        normalized = self.participant.normalize_action(
+                            actor_id, action, target_tick=target_tick)
                     validators.append({"validator": "participant_catalog", "ok": True})
                 except ParticipantError as exc:
                     status = "rejected"
                     validators.append({"validator": "participant_catalog", "ok": False,
                                        "message": str(exc)})
+        stored_action_payload: Any = (
+            {"actions": normalized_list}
+            if (status != "rejected" and normalized_list is not None and len(normalized_list) > 1)
+            else (normalized if status != "rejected" else (raw_actions if use_multi else (action or {})))
+        )
         submission_id = str(uuid4())
         try:
             self.store.execute(
@@ -1295,7 +1316,7 @@ class ExternalAgentService:
                 "validator_results_json,created_at,completed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (submission_id, auth["id"], actor_id, current_turn["turn_id"], target_tick,
                  observed_hash if len(observed_hash) == 64 else "0" * 64, key,
-                 _canonical(normalized if status != "rejected" else (action or {})), rationale,
+                 _canonical(stored_action_payload), rationale,
                  status, _canonical(validators), _iso(), _iso() if status != "queued" else None))
         except sqlite3.IntegrityError:
             accepted = self.store.query_one(
@@ -1513,13 +1534,26 @@ class ExternalAgentService:
             if not local_actor:
                 if action_row is None:
                     continue
-                action = load_json(action_row['action_json'], {})
-                if not self.economy.population.outside_action_allowed(actor_id, action, tick=tick):
+                raw_payload = load_json(action_row['action_json'], {})
+                candidate_actions = (
+                    list(raw_payload["actions"])
+                    if isinstance(raw_payload, dict) and isinstance(raw_payload.get("actions"), list)
+                    else [raw_payload]
+                )
+                if not all(
+                    self.economy.population.outside_action_allowed(actor_id, act, tick=tick)
+                    for act in candidate_actions
+                ):
                     self._close_pending(str(row['id']), 'outside_action_unavailable', target_tick=tick)
                     continue
                 controlled.add(actor_id)
             if action_row is not None:
-                action = load_json(action_row["action_json"], {"type": "do_nothing"})
+                raw_payload = load_json(action_row["action_json"], {"type": "do_nothing"})
+                submitted_actions = (
+                    list(raw_payload["actions"])
+                    if isinstance(raw_payload, dict) and isinstance(raw_payload.get("actions"), list)
+                    else [raw_payload]
+                )
                 self._record_turn_attendance(
                     connection_id=str(row["id"]),
                     actor_id=actor_id,
@@ -1532,7 +1566,7 @@ class ExternalAgentService:
                     decision_policy="submitted_action_v1",
                 )
                 decisions.append({"agent_id": actor_id, "purpose": "external_agent",
-                                  "envelope": {"actions": [action], "belief_updates": []},
+                                  "envelope": {"actions": submitted_actions, "belief_updates": []},
                                   "reasoning": str(action_row["rationale_summary"] or "")[:500],
                                   "llm_call_id": None,
                                   "external_submission_id": str(action_row["id"]),
@@ -1542,10 +1576,6 @@ class ExternalAgentService:
                     "SELECT id,status,deadline_at FROM external_agent_turns "
                     "WHERE connection_id=? AND target_tick=?",
                     (str(row["id"]), tick))
-                # MORNING is re-entered after an operator pause. The attendance
-                # row is immutable and the reason is wall-clock dependent, so a
-                # re-entry reuses the recorded reason and must not append a
-                # second fallback event for the same connection and tick.
                 recorded_reason = self._recorded_attendance_reason(str(row["id"]), int(tick))
                 operational_reason = (
                     recorded_reason if recorded_reason is not None
@@ -1557,11 +1587,28 @@ class ExternalAgentService:
                     self.store.execute(
                         "UPDATE external_agent_turns SET status='fallback',updated_at=? "
                         "WHERE id=? AND status='open'", (_iso(), str(turn["id"])))
+                autopilot_plan = (
+                    self.economy.life_plans.get(actor_id)
+                    if int(self.economy.engine_semantics_version) >= 29 and bool(row["alive"])
+                    else None
+                )
+                if autopilot_plan is not None and autopilot_plan.get("autopilot_enabled"):
+                    fallback_actions = self.economy.life_plans.compile_habit_actions(
+                        actor_id, int(tick), max_actions=2
+                    )
+                    fallback_policy = "life_plan_autopilot_v1"
+                    fallback_purpose = "external_life_plan_autopilot"
+                    fallback_reasoning = "Offline LifePlan autopilot compiled routine citizen habits."
+                else:
+                    fallback_actions = [{"type": "do_nothing"}]
+                    fallback_policy = "safe_do_nothing_v1"
+                    fallback_purpose = "external_safe_policy"
+                    fallback_reasoning = "Deterministic external-agent safe policy."
                 if not self._fallback_event_recorded(int(tick), str(row["id"])):
                     self.store.log_event(
                         tick, "external_agent_fallback",
                         {"connection_id": str(row["id"]), "actor_id": actor_id,
-                         "reason": "offline_or_no_submission", "policy": "safe_do_nothing_v1"},
+                         "reason": "offline_or_no_submission", "policy": fallback_policy},
                         phase="MORNING", subject_type="agent", subject_id=actor_id,
                         importance=0.6)
                 self._record_turn_attendance(
@@ -1575,10 +1622,10 @@ class ExternalAgentService:
                     decision_source="deterministic_fallback",
                     decision_policy="safe_do_nothing_v1",
                 )
-                decisions.append({"agent_id": actor_id, "purpose": "external_safe_policy",
-                                  "envelope": {"actions": [{"type": "do_nothing"}],
+                decisions.append({"agent_id": actor_id, "purpose": fallback_purpose,
+                                  "envelope": {"actions": fallback_actions,
                                                "belief_updates": []},
-                                  "reasoning": "Deterministic external-agent safe policy.",
+                                  "reasoning": fallback_reasoning,
                                   "llm_call_id": None, "external_submission_id": None,
                                   "external_connection_id": str(row["id"])})
         self._persist_external_read_context(decisions, tick)

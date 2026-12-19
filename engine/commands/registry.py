@@ -8,8 +8,9 @@ from pydantic import BaseModel, ValidationError as PydanticValidationError
 
 from .models import (ApplyBusinessPermit, ApplyConstructionPermit,
                      AttendCivicAppointment, BuildCorridor, CharterCity,
-                     ConstructBuilding, CancelUrbanConstruction, DemolishBuilding,
+                     ConductTrial, ConstructBuilding, CancelUrbanConstruction, DemolishBuilding,
                      FoundUniversity, FundScholarship, LivingCivConstructBuilding,
+                     MakeCampaignPromise, PublishArticle, RunForOffice, SetLifePlan,
 
                      BuyComputePlan, CancelComputePlan,
                      CancelConstruction, ContributeConstructionFunding,
@@ -151,6 +152,11 @@ LIVING_CIVILIZATION_MODELS = {
     "fund_scholarship": FundScholarship,
     "charter_city": CharterCity,
     "build_corridor": BuildCorridor,
+    "set_life_plan": SetLifePlan,
+    "conduct_trial": ConductTrial,
+    "publish_article": PublishArticle,
+    "run_for_office": RunForOffice,
+    "make_campaign_promise": MakeCampaignPromise,
 }
 
 

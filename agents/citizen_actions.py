@@ -103,6 +103,14 @@ _WORLD_ACTIONS: tuple[tuple[str, str, int], ...] = (
     ("request_legal_counsel", "legal", 29),
     ("respond_legal_counsel", "legal", 29),
     ("end_legal_counsel", "legal", 29),
+    ("set_life_plan", "cognition", 29),
+    ("conduct_trial", "legal", 29),
+    ("publish_article", "media", 29),
+    ("run_for_office", "politics", 29),
+    ("make_campaign_promise", "politics", 29),
+    ("sponsor_bill", "politics", 29),
+    ("cast_legislative_vote", "politics", 29),
+    ("lobby", "politics", 29),
 )
 
 _COMMONS_ACTIONS: tuple[tuple[str, str, bool], ...] = (

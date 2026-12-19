@@ -47,6 +47,8 @@ from .store import Store
 from .urban_development import UrbanDevelopment
 from .vc import VentureCapital
 from .wage_awards import WageAwards
+from .courts import CourtSystem
+from agents.life_plan import LifePlanService
 
 
 def wire_core_institutions(
@@ -178,6 +180,8 @@ def wire_civic_and_estate_services(economy: Any, config: dict) -> None:
     economy.legal_authority = LegalDecisionAuthority(economy)
     economy.urban = UrbanDevelopment(economy)
     economy.ballots = RecordedBallots(economy)
+    economy.courts = CourtSystem(economy)
+    economy.life_plans = LifePlanService(economy)
 
 
 def bind_cross_subsystem_hooks(economy: Any) -> None:

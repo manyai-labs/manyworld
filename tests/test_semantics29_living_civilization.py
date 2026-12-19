@@ -85,7 +85,7 @@ def test_semantics29_constants_legacy_boundary_and_hash_contract(founding_world)
     assert meta["engine_semantics_version"] == 29
 
     contract = verify_hash_contract(store)
-    assert contract["contract_id"] == "hash-contract-v15"
+    assert contract["contract_id"] == "hash-contract-v16"
     assert {"city_charters", "city_corridors", "education_scholarships"} <= set(
         contract["tables"]["authoritative"]
     )

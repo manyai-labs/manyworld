@@ -1,7 +1,7 @@
 """Pydantic models for Semantics 8 communication commands."""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
@@ -490,3 +490,61 @@ class BuildCorridor(CommandBase):
     destination_region_id: Annotated[StrictInt, Field(gt=0)]
     firm_id: Annotated[StrictInt, Field(gt=0)] | None = None
     request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")
+
+
+class SetLifePlan(CommandBase):
+    type: Literal["set_life_plan"]
+    career_goal: Literal[
+        "steady_work", "entrepreneur", "finance", "medicine",
+        "law", "journalism", "governance", "retired",
+    ] = "steady_work"
+    savings_target_bps: Annotated[StrictInt, Field(ge=0, le=10_000)] = 3000
+    invest_risk_tolerance: float = Field(default=0.35, ge=0.0, le=1.0)
+    education_target_major: Literal[
+        "medicine", "law", "engineering", "finance", "journalism", "governance"
+    ] | None = None
+    civic_priority: Literal[
+        "balanced", "health", "education", "growth", "justice", "civic"
+    ] = "balanced"
+    shopping_budget_cents: Annotated[StrictInt, Field(ge=0, le=100_000_000)] = 1500
+    autopilot_enabled: bool = True
+    review_interval_ticks: Annotated[StrictInt, Field(ge=1, le=365)] = 14
+    notes: str = Field(default="", max_length=500)
+
+
+class ConductTrial(CommandBase):
+    type: Literal["conduct_trial"]
+    matter_id: Annotated[StrictInt, Field(gt=0)]
+    outcome: Literal["claimant", "respondent", "dismissed"] | None = None
+    evidence_event_ids: list[Annotated[StrictInt, Field(gt=0)]] = Field(default_factory=list, max_length=32)
+    plaintiff_argument: str | None = Field(default=None, max_length=2000)
+    defense_argument: str | None = Field(default=None, max_length=2000)
+    judge_opinion: str | None = Field(default=None, max_length=2000)
+    remedy: dict[str, Any] | None = None
+
+
+class PublishArticle(CommandBase):
+    type: Literal["publish_article"]
+    headline: str = Field(min_length=4, max_length=200)
+    body: str = Field(min_length=12, max_length=2000)
+    source_event_ids: list[Annotated[StrictInt, Field(gt=0)]] = Field(min_length=1, max_length=16)
+    beat: Literal[
+        "general", "economy", "markets", "courts", "health", "education", "politics", "urban"
+    ] = "general"
+    outlet_id: Annotated[StrictInt, Field(gt=0)] | None = None
+    tone: float = Field(default=0.0, ge=-1.0, le=1.0)
+
+
+class RunForOffice(CommandBase):
+    type: Literal["run_for_office"]
+    chamber: Literal["house", "senate"] = "house"
+    party_id: Annotated[StrictInt, Field(gt=0)] | None = None
+    platform_summary: str = Field(default="", max_length=400)
+
+
+class MakeCampaignPromise(CommandBase):
+    type: Literal["make_campaign_promise"]
+    target_rule: str = Field(min_length=2, max_length=80)
+    direction: Literal["increase", "decrease", "enact", "oppose"]
+    summary: str = Field(min_length=4, max_length=300)
+    target_value: float | None = None

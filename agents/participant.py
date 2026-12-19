@@ -1075,6 +1075,141 @@ class ParticipantService:
                         "label": "Accept a proposed settlement",
                         "fields": [select("matter_id", "Court matter", m_opts)],
                     })
+                    items.append({
+                        "type": "conduct_trial",
+                        "label": "Convene a multi-turn adversarial court trial",
+                        "fields": [
+                            select("matter_id", "Court matter", m_opts),
+                            select("outcome", "Optional verdict", [
+                                {"value": "claimant", "label": "For Claimant"},
+                                {"value": "respondent", "label": "For Respondent"},
+                                {"value": "dismissed", "label": "Dismissed"},
+                            ], required=False),
+                            {"name": "evidence_event_ids", "label": "Evidence event IDs JSON list", "kind": "json", "required": False, "default": []},
+                            text("plaintiff_argument", "Plaintiff counsel argument", "", 2000, required=False),
+                            text("defense_argument", "Defense counsel argument", "", 2000, required=False),
+                            text("judge_opinion", "Judge written opinion", "", 2000, required=False),
+                            {"name": "remedy", "label": "Optional remedy JSON", "kind": "json", "required": False, "default": None},
+                        ],
+                    })
+            items.append({
+                "type": "set_life_plan",
+                "label": "Update your persistent LifePlan and offline autopilot",
+                "fields": [
+                    select("career_goal", "Career goal", [
+                        {"value": g, "label": g.replace("_", " ").title()}
+                        for g in ("steady_work", "entrepreneur", "finance", "medicine", "law", "journalism", "governance", "retired")
+                    ], required=False),
+                    number("savings_target_bps", "Savings target (bps)", 3000, 0),
+                    {"name": "invest_risk_tolerance", "label": "Investment risk tolerance (0..1)", "kind": "float", "required": False, "default": 0.35, "min": 0.0, "max": 1.0},
+                    select("education_target_major", "Target university major", [
+                        {"value": m, "label": m.title()}
+                        for m in ("medicine", "law", "engineering", "finance", "journalism", "governance")
+                    ], required=False),
+                    select("civic_priority", "Civic priority", [
+                        {"value": p, "label": p.title()}
+                        for p in ("balanced", "health", "education", "growth", "justice", "civic")
+                    ], required=False),
+                    number("shopping_budget_cents", "Daily shopping budget (cents)", 1500, 0),
+                    {"name": "autopilot_enabled", "label": "Enable offline autopilot", "kind": "number", "required": False, "default": True},
+                    number("review_interval_ticks", "Strategic review interval (ticks)", 14, 1),
+                    text("notes", "Personal notes", "", 500, required=False),
+                ],
+            })
+            outlets = list(
+                self.config.get("outlets") or [
+                    {"id": 1, "name": "The Ledger"},
+                    {"id": 2, "name": "Commons Dispatch"},
+                ]
+            )
+            items.append({
+                "type": "publish_article",
+                "label": "Publish a citation-backed newspaper article",
+                "fields": [
+                    text("headline", "Headline", "", 200),
+                    text("body", "Article body", "", 2000),
+                    {"name": "source_event_ids", "label": "Cited event IDs JSON list", "kind": "json", "required": True, "default": []},
+                    select("beat", "Beat", [
+                        {"value": b, "label": b.title()}
+                        for b in ("general", "economy", "markets", "courts", "health", "education", "politics", "urban")
+                    ], required=False),
+                    select("outlet_id", "Outlet", [{"value": o["id"], "label": o["name"]} for o in outlets], required=False),
+                    {"name": "tone", "label": "Tone (-1..1)", "kind": "float", "required": False, "default": 0.0, "min": -1.0, "max": 1.0},
+                ],
+            })
+            if self.ctx.e.politics.enabled:
+                parties = [dict(r) for r in self.store.query("SELECT id, name FROM political_parties ORDER BY id")]
+                legislator_row = self.ctx.e.politics._legislator_for_agent(agent_id)
+                if legislator_row is None:
+                    items.append({
+                        "type": "run_for_office",
+                        "label": "Run for a seat in the city legislature",
+                        "fields": [
+                            select("chamber", "Chamber", [
+                                {"value": "house", "label": "House"},
+                                {"value": "senate", "label": "Senate"},
+                            ], required=False),
+                            select("party_id", "Political party", [{"value": p["id"], "label": p["name"]} for p in parties], required=False),
+                            text("platform_summary", "Platform summary", "", 400, required=False),
+                        ],
+                    })
+                else:
+                    items.append({
+                        "type": "sponsor_bill",
+                        "label": "Sponsor a new legislative bill",
+                        "fields": [
+                            text("title", "Bill title", "", 160),
+                            text("topic", "Topic", "civic", 60, required=False),
+                            text("summary", "Bill summary", "", 1000, required=False),
+                            {"name": "policy_changes", "label": "Policy changes JSON", "kind": "json", "required": True, "default": {}},
+                        ],
+                    })
+                    votable_bills = [dict(r) for r in self.store.query(
+                        "SELECT id, title, status FROM bills WHERE status IN ('floor_house','floor_senate') ORDER BY id DESC LIMIT 20"
+                    )]
+                    if votable_bills:
+                        items.append({
+                            "type": "cast_legislative_vote",
+                            "label": "Cast a floor vote on an active bill",
+                            "fields": [
+                                select("bill_id", "Bill", [{"value": b["id"], "label": f"#{b['id']} {b['title']}"} for b in votable_bills]),
+                                select("vote", "Vote", [
+                                    {"value": "yes", "label": "Yes"},
+                                    {"value": "no", "label": "No"},
+                                    {"value": "abstain", "label": "Abstain"},
+                                ]),
+                            ],
+                        })
+                items.append({
+                    "type": "make_campaign_promise",
+                    "label": "Make a verifiable campaign or policy promise",
+                    "fields": [
+                        select("target_rule", "Policy rule", [
+                            {"value": r, "label": r}
+                            for r in sorted(self.ctx.e.politics._allowed_policy_rules())
+                        ]),
+                        select("direction", "Direction", [
+                            {"value": d, "label": d.title()}
+                            for d in ("increase", "decrease", "enact", "oppose")
+                        ]),
+                        text("summary", "Promise summary", "", 300),
+                        {"name": "target_value", "label": "Optional target numeric value", "kind": "float", "required": False, "default": None},
+                    ],
+                })
+                items.append({
+                    "type": "lobby",
+                    "label": "Fund disclosed civic lobbying on a policy issue",
+                    "fields": [
+                        select("sponsor_type", "Sponsor type", [
+                            {"value": "agent", "label": "Self"},
+                            {"value": "firm", "label": "My Firm"},
+                        ], required=False),
+                        number("sponsor_id", "Sponsor ID", int(agent_id), 1),
+                        number("amount_cents", "Amount (cents)", 1000, 1),
+                        text("position", "Position", "support", 40, required=False),
+                        text("activity_type", "Activity type", "advocacy", 60, required=False),
+                    ],
+                })
 
         for ballot in (self.ctx.e.ballots.upcoming_choices(agent_id, eval_tick)
                        if self.config.get("recorded_voting") else []):
