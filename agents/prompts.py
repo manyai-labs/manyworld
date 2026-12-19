@@ -417,6 +417,8 @@ class ContextBuilder:
             ctx["education"] = self.e.education.decision_context(int(agent_row["id"]), tick)
         if self.engine_semantics_version >= 23:
             ctx["production_network"] = self.e.production_network.decision_context(int(agent_row["id"]), tick)
+        if self.engine_semantics_version >= 29 and agent_row["kind"] == "citizen":
+            ctx["living_civilization"] = self._living_civilization_context(agent_row, tick)
         entrepreneurship = self.config.get("entrepreneurship", {})
         if (
             bool(entrepreneurship.get("enabled", False))
@@ -849,6 +851,175 @@ class ContextBuilder:
             if legal_work["eligible_actions"]:
                 context["legal_work"] = legal_work
         return context
+
+    def _living_civilization_context(self, agent_row, tick: int) -> dict:
+        """Read-only deterministic summary of Semantics 29 Living Civilization opportunities."""
+        from engine.education import UNIVERSITY_MAJORS
+        from engine.urban_development import LIVING_CIV_CATALOG
+
+        aid = int(agent_row["id"])
+        region_id = int(agent_row["region_id"] or 1)
+        role = str(agent_row["role"] or "")
+        occ = str(agent_row["occupation"] or "").lower()
+
+        life_plan = self.e.life_plans.get(aid)
+        compact_plan = (
+            {
+                "career_goal": life_plan["career_goal"],
+                "education_target_major": life_plan["education_target_major"],
+                "civic_priority": life_plan["civic_priority"],
+                "savings_target_bps": life_plan["savings_target_bps"],
+                "autopilot_enabled": bool(life_plan["autopilot_enabled"]),
+                "updated_tick": life_plan["updated_tick"],
+            }
+            if life_plan is not None
+            else None
+        )
+
+        # Open urban parcels in the citizen's region + S29 templates.
+        open_parcels = [
+            {
+                "parcel_id": int(r["id"]),
+                "zone_key": str(r["zone_key"]),
+                "x": round(float(r["x"]), 3),
+                "y": round(float(r["y"]), 3),
+            }
+            for r in self.store.query(
+                "SELECT id, zone_key, x, y FROM urban_parcels "
+                "WHERE region_id=? AND owner_firm_id IS NULL AND blocked=0 ORDER BY id LIMIT 4",
+                (region_id,),
+            )
+        ] if self.e.urban.enabled else []
+        urban_templates = [
+            {
+                "template_key": str(spec["template_key"]),
+                "cost_cents": int(spec["cost_cents"]),
+                "capacity": int(spec["capacity"]),
+                "zone_key": str(spec["zone_key"]),
+            }
+            for spec in LIVING_CIV_CATALOG
+        ] if self.e.urban.enabled else []
+
+        # Open universities & degree majors.
+        universities = [
+            {
+                "program_id": int(r["id"]),
+                "school_key": str(r["school_key"]),
+                "curriculum_key": str(r["curriculum_key"]),
+                "seats": int(r["seats"]),
+                "fee_per_session_cents": int(r["fee_per_session_cents"]),
+            }
+            for r in self.store.query(
+                "SELECT p.id, s.school_key, c.curriculum_key, p.seats, p.fee_per_session_cents "
+                "FROM education_programs p "
+                "JOIN education_schools s ON s.id=p.school_id "
+                "JOIN education_curricula c ON c.id=p.curriculum_id "
+                "WHERE s.closed_tick IS NULL ORDER BY p.id LIMIT 5"
+            )
+        ] if self.e.education.enabled else []
+
+        # Chartered cities and effective charter/corridor costs.
+        cities = [
+            {
+                "region_id": int(r["id"]),
+                "region_key": str(r["region_key"]),
+                "name": str(r["name"]),
+                "x": round(float(r["x"] or 0.0), 3),
+                "y": round(float(r["y"] or 0.0), 3),
+            }
+            for r in self.store.query("SELECT id, region_key, name, x, y FROM regions ORDER BY id LIMIT 8")
+        ]
+        charter_cost = self.e.regions._effective_policy_cost_cents(
+            "city_charter_cost_cents", self.e.regions.city_charter_cost_cents
+        )
+        corridor_cost = self.e.regions._effective_policy_cost_cents(
+            "corridor_cost_cents", self.e.regions.corridor_cost_cents
+        )
+
+        # Open legal matters where this citizen can convene conduct_trial.
+        is_legal_actor = role in DECISION_ROLES or occ == "lawyer" or role == "lawyer"
+        if is_legal_actor:
+            trial_rows = self.store.query(
+                "SELECT id, claim_type, status FROM legal_matters "
+                "WHERE status IN ('filed','hearing','settlement_offered') ORDER BY id LIMIT 5"
+            )
+        else:
+            trial_rows = self.store.query(
+                "SELECT id, claim_type, status FROM legal_matters "
+                "WHERE status IN ('filed','hearing','settlement_offered') "
+                "AND ((claimant_type='agent' AND claimant_id=?) OR (respondent_type='agent' AND respondent_id=?)) "
+                "ORDER BY id LIMIT 5",
+                (aid, aid),
+            )
+        open_trials = [
+            {"matter_id": int(r["id"]), "claim_type": str(r["claim_type"]), "status": str(r["status"])}
+            for r in trial_rows
+        ]
+
+        # Recent public events usable as source_event_ids for publish_article + outlets.
+        recent_events = [
+            {"event_id": int(r["id"]), "tick": int(r["tick"]), "kind": str(r["kind"])}
+            for r in self.store.query(
+                "SELECT id, tick, kind FROM events WHERE tick<=? ORDER BY id DESC LIMIT 5",
+                (tick,),
+            )
+        ]
+        configured_outlets = list(
+            self.config.get("outlets")
+            or [
+                {"id": 1, "name": "The Daily Ledger"},
+                {"id": 2, "name": "Market Wire"},
+                {"id": 3, "name": "Civic Chronicle"},
+            ]
+        )
+        outlets = [
+            {"outlet_id": int(o["id"]), "name": str(o.get("name", f"Outlet {o['id']}"))}
+            for o in configured_outlets[:4]
+            if isinstance(o, dict) and o.get("id") is not None
+        ]
+
+        # Political office, parties, policy rules, and citizen's open promises.
+        leg = self.store.query_one(
+            "SELECT id, chamber, seat_number FROM legislators WHERE agent_id=? AND active=1 LIMIT 1",
+            (aid,),
+        )
+        parties = [
+            {"party_id": int(r["id"]), "name": str(r["name"])}
+            for r in self.store.query("SELECT id, name FROM political_parties ORDER BY id LIMIT 4")
+        ] if self.e.politics.enabled else []
+        promises = [
+            {
+                "promise_key": str(r["promise_key"]),
+                "target_rule": str(r["target_rule"]),
+                "direction": str(r["direction"]),
+                "status": str(r["status"]),
+            }
+            for r in self.store.query(
+                "SELECT promise_key, target_rule, direction, status FROM political_promises "
+                "WHERE agent_id=? ORDER BY id DESC LIMIT 4",
+                (aid,),
+            )
+        ]
+
+        return {
+            "life_plan": compact_plan,
+            "urban": {"open_parcels": open_parcels, "templates": urban_templates},
+            "universities": {"open_programs": universities, "majors": sorted(UNIVERSITY_MAJORS)},
+            "cities": {
+                "regions": cities,
+                "charter_cost_cents": charter_cost,
+                "corridor_cost_cents": corridor_cost,
+            },
+            "open_trials": open_trials,
+            "press": {"recent_source_events": recent_events, "outlets": outlets},
+            "politics": {
+                "is_legislator": leg is not None,
+                "chamber": str(leg["chamber"]) if leg is not None else None,
+                "parties": parties,
+                "policy_rules": sorted(self.e.politics._allowed_policy_rules()) if self.e.politics.enabled else [],
+                "my_promises": promises,
+            },
+        }
 
     def _legal_work(self, a, tick: int) -> dict:
         """Expose unresolved, actor-authorized legal work from durable events."""
