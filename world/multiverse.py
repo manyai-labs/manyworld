@@ -51,6 +51,10 @@ ALLOWED_POLICY_OVERRIDES: dict[str, dict[str, type | tuple[type, ...]]] = {
     "banks": {
         "reserve_requirement_bps": int,
     },
+    "health": {
+        "coverage_bps": int,
+        "premium_cents": int,
+    },
     "llm": {
         "default_route": str,
     },
