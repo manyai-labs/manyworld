@@ -31,6 +31,7 @@ from .credit import Bank
 from .firms import Firms
 from .ledger import Ledger, Leg, SYS_MEDICAL, SYS_GOV
 from .keyed_random import daily_draw, demographic_draw, person_key, stable_key
+from .semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
 from .store import Store
 
 OUTSIDE_LIFE_POLICY = "age_exogenous_health_no_local_services_v1"
@@ -303,23 +304,39 @@ class Lifecycle:
         elif health == "sick":
             self._charge_medical(tick, agent_id)
             roll = self._draw(tick, agent_id, "sick_transition")
-            if roll < self.p["sick_to_critical_per_tick"]:
+            care = (
+                self._regional_healthcare_protection(a["region_id"])
+                if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION and local
+                else 0.0
+            )
+            sick_to_crit = float(self.p["sick_to_critical_per_tick"]) * (1.0 - 0.60 * care)
+            sick_rec = min(0.95 - sick_to_crit, float(self.p["sick_recovery_per_tick"]) * (1.0 + 0.50 * care))
+            care_payload = {"healthcare_coverage": round(care, 4)} if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION else {}
+            if roll < sick_to_crit:
                 self.store.update("agents", agent_id, health="critical")
-                self.store.log_event(tick, "illness_critical", {"agent_id": agent_id, **evidence},
+                self.store.log_event(tick, "illness_critical", {"agent_id": agent_id, **evidence, **care_payload},
                                      phase="NIGHT_CLOSE", subject_type="agent",
                                      subject_id=agent_id, importance=2.5)
-            elif roll < self.p["sick_to_critical_per_tick"] + self.p["sick_recovery_per_tick"]:
+            elif roll < sick_to_crit + sick_rec:
                 self.store.update("agents", agent_id, health="healthy", sick_since_tick=None)
-                self.store.log_event(tick, "recovery", {"agent_id": agent_id, **evidence},
+                self.store.log_event(tick, "recovery", {"agent_id": agent_id, **evidence, **care_payload},
                                      phase="NIGHT_CLOSE", subject_type="agent", subject_id=agent_id)
         elif health == "critical":
             self._charge_medical(tick, agent_id, multiplier=3)
             roll = self._draw(tick, agent_id, "critical_transition")
-            if roll < self.p["critical_death_per_tick"]:
+            care = (
+                self._regional_healthcare_protection(a["region_id"])
+                if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION and local
+                else 0.0
+            )
+            crit_death = float(self.p["critical_death_per_tick"]) * (1.0 - 0.65 * care)
+            crit_rec = min(0.95 - crit_death, float(self.p["critical_recovery_per_tick"]) * (1.0 + 0.40 * care))
+            care_payload = {"healthcare_coverage": round(care, 4)} if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION else {}
+            if roll < crit_death:
                 self.settle_death(tick, agent_id, cause="illness")
-            elif roll < self.p["critical_death_per_tick"] + self.p["critical_recovery_per_tick"]:
+            elif roll < crit_death + crit_rec:
                 self.store.update("agents", agent_id, health="healthy", sick_since_tick=None)
-                self.store.log_event(tick, "recovery", {"agent_id": agent_id, **evidence},
+                self.store.log_event(tick, "recovery", {"agent_id": agent_id, **evidence, **care_payload},
                                      phase="NIGHT_CLOSE", subject_type="agent", subject_id=agent_id)
 
     def _is_local(self, tick: int, agent_id: int) -> bool:
@@ -335,7 +352,12 @@ class Lifecycle:
         currency = str(self.store.scalar(
             "SELECT currency_code FROM accounts WHERE id=?", (acct,), default="USD") or "USD")
         # Provider: an open hospital firm earns the fee (R17); else the sink.
-        provider = self._hospital_account(currency) or self.ledger.system_account(
+        patient_region = (
+            self.store.scalar("SELECT region_id FROM agents WHERE id=?", (agent_id,))
+            if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+            else None
+        )
+        provider = self._hospital_account(currency, region_id=patient_region) or self.ledger.system_account(
             SYS_MEDICAL, currency_code=currency)
         # Insurance covers coverage_bps of the bill, limited by insurer cash.
         covered = 0
@@ -361,8 +383,95 @@ class Lifecycle:
         self.ledger.transfer(tick, acct, provider, pay, kind="medical_cost",
                              memo=f"medical out-of-pocket agent {agent_id}")
 
-    # ── health economy plumbing (R17) ────────────────────────────────────────
-    def _hospital_account(self, currency: str = "USD") -> Optional[int]:
+    # ── health economy plumbing (R17 & Semantics 29 hospital-mortality care) ─
+    def _regional_healthcare_protection(self, region_id: Optional[int]) -> float:
+        """Compute deterministic [0.0, 1.0] regional care coverage from hospitals & staff."""
+        if region_id is None:
+            hospital_firms = self.store.query(
+                "SELECT id FROM firms WHERE sector='health' AND status<>'bankrupt' ORDER BY id"
+            )
+            bed_capacity = int(self.store.scalar(
+                "SELECT COALESCE(SUM(capacity), 0) FROM places "
+                "WHERE active=1 AND metadata_json LIKE '%\"building_type\":\"hospital\"%'",
+                default=0,
+            ))
+            sick_patients = int(self.store.scalar(
+                "SELECT COUNT(*) FROM agents WHERE alive=1 AND health IN ('sick','critical')",
+                default=0,
+            ))
+        else:
+            rid = int(region_id)
+            hospital_firms = self.store.query(
+                "SELECT id FROM firms WHERE sector='health' AND status<>'bankrupt' AND region_id=? ORDER BY id",
+                (rid,),
+            )
+            bed_capacity = int(self.store.scalar(
+                "SELECT COALESCE(SUM(capacity), 0) FROM places "
+                "WHERE active=1 AND region_id=? AND metadata_json LIKE '%\"building_type\":\"hospital\"%'",
+                (rid,),
+                default=0,
+            ))
+            sick_patients = int(self.store.scalar(
+                "SELECT COUNT(*) FROM agents WHERE alive=1 AND region_id=? AND health IN ('sick','critical')",
+                (rid,),
+                default=0,
+            ))
+        firm_ids = [int(r["id"]) for r in hospital_firms]
+        # Completed hospital buildings owned by any firm also contribute beds & staff.
+        if region_id is not None:
+            building_firm_rows = self.store.query(
+                "SELECT DISTINCT owner_id FROM places WHERE active=1 "
+                "AND metadata_json LIKE '%\"building_type\":\"hospital\"%' "
+                "AND owner_type='firm' AND region_id=?",
+                (int(region_id),),
+            )
+        else:
+            building_firm_rows = self.store.query(
+                "SELECT DISTINCT owner_id FROM places WHERE active=1 "
+                "AND metadata_json LIKE '%\"building_type\":\"hospital\"%' AND owner_type='firm'"
+            )
+        for row in building_firm_rows:
+            fid = int(row["owner_id"])
+            if fid not in firm_ids:
+                firm_ids.append(fid)
+        if not firm_ids and bed_capacity <= 0:
+            return 0.0
+        # Open health firms provide baseline clinic capacity (8 beds each) even before a dedicated hospital tower.
+        effective_beds = max(bed_capacity, len(firm_ids) * 8)
+        staff_capacity = 0.0
+        if firm_ids:
+            placeholders = ",".join("?" for _ in firm_ids)
+            staff_rows = self.store.query(
+                f"SELECT e.agent_id, EXISTS("
+                f"  SELECT 1 FROM education_credentials ec "
+                f"  JOIN education_curricula c ON c.id=ec.curriculum_id "
+                f"  WHERE ec.student_id=e.agent_id AND c.curriculum_key='major_medicine'"
+                f") AS has_md, "
+                f"COALESCE((SELECT level FROM agent_skills s WHERE s.agent_id=e.agent_id AND s.skill_key='labor'), 0) AS labor_lvl "
+                f"FROM employments e JOIN agents a ON a.id=e.agent_id "
+                f"WHERE e.firm_id IN ({placeholders}) AND e.status='active' AND a.alive=1 AND a.health='healthy'",
+                tuple(firm_ids),
+            )
+            for row in staff_rows:
+                if bool(row["has_md"]):
+                    staff_capacity += 6.0
+                else:
+                    staff_capacity += 3.0 + 0.5 * min(5, int(row["labor_lvl"] or 0))
+        if staff_capacity <= 0.0:
+            # Unstaffed clinic building provides minimal triage only (10% max).
+            return min(0.10, effective_beds / max(1, sick_patients) * 0.10) if effective_beds > 0 else 0.0
+        care_slots = min(float(effective_beds), staff_capacity)
+        return max(0.0, min(1.0, care_slots / float(max(1, sick_patients))))
+
+    def _hospital_account(self, currency: str = "USD", *, region_id: Optional[int] = None) -> Optional[int]:
+        if region_id is not None:
+            local_acct = self.store.scalar(
+                "SELECT account_id FROM firms WHERE sector='health' AND status<>'bankrupt' "
+                "AND currency_code=? AND region_id=? ORDER BY id LIMIT 1",
+                (currency, int(region_id)),
+            )
+            if local_acct is not None:
+                return int(local_acct)
         v = self.store.scalar(
             "SELECT account_id FROM firms WHERE sector='health' AND status<>'bankrupt' "
             "AND currency_code=? ORDER BY id LIMIT 1", (currency,))

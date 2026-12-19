@@ -224,4 +224,6 @@ def bind_cross_subsystem_hooks(economy: Any) -> None:
     economy.gov.ballots = economy.ballots
     economy.politics.ballots = economy.ballots
     economy.politics.economy = economy
+    economy.regions.economy = economy
+    economy.lifecycle.economy = economy
     economy.constitutional_sandbox.sync_active_revisions(economy.store, economy)

@@ -13,7 +13,9 @@ from typing import Any, Mapping
 
 from .semantics import (
     EDUCATION_SEMANTICS_VERSION,
+    FROZEN_LEGACY_MAX_SEMANTICS_VERSION,
     LEGACY_ENGINE_SEMANTICS_VERSION,
+    LIVING_CIVILIZATION_SEMANTICS_VERSION,
     MIN_ENGINE_SEMANTICS_VERSION,
     UnsupportedEngineSemantics,
     is_kernel_v2,
@@ -21,8 +23,10 @@ from .semantics import (
 )
 
 LEGACY_SEMANTICS_BOUNDARY = "legacy/semantics-1-20"
+FROZEN_PRE_CIV_BOUNDARY = "legacy/semantics-1-28"
 LEGACY_MIN_SEMANTICS_VERSION = MIN_ENGINE_SEMANTICS_VERSION
 LEGACY_MAX_SEMANTICS_VERSION = LEGACY_ENGINE_SEMANTICS_VERSION
+FROZEN_MAX_SEMANTICS_VERSION = FROZEN_LEGACY_MAX_SEMANTICS_VERSION
 
 
 def is_legacy_semantics_config(config: Mapping[str, Any] | None) -> bool:
@@ -31,6 +35,16 @@ def is_legacy_semantics_config(config: Mapping[str, Any] | None) -> bool:
         return False
     raw = (config or {}).get("engine_semantics_version")
     return raw is None or validate_engine_semantics_version(raw) <= LEGACY_MAX_SEMANTICS_VERSION
+
+
+def is_frozen_pre_civilization_semantics(config: Mapping[str, Any] | None) -> bool:
+    """Return True when ``config`` targets frozen Semantics 1-28 replay contracts."""
+    if not isinstance(config, Mapping):
+        return True
+    raw = config.get("engine_semantics_version")
+    if raw is None:
+        return True
+    return validate_engine_semantics_version(raw) <= FROZEN_MAX_SEMANTICS_VERSION
 
 
 def resolve_legacy_semantics_version(
@@ -63,15 +77,22 @@ def legacy_replay_metadata(config: Mapping[str, Any]) -> dict[str, Any]:
     """Return diagnostic metadata identifying the replay compatibility boundary."""
     v2 = is_kernel_v2(config)
     raw = config.get("engine_semantics_version")
-    prospective = raw is not None and validate_engine_semantics_version(raw) >= EDUCATION_SEMANTICS_VERSION
+    parsed = validate_engine_semantics_version(raw) if raw is not None else None
+    living_civ = parsed is not None and parsed >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+    prospective = parsed is not None and parsed >= EDUCATION_SEMANTICS_VERSION
+    if living_civ and v2:
+        boundary = "living-civilization-v1"
+    elif v2:
+        boundary = "kernel-v2"
+    elif prospective:
+        boundary = f"prospective/semantics-{parsed}"
+    else:
+        boundary = LEGACY_SEMANTICS_BOUNDARY
     return {
-        "boundary": "kernel-v2" if v2 else f"prospective/semantics-{validate_engine_semantics_version(raw)}" if prospective else LEGACY_SEMANTICS_BOUNDARY,
+        "boundary": boundary,
+        "frozen_replay_only": bool(parsed is None or parsed <= FROZEN_MAX_SEMANTICS_VERSION),
         "kernel_version": 2 if v2 else 1,
-        "engine_semantics_version": (
-            validate_engine_semantics_version(config["engine_semantics_version"])
-            if "engine_semantics_version" in config and config["engine_semantics_version"] is not None
-            else None
-        ),
+        "engine_semantics_version": parsed,
     }
 
 

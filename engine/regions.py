@@ -5,9 +5,10 @@ import json
 import random
 from typing import Any
 
-from .ledger import (Leg, Ledger, SYS_COMMODITY, SYS_EXTERNAL, SYS_GOV,
-                     SYS_HOUSING, SYS_INFLOW, SYS_LOSS, SYS_MEDICAL)
+from .ledger import (Leg, Ledger, SYS_COMMODITY, SYS_CONSTRUCTION, SYS_EXTERNAL,
+                     SYS_GOV, SYS_HOUSING, SYS_INFLOW, SYS_LOSS, SYS_MEDICAL)
 from .legal import LegalInstitution
+from .semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
 from .store import Store
 from .business_control import operating_surface
 from .local_participation import is_local
@@ -65,6 +66,11 @@ class RegionalEconomy:
             stored_config.get("engine_semantics_version", 2)
             if engine_semantics_version is None else engine_semantics_version)
         self.world_state: Any = None
+        self.economy: Any = None
+        self.city_charter_cost_cents = max(
+            0, int(self.config.get("city_charter_cost_cents", 250_000)))
+        self.corridor_cost_cents = max(
+            0, int(self.config.get("corridor_cost_cents", 150_000)))
 
     def initialize(self, tick: int = 0) -> None:
         if not self.enabled or self.store.query_one("SELECT 1 FROM regions LIMIT 1"):
@@ -96,7 +102,20 @@ class RegionalEconomy:
 
     def primary_region_id(self) -> int | None:
         value = self.store.scalar("SELECT id FROM regions WHERE region_key='northstar' LIMIT 1")
-        return int(value) if value is not None else None
+        if value is not None:
+            return int(value)
+        first = self.store.scalar("SELECT id FROM regions ORDER BY id LIMIT 1")
+        return int(first) if first is not None else None
+
+    def active_corridor(self, region_a: int, region_b: int) -> dict[str, Any] | None:
+        lo, hi = (int(region_a), int(region_b)) if int(region_a) < int(region_b) else (int(region_b), int(region_a))
+        if lo == hi:
+            return None
+        row = self.store.query_one(
+            "SELECT * FROM city_corridors WHERE origin_region_id=? AND destination_region_id=? AND status='active'",
+            (lo, hi),
+        )
+        return dict(row) if row else None
 
     def region_for_bank_index(self, index: int) -> int | None:
         rows = self.store.query("SELECT id FROM regions ORDER BY id")
@@ -516,7 +535,11 @@ class RegionalEconomy:
                 1_000_000,
                 ((destination_wage - home_wage) * 10_000) // max(1, home_wage),
             )
-            if gain_bps < self.migration_wage_gain_bps:
+            min_gain = self.migration_wage_gain_bps
+            if (self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+                    and self.active_corridor(origin_id, destination_id) is not None):
+                min_gain = min_gain // 2
+            if gain_bps < min_gain:
                 continue
             options.append({
                 "destination_region_id": destination_id,
@@ -667,6 +690,12 @@ class RegionalEconomy:
             if quantity <= 0:
                 continue
             invoice = quantity * unit_invoice
+            transit_ticks = self.trade_transit_ticks
+            if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+                corridor = self.active_corridor(int(exporter["region_id"]), int(row["importer_region_id"]))
+                if corridor is not None:
+                    discount_bps = int(corridor.get("transit_discount_bps", 5000))
+                    transit_ticks = max(1, (transit_ticks * (10_000 - discount_bps)) // 10_000)
             action = {
                 "type": "create_trade_shipment",
                 "exporter_firm_id": int(exporter_firm_id),
@@ -677,7 +706,7 @@ class RegionalEconomy:
                 "invoice_currency": importer_currency,
                 "tariff_cents": 0,
                 "transport_cents": 0,
-                "transit_ticks": self.trade_transit_ticks,
+                "transit_ticks": transit_ticks,
             }
             opportunities.append({
                 "exporter_firm_id": int(exporter_firm_id),
@@ -1020,15 +1049,300 @@ class RegionalEconomy:
                 "old_tier": old, "new_tier": new, "score": score}, phase="NIGHT_CLOSE",
                 subject_type="agent", subject_id=int(row["id"]), importance=1.0)
 
+    # ------------------------------------------------------------------ Semantics 29 multi-city growth
+    def charter_city(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        """Found a new connected city/region organically during a live run (Semantics 29+)."""
+        if self.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "charter_city requires Semantics 29"}
+        if not self.enabled:
+            return {"ok": False, "reason": "regional economy disabled"}
+        actor = self.store.query_one("SELECT * FROM agents WHERE id=?", (actor_id,))
+        if not actor or not actor["alive"]:
+            return {"ok": False, "reason": "living founder required"}
+        request_key = str(data["request_key"]).strip()
+        prior = self.store.query_one(
+            "SELECT * FROM city_charters WHERE founder_agent_id=? AND request_key=?",
+            (actor_id, request_key),
+        )
+        if prior:
+            return {
+                "ok": True,
+                "region_id": int(prior["region_id"]),
+                "charter_id": int(prior["id"]),
+                "region_key": str(prior["region_key"]),
+                "name": str(prior["name"]),
+                "currency_code": str(prior["currency_code"]),
+                "idempotent_retry": True,
+            }
+        region_key = str(data["region_key"]).strip().lower()
+        name = str(data["name"]).strip()
+        if self.store.query_one("SELECT 1 FROM regions WHERE region_key=?", (region_key,)):
+            return {"ok": False, "reason": f"city key {region_key!r} already exists"}
+        x = float(data["x"])
+        y = float(data["y"])
+        for existing in self.store.query("SELECT x, y FROM regions"):
+            dx = x - float(existing["x"] or 0.0)
+            dy = y - float(existing["y"] or 0.0)
+            if (dx * dx + dy * dy) < (0.08 * 0.08):
+                return {"ok": False, "reason": "new city coordinates are too close to an existing city"}
+        origin_region_id = int(actor["region_id"]) if actor["region_id"] is not None else self.primary_region_id()
+        firm_id = data.get("firm_id")
+        if firm_id is not None:
+            firm = self.store.query_one("SELECT * FROM firms WHERE id=?", (int(firm_id),))
+            if not firm or firm["status"] not in ("private", "listed"):
+                return {"ok": False, "reason": "active funding firm required"}
+            if firm["founder_agent_id"] != actor_id and not self.legal.controls(actor_id, "firm", int(firm_id)):
+                return {"ok": False, "reason": "actor does not control funding firm"}
+            source_acct = int(firm["account_id"])
+            funding_firm_id = int(firm_id)
+        else:
+            source_acct = int(actor["checking_account_id"] or 0)
+            funding_firm_id = None
+        acct_row = self.store.query_one("SELECT * FROM accounts WHERE id=?", (source_acct,))
+        if not acct_row:
+            return {"ok": False, "reason": "valid funding account required"}
+        source_currency = str(acct_row["currency_code"] or "USD").upper()
+        city_currency = str(data.get("currency_code") or source_currency).upper()
+        cost = int(self.city_charter_cost_cents)
+        if cost > 0 and self.ledger.balance(source_acct) < cost:
+            return {"ok": False, "reason": "insufficient funds for city charter"}
+        specialization = list(data.get("specialization") or ["services"])
+        with self.store.savepoint("charter_city"):
+            gov_acct = self.ledger.ensure_system_account(SYS_GOV, currency_code=source_currency)
+            txn_id = (
+                self.ledger.transfer(
+                    tick, source_acct, gov_acct, cost,
+                    kind="city_charter_fee", memo=f"charter city {region_key}",
+                )
+                if cost > 0 else None
+            )
+            region_id = self.store.insert(
+                "regions",
+                region_key=region_key,
+                name=name,
+                currency_code=city_currency,
+                population_target=60,
+                specialization_json=json.dumps(specialization),
+                x=x,
+                y=y,
+                legal_ruleset="northstar-us-inspired-1.0",
+                created_tick=tick,
+            )
+            if not self.store.query_one("SELECT 1 FROM currencies WHERE code=?", (city_currency,)):
+                self.store.insert(
+                    "currencies",
+                    code=city_currency,
+                    name=f"{name} currency",
+                    minor_unit=2,
+                    numeraire_rate_ppm=1_000_000,
+                    issuer_region_id=region_id,
+                )
+                for label in (SYS_EXTERNAL, SYS_COMMODITY, SYS_INFLOW, SYS_LOSS,
+                              SYS_MEDICAL, SYS_GOV, SYS_HOUSING, SYS_CONSTRUCTION):
+                    self.ledger.ensure_system_account(label, currency_code=city_currency)
+                reserve = self.ledger.create_account(
+                    "fx_market", region_id, "reserve", label=f"fx:{city_currency}",
+                    opening_cents=self.fx_inventory, currency_code=city_currency,
+                )
+                self.store.insert(
+                    "fx_reserves", currency_code=city_currency, account_id=reserve,
+                    target_inventory=self.fx_inventory,
+                )
+            self.store.insert(
+                "places",
+                place_key=f"city:{region_id}:hall",
+                region_id=region_id,
+                name=f"{name} Civic Hall",
+                kind="public_commons",
+                owner_type="government",
+                owner_id=1,
+                x=x,
+                y=y,
+                capacity=40,
+                active=1,
+                created_tick=tick,
+                metadata_json=json.dumps(
+                    {"region_key": region_key, "chartered": True, "building_type": "civic_hall"},
+                    sort_keys=True,
+                ),
+            )
+            parcels_created = 0
+            if self.economy is not None and getattr(self.economy, "urban", None) is not None:
+                parcels_created = self.economy.urban.initialize_region_parcels(
+                    region_id, tick, region_x=x, region_y=y,
+                )
+                if self.economy.urban.enabled:
+                    self.economy.urban.snapshot(tick)
+            charter_id = self.store.insert(
+                "city_charters",
+                region_id=region_id,
+                region_key=region_key,
+                name=name,
+                currency_code=city_currency,
+                founder_agent_id=actor_id,
+                funding_firm_id=funding_firm_id,
+                origin_region_id=origin_region_id,
+                cost_cents=cost,
+                transaction_id=txn_id,
+                chartered_tick=tick,
+                request_key=request_key,
+                status="active",
+            )
+            self.store.log_event(
+                tick,
+                "city_chartered",
+                {
+                    "charter_id": charter_id,
+                    "region_id": region_id,
+                    "region_key": region_key,
+                    "name": name,
+                    "currency_code": city_currency,
+                    "x": x,
+                    "y": y,
+                    "specialization": specialization,
+                    "founder_agent_id": actor_id,
+                    "cost_cents": cost,
+                    "parcels_created": parcels_created,
+                },
+                phase="EXECUTION",
+                subject_type="region",
+                subject_id=region_id,
+                importance=3.0,
+            )
+        return {
+            "ok": True,
+            "region_id": region_id,
+            "charter_id": charter_id,
+            "region_key": region_key,
+            "name": name,
+            "currency_code": city_currency,
+            "parcels_created": parcels_created,
+        }
+
+    def build_corridor(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        """Connect two chartered cities with a trade & transit corridor (Semantics 29+)."""
+        if self.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "build_corridor requires Semantics 29"}
+        if not self.enabled:
+            return {"ok": False, "reason": "regional economy disabled"}
+        actor = self.store.query_one("SELECT * FROM agents WHERE id=?", (actor_id,))
+        if not actor or not actor["alive"]:
+            return {"ok": False, "reason": "living builder required"}
+        request_key = str(data["request_key"]).strip()
+        prior = self.store.query_one(
+            "SELECT * FROM city_corridors WHERE founder_agent_id=? AND request_key=?",
+            (actor_id, request_key),
+        )
+        if prior:
+            return {
+                "ok": True,
+                "corridor_id": int(prior["id"]),
+                "origin_region_id": int(prior["origin_region_id"]),
+                "destination_region_id": int(prior["destination_region_id"]),
+                "transit_discount_bps": int(prior["transit_discount_bps"]),
+                "idempotent_retry": True,
+            }
+        r1 = int(data["origin_region_id"])
+        r2 = int(data["destination_region_id"])
+        if r1 == r2:
+            return {"ok": False, "reason": "corridor requires two distinct cities"}
+        lo, hi = (r1, r2) if r1 < r2 else (r2, r1)
+        if (not self.store.query_one("SELECT 1 FROM regions WHERE id=?", (lo,))
+                or not self.store.query_one("SELECT 1 FROM regions WHERE id=?", (hi,))):
+            return {"ok": False, "reason": "both corridor endpoint cities must exist"}
+        if self.store.query_one(
+            "SELECT 1 FROM city_corridors WHERE origin_region_id=? AND destination_region_id=? AND status='active'",
+            (lo, hi),
+        ):
+            return {"ok": False, "reason": "active corridor already connects these cities"}
+        firm_id = data.get("firm_id")
+        if firm_id is not None:
+            firm = self.store.query_one("SELECT * FROM firms WHERE id=?", (int(firm_id),))
+            if not firm or firm["status"] not in ("private", "listed"):
+                return {"ok": False, "reason": "active funding firm required"}
+            if firm["founder_agent_id"] != actor_id and not self.legal.controls(actor_id, "firm", int(firm_id)):
+                return {"ok": False, "reason": "actor does not control funding firm"}
+            source_acct = int(firm["account_id"])
+            funding_firm_id = int(firm_id)
+        else:
+            source_acct = int(actor["checking_account_id"] or 0)
+            funding_firm_id = None
+        acct_row = self.store.query_one("SELECT * FROM accounts WHERE id=?", (source_acct,))
+        if not acct_row:
+            return {"ok": False, "reason": "valid funding account required"}
+        currency = str(acct_row["currency_code"] or "USD").upper()
+        cost = int(self.corridor_cost_cents)
+        if cost > 0 and self.ledger.balance(source_acct) < cost:
+            return {"ok": False, "reason": "insufficient funds for transit corridor"}
+        with self.store.savepoint("build_corridor"):
+            sink = self.ledger.ensure_system_account(SYS_CONSTRUCTION, currency_code=currency)
+            txn_id = (
+                self.ledger.transfer(
+                    tick, source_acct, sink, cost,
+                    kind="city_corridor_construction", memo=f"corridor {lo}-{hi}",
+                )
+                if cost > 0 else None
+            )
+            corridor_id = self.store.insert(
+                "city_corridors",
+                origin_region_id=lo,
+                destination_region_id=hi,
+                founder_agent_id=actor_id,
+                funding_firm_id=funding_firm_id,
+                cost_cents=cost,
+                currency_code=currency,
+                transaction_id=txn_id,
+                transit_discount_bps=5000,
+                created_tick=tick,
+                request_key=request_key,
+                status="active",
+            )
+            self.store.log_event(
+                tick,
+                "city_corridor_built",
+                {
+                    "corridor_id": corridor_id,
+                    "origin_region_id": lo,
+                    "destination_region_id": hi,
+                    "founder_agent_id": actor_id,
+                    "cost_cents": cost,
+                    "transit_discount_bps": 5000,
+                },
+                phase="EXECUTION",
+                subject_type="region",
+                subject_id=lo,
+                importance=2.5,
+            )
+        return {
+            "ok": True,
+            "corridor_id": corridor_id,
+            "origin_region_id": lo,
+            "destination_region_id": hi,
+            "transit_discount_bps": 5000,
+        }
+
     def region_state(self) -> list[dict[str, Any]]:
         out = []
         for region in self.store.query("SELECT * FROM regions ORDER BY id"):
             region_id = int(region["id"])
+            corridors = [
+                {
+                    "corridor_id": int(c["id"]),
+                    "peer_region_id": int(c["destination_region_id"] if int(c["origin_region_id"]) == region_id else c["origin_region_id"]),
+                    "transit_discount_bps": int(c["transit_discount_bps"]),
+                }
+                for c in self.store.query(
+                    "SELECT id, origin_region_id, destination_region_id, transit_discount_bps "
+                    "FROM city_corridors WHERE status='active' AND (origin_region_id=? OR destination_region_id=?) ORDER BY id",
+                    (region_id, region_id),
+                )
+            ]
             out.append({**dict(region),
                         "specialization": json.loads(region["specialization_json"] or "[]"),
                         "population": int(self.store.scalar(
                             "SELECT COUNT(*) FROM agents WHERE alive=1 AND region_id=?", (region_id,), default=0)),
                         "firms": int(self.store.scalar(
                             "SELECT COUNT(*) FROM firms WHERE status NOT IN ('bankrupt','acquired') AND region_id=?",
-                            (region_id,), default=0))})
+                            (region_id,), default=0)),
+                        "corridors": corridors})
         return out

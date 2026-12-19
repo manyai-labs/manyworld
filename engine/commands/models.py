@@ -401,10 +401,92 @@ class ConstructBuilding(UrbanConstructionCommand):
     parcel_id: Annotated[StrictInt, Field(gt=0)]
     template_key: Literal["workplace"]
 
+
+class LivingCivConstructBuilding(UrbanConstructionCommand):
+    type: Literal["construct_building"]
+    firm_id: Annotated[StrictInt, Field(gt=0)]
+    parcel_id: Annotated[StrictInt, Field(gt=0)]
+    template_key: Literal[
+        "workplace",
+        "retail",
+        "housing",
+        "hospital",
+        "university",
+        "courthouse",
+        "media_house",
+        "transit_hub",
+    ]
+
+
 class CancelUrbanConstruction(UrbanConstructionCommand):
     type: Literal["cancel_urban_construction"]
     project_id: Annotated[StrictInt, Field(gt=0)]
 
+
 class DemolishBuilding(UrbanConstructionCommand):
     type: Literal["demolish_building"]
     project_id: Annotated[StrictInt, Field(gt=0)]
+
+
+class FoundUniversity(CommandBase):
+    type: Literal["found_university"]
+    firm_id: Annotated[StrictInt, Field(gt=0)]
+    major: Literal["medicine", "law", "engineering", "finance", "journalism", "governance"]
+    school_key: str = Field(min_length=1, max_length=96, pattern=r"^[a-zA-Z0-9_-]{1,96}$")
+    seats: Annotated[StrictInt, Field(ge=1, le=200)] = 16
+    fee_per_session_cents: Annotated[StrictInt, Field(ge=0, le=100_000_000)] = 1_500
+    session_minutes: Annotated[StrictInt, Field(ge=15, le=480)] = 60
+    required_minutes: Annotated[StrictInt, Field(ge=15, le=144_000)] = 300
+    duration_ticks: Annotated[StrictInt, Field(ge=5, le=3650)] = 120
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")
+
+
+class FundScholarship(CommandBase):
+    type: Literal["fund_scholarship"]
+    program_id: Annotated[StrictInt, Field(gt=0)]
+    grant_per_student_cents: Annotated[StrictInt, Field(ge=1, le=100_000_000)]
+    total_endowment_cents: Annotated[StrictInt, Field(ge=1, le=10_000_000_000)]
+    firm_id: Annotated[StrictInt, Field(gt=0)] | None = None
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")
+
+
+class CharterCity(CommandBase):
+    type: Literal["charter_city"]
+    region_key: str = Field(min_length=2, max_length=48, pattern=r"^[a-z][a-z0-9_-]{1,47}$")
+    name: str = Field(min_length=2, max_length=80)
+    x: float = Field(ge=0.05, le=0.95)
+    y: float = Field(ge=0.05, le=0.95)
+    specialization: list[str] = Field(min_length=1, max_length=5)
+    currency_code: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    firm_id: Annotated[StrictInt, Field(gt=0)] | None = None
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")
+
+    @field_validator("name")
+    @classmethod
+    def normalized_city_name(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if len(cleaned) < 2:
+            raise ValueError("city name must be at least 2 characters")
+        return cleaned
+
+    @field_validator("specialization")
+    @classmethod
+    def normalized_specializations(cls, value: list[str]) -> list[str]:
+        cleaned = []
+        for item in value:
+            token = " ".join(str(item or "").split()).lower()
+            if not token or len(token) > 32:
+                raise ValueError("invalid city specialization")
+            if token not in cleaned:
+                cleaned.append(token)
+        if not cleaned:
+            raise ValueError("at least one specialization is required")
+        return cleaned
+
+
+class BuildCorridor(CommandBase):
+    type: Literal["build_corridor"]
+    origin_region_id: Annotated[StrictInt, Field(gt=0)]
+    destination_region_id: Annotated[StrictInt, Field(gt=0)]
+    firm_id: Annotated[StrictInt, Field(gt=0)] | None = None
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")

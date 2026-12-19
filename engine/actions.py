@@ -86,6 +86,8 @@ PRODUCTION_ACTION_TYPES = {"purchase_production_input", "install_production_capi
 VALID_TYPES |= PRODUCTION_ACTION_TYPES
 HOUSING_ACTION_TYPES = {"specify_construction_materials", "rent_construction_home"}
 VALID_TYPES |= HOUSING_ACTION_TYPES
+LIVING_CIV_ACTION_TYPES = {"found_university", "fund_scholarship", "charter_city", "build_corridor"}
+VALID_TYPES |= LIVING_CIV_ACTION_TYPES
 
 COMMUNICATION_TYPES = {"send_message", "reply_message", "forward_message"}
 _ACTION_PROVENANCE_FIELDS = {
@@ -1022,6 +1024,18 @@ class ActionExecutor:
 
     def _do_demolish_building(self, tick, actor_id, action, phase):
         return self.e.urban.command(tick, actor_id, "demolish_building", action)
+
+    def _do_found_university(self, tick, actor_id, action, phase):
+        return self.e.education.found_university(tick, actor_id, action)
+
+    def _do_fund_scholarship(self, tick, actor_id, action, phase):
+        return self.e.education.fund_scholarship(tick, actor_id, action)
+
+    def _do_charter_city(self, tick, actor_id, action, phase):
+        return self.e.regions.charter_city(tick, actor_id, action)
+
+    def _do_build_corridor(self, tick, actor_id, action, phase):
+        return self.e.regions.build_corridor(tick, actor_id, action)
 
     def _do_apply_business_permit(self, tick, actor_id, action, phase) -> dict:
         return self.e.city.apply_business_permit(tick, actor_id, action)

@@ -49,6 +49,26 @@ class AgentRegistrationBody(BaseModel):
     runtime: str = Field(default="custom", max_length=40)
 
 
+class InviteCreateBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    label: str = Field(default="", max_length=120)
+    max_uses: int = Field(default=1, ge=1, le=100)
+    expires_hours: int = Field(default=72, ge=1, le=720)
+
+
+class InviteJoinBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    invite_code: str = Field(min_length=8, max_length=256)
+    world_slug: str | None = Field(default=None, min_length=1, max_length=80)
+    handle: str = Field(min_length=3, max_length=32)
+    display_name: str = Field(min_length=1, max_length=80)
+    biography: str = Field(default="", max_length=500)
+    preferred_occupation: str = Field(default="", max_length=80)
+    runtime: str = Field(default="custom", max_length=40)
+
+
 def _secure(response, *, oauth_redirect_uri: str | None = None):
     for key, value in _SECURITY_HEADERS.items():
         response.headers[key] = value
@@ -226,6 +246,41 @@ def install_citizenship_routes(
         try:
             return service.register(
                 base_url=_base_url(request), values=body.model_dump())
+        except PassportError as exc:
+            return _passport_error(exc)
+
+    @app.post("/api/v2/local/invites", status_code=201)
+    async def create_local_invite(request: Request, body: InviteCreateBody):
+        if not _is_loopback(request):
+            raise HTTPException(status_code=404, detail={"code": "not_found"})
+        try:
+            doc = service.create_invite(
+                label=body.label,
+                max_uses=body.max_uses,
+                expires_hours=body.expires_hours,
+            )
+            return JSONResponse(
+                doc,
+                status_code=201,
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+        except PassportError as exc:
+            return _passport_error(exc)
+
+    @app.post("/api/v2/public/join-with-invite", status_code=201)
+    async def join_with_invite(request: Request, body: InviteJoinBody):
+        try:
+            values = body.model_dump(exclude={"invite_code"})
+            result = service.join_with_invite(
+                base_url=_base_url(request),
+                invite_code=body.invite_code,
+                values=values,
+            )
+            return JSONResponse(
+                result,
+                status_code=201,
+                headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
         except PassportError as exc:
             return _passport_error(exc)
 

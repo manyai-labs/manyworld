@@ -10,7 +10,59 @@ from __future__ import annotations
 import re
 
 from .cognition import SKILL_KEYS
-from .semantics import EDUCATION_SEMANTICS_VERSION
+from .semantics import EDUCATION_SEMANTICS_VERSION, LIVING_CIVILIZATION_SEMANTICS_VERSION
+
+
+UNIVERSITY_MAJORS: dict[str, dict] = {
+    "medicine": {
+        "curriculum_key": "major_medicine",
+        "skill_key": "labor",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 8,
+    },
+    "law": {
+        "curriculum_key": "major_law",
+        "skill_key": "law",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 10,
+    },
+    "engineering": {
+        "curriculum_key": "major_engineering",
+        "skill_key": "entrepreneurship",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 10,
+    },
+    "finance": {
+        "curriculum_key": "major_finance",
+        "skill_key": "finance",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 12,
+    },
+    "journalism": {
+        "curriculum_key": "major_journalism",
+        "skill_key": "media",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 12,
+    },
+    "governance": {
+        "curriculum_key": "major_governance",
+        "skill_key": "governance",
+        "xp_numerator": 1,
+        "xp_denominator": 10,
+        "min_teacher_level": 1,
+        "learners_per_teacher": 12,
+    },
+}
 
 
 class EducationError(ValueError):
@@ -206,13 +258,55 @@ class Education:
         elif self.store.scalar("SELECT COUNT(*) FROM education_enrollments WHERE program_id=? AND status='active'", (program_id,)) >= program["seats"]:
             reason = "seats_unavailable"
         elif (not payer or payer["owner_type"] != "agent" or payer["owner_id"] != actor_id or payer["kind"] != "checking"
-                or payer["currency_code"] != program["currency_code"] or self.ledger.balance(payer["id"]) < amount):
+                or payer["currency_code"] != program["currency_code"]):
             reason = "payer_funding_unavailable"
+        scholarship_plan: list[tuple[int, int, int]] = []
+        total_scholarship = 0
+        if reason is None and amount > 0:
+            if self.e.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+                remaining_need = amount
+                for sch in self.store.query(
+                    "SELECT id, endowment_account_id, grant_per_student_cents, remaining_cents "
+                    "FROM education_scholarships WHERE program_id=? AND status='active' "
+                    "AND currency_code=? AND remaining_cents>0 ORDER BY id",
+                    (program_id, program["currency_code"]),
+                ):
+                    if remaining_need <= 0:
+                        break
+                    grant = min(remaining_need, int(sch["grant_per_student_cents"]), int(sch["remaining_cents"]))
+                    if grant > 0:
+                        scholarship_plan.append((int(sch["id"]), int(sch["endowment_account_id"]), grant))
+                        total_scholarship += grant
+                        remaining_need -= grant
+            if self.ledger.balance(payer["id"]) + total_scholarship < amount:
+                reason = "payer_funding_unavailable"
+                scholarship_plan = []
+                total_scholarship = 0
         with self.store.savepoint("education_application"):
             app_id = self.store.insert("education_applications", actor_id=actor_id, student_id=student_id,
                                        program_id=program_id, request_key=request_key, tick=tick,
                                        status="refused" if reason else "accepted", reason=reason)
             if reason is None:
+                for sch_id, endow_acct, grant in scholarship_plan:
+                    self.ledger.transfer(
+                        tick, endow_acct, payer["id"], grant,
+                        kind="education_scholarship_grant",
+                        memo=f"scholarship {sch_id} student {student_id}",
+                    )
+                    new_rem = int(self.store.scalar(
+                        "SELECT remaining_cents FROM education_scholarships WHERE id=?", (sch_id,), default=0
+                    )) - grant
+                    self.store.update(
+                        "education_scholarships", sch_id,
+                        remaining_cents=max(0, new_rem),
+                        status="exhausted" if new_rem <= 0 else "active",
+                    )
+                    self.store.log_event(
+                        tick, "education_scholarship_awarded",
+                        {"scholarship_id": sch_id, "student_id": student_id, "program_id": program_id,
+                         "grant_cents": grant, "remaining_cents": max(0, new_rem)},
+                        phase="EXECUTION", subject_type="agent", subject_id=student_id, importance=1.2,
+                    )
                 escrow = self.ledger.create_account("education_enrollment", app_id, "escrow",
                                                    label=f"education:{app_id}", currency_code=program["currency_code"])
                 funding = (self.ledger.transfer(tick, payer["id"], escrow, amount, kind="education_prepaid_tuition")
@@ -221,9 +315,206 @@ class Education:
                                   program_id=program_id, payer_account_id=payer["id"], escrow_account_id=escrow,
                                   prepaid_cents=amount, funding_transaction_id=funding, started_tick=start)
             self.store.log_event(tick, "education_application", {"application_id": app_id, "student_id": student_id,
-                                 "program_id": program_id, "status": "refused" if reason else "accepted", "reason": reason},
+                                 "program_id": program_id, "status": "refused" if reason else "accepted", "reason": reason,
+                                 **({"scholarship_cents": total_scholarship} if total_scholarship > 0 else {})},
                                  phase="EXECUTION")
-            return self._application_result(self.store.query_one("SELECT * FROM education_applications WHERE id=?", (app_id,)))
+            result = self._application_result(self.store.query_one("SELECT * FROM education_applications WHERE id=?", (app_id,)))
+            if total_scholarship > 0 and result.get("ok"):
+                result["scholarship_cents"] = total_scholarship
+            return result
+
+    def found_university(self, tick: int, actor_id: int, action: dict) -> dict:
+        """Dynamically found a university / degree program at any tick (Semantics 29+)."""
+        if self.e.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "found_university requires Semantics 29"}
+        if not self.enabled or not self.e.cognition.enabled:
+            return {"ok": False, "reason": "university founding requires enabled education and cognition"}
+        actor = self._person(actor_id)
+        if not actor or not actor["alive"]:
+            return {"ok": False, "reason": "living actor required"}
+        firm_id = int(action["firm_id"])
+        firm = self.store.query_one("SELECT * FROM firms WHERE id=?", (firm_id,))
+        if not firm or firm["status"] not in ("private", "listed"):
+            return {"ok": False, "reason": "active operator firm required"}
+        if firm["founder_agent_id"] != actor_id and not self.e.business_control.controls(actor_id, firm_id):
+            return {"ok": False, "reason": "actor does not control operator firm"}
+        major = str(action["major"])
+        major_spec = UNIVERSITY_MAJORS.get(major)
+        if major_spec is None:
+            return {"ok": False, "reason": f"unknown major: {major}"}
+        school_key = str(action["school_key"])
+        existing = self.store.query_one("SELECT id, firm_id FROM education_schools WHERE school_key=?", (school_key,))
+        if existing:
+            if int(existing["firm_id"]) != firm_id:
+                return {"ok": False, "reason": "school_key already registered by another firm"}
+            prog = self.store.query_one("SELECT id FROM education_programs WHERE school_id=?", (existing["id"],))
+            return {
+                "ok": True,
+                "school_id": int(existing["id"]),
+                "program_id": int(prog["id"]) if prog else None,
+                "major": major,
+                "idempotent_retry": True,
+            }
+        # Prefer a completed university campus building owned by this firm, else its active workplace.
+        place = self.store.query_one(
+            "SELECT id, capacity FROM places WHERE owner_type='firm' AND owner_id=? AND active=1 "
+            "AND region_id=? ORDER BY CASE kind WHEN 'university' THEN 0 ELSE 1 END, id LIMIT 1",
+            (firm_id, firm["region_id"]),
+        )
+        place_id = int(place["id"]) if place else None
+        seats = int(action.get("seats", 16))
+        if place is not None and place["capacity"] is not None and seats > int(place["capacity"]):
+            seats = int(place["capacity"])
+        session_minutes = int(action.get("session_minutes", 60))
+        required_minutes = int(action.get("required_minutes", 300))
+        if required_minutes % session_minutes != 0:
+            return {"ok": False, "reason": "required_minutes must be a whole multiple of session_minutes"}
+        duration_ticks = int(action.get("duration_ticks", 120))
+        spec = {
+            "school_key": school_key,
+            "firm_id": firm_id,
+            "curriculum_key": major_spec["curriculum_key"],
+            "version": 1,
+            "skill_key": major_spec["skill_key"],
+            "session_minutes": session_minutes,
+            "required_minutes": required_minutes,
+            "xp_numerator": major_spec["xp_numerator"],
+            "xp_denominator": major_spec["xp_denominator"],
+            "min_teacher_level": major_spec["min_teacher_level"],
+            "learners_per_teacher": major_spec["learners_per_teacher"],
+            "seats": seats,
+            "fee_per_session_cents": int(action.get("fee_per_session_cents", 1_500)),
+            "first_tick": tick + 1,
+            "last_tick": tick + duration_ticks,
+        }
+        if place_id is not None:
+            spec["place_id"] = place_id
+        try:
+            program_id = self.register_school(tick, spec)
+        except EducationError as exc:
+            return {"ok": False, "reason": str(exc)}
+        school_id = int(self.store.scalar("SELECT school_id FROM education_programs WHERE id=?", (program_id,)))
+        self.store.log_event(
+            tick,
+            "university_founded",
+            {
+                "school_id": school_id,
+                "program_id": program_id,
+                "firm_id": firm_id,
+                "major": major,
+                "curriculum_key": major_spec["curriculum_key"],
+                "seats": seats,
+                "fee_per_session_cents": spec["fee_per_session_cents"],
+            },
+            phase="EXECUTION",
+            subject_type="firm",
+            subject_id=firm_id,
+            importance=2.2,
+        )
+        return {
+            "ok": True,
+            "school_id": school_id,
+            "program_id": program_id,
+            "major": major,
+            "curriculum_key": major_spec["curriculum_key"],
+            "seats": seats,
+        }
+
+    def fund_scholarship(self, tick: int, actor_id: int, action: dict) -> dict:
+        """Endow a scholarship fund for an open university program (Semantics 29+)."""
+        if self.e.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "fund_scholarship requires Semantics 29"}
+        if not self.enabled:
+            return {"ok": False, "reason": "education is disabled"}
+        actor = self._person(actor_id)
+        if not actor or not actor["alive"]:
+            return {"ok": False, "reason": "living donor required"}
+        request_key = str(action["request_key"]).strip()
+        prior = self.store.query_one(
+            "SELECT * FROM education_scholarships WHERE actor_agent_id=? AND request_key=?",
+            (actor_id, request_key),
+        )
+        if prior:
+            return {
+                "ok": True,
+                "scholarship_id": int(prior["id"]),
+                "program_id": int(prior["program_id"]),
+                "remaining_cents": int(prior["remaining_cents"]),
+                "idempotent_retry": True,
+            }
+        program_id = int(action["program_id"])
+        program = self._program(program_id)
+        if not program or not self._open(program, tick):
+            return {"ok": False, "reason": "open education program required"}
+        grant = int(action["grant_per_student_cents"])
+        endowment = int(action["total_endowment_cents"])
+        if grant <= 0 or endowment <= 0 or grant > endowment:
+            return {"ok": False, "reason": "grant_per_student_cents must be positive and <= total_endowment_cents"}
+        firm_id = action.get("firm_id")
+        if firm_id is not None:
+            firm = self.store.query_one("SELECT * FROM firms WHERE id=?", (int(firm_id),))
+            if not firm or firm["status"] not in ("private", "listed"):
+                return {"ok": False, "reason": "active firm required for firm scholarship"}
+            if firm["founder_agent_id"] != actor_id and not self.e.business_control.controls(actor_id, int(firm_id)):
+                return {"ok": False, "reason": "actor does not control donor firm"}
+            donor_type, donor_id, source_acct = "firm", int(firm_id), int(firm["account_id"])
+        else:
+            source_acct = int(actor["checking_account_id"] or 0)
+            donor_type, donor_id = "agent", int(actor_id)
+        acct_row = self.store.query_one("SELECT * FROM accounts WHERE id=?", (source_acct,))
+        if not acct_row or str(acct_row["currency_code"]) != str(program["currency_code"]):
+            return {"ok": False, "reason": "donor account currency must match program currency"}
+        if self.ledger.balance(source_acct) < endowment:
+            return {"ok": False, "reason": "insufficient funds for scholarship endowment"}
+        with self.store.savepoint("fund_scholarship"):
+            escrow = self.ledger.create_account(
+                "education_scholarship", program_id, "escrow",
+                label=f"scholarship:{program_id}:{actor_id}:{request_key}",
+                currency_code=program["currency_code"],
+            )
+            txn_id = self.ledger.transfer(
+                tick, source_acct, escrow, endowment,
+                kind="education_scholarship_endowment",
+                memo=f"scholarship endowment program {program_id}",
+            )
+            sch_id = self.store.insert(
+                "education_scholarships",
+                program_id=program_id,
+                donor_type=donor_type,
+                donor_id=donor_id,
+                actor_agent_id=actor_id,
+                endowment_account_id=escrow,
+                grant_per_student_cents=grant,
+                initial_endowment_cents=endowment,
+                remaining_cents=endowment,
+                currency_code=program["currency_code"],
+                funding_transaction_id=txn_id,
+                created_tick=tick,
+                request_key=request_key,
+                status="active",
+            )
+            self.store.log_event(
+                tick,
+                "education_scholarship_funded",
+                {
+                    "scholarship_id": sch_id,
+                    "program_id": program_id,
+                    "donor_type": donor_type,
+                    "donor_id": donor_id,
+                    "grant_per_student_cents": grant,
+                    "total_endowment_cents": endowment,
+                },
+                phase="EXECUTION",
+                subject_type=donor_type,
+                subject_id=donor_id,
+                importance=1.8,
+            )
+        return {
+            "ok": True,
+            "scholarship_id": sch_id,
+            "program_id": program_id,
+            "remaining_cents": endowment,
+        }
 
     def _end(self, tick, row, reason, *, completed=False):
         if row["status"] != "active":

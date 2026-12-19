@@ -87,6 +87,22 @@ _WORLD_ACTIONS: tuple[tuple[str, str, int], ...] = (
     ("install_production_capital", "production", 23),
     ("specify_construction_materials", "construction", 24),
     ("rent_construction_home", "construction", 24),
+    # semantics-29 living civilization: dynamic universities, city chartering, and citizen legal parity
+    ("found_university", "education", 29),
+    ("fund_scholarship", "education", 29),
+    ("charter_city", "civic", 29),
+    ("build_corridor", "civic", 29),
+    ("propose_contract", "legal", 29),
+    ("accept_contract", "legal", 29),
+    ("reject_contract", "legal", 29),
+    ("perform_obligation", "legal", 29),
+    ("file_claim", "legal", 29),
+    ("submit_filing", "legal", 29),
+    ("propose_settlement", "legal", 29),
+    ("accept_settlement", "legal", 29),
+    ("request_legal_counsel", "legal", 29),
+    ("respond_legal_counsel", "legal", 29),
+    ("end_legal_counsel", "legal", 29),
 )
 
 _COMMONS_ACTIONS: tuple[tuple[str, str, bool], ...] = (
