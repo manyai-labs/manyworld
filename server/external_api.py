@@ -66,10 +66,30 @@ class OAuthClientRegistrationBody(_StrictBody):
 
 class ActionSubmissionBody(_StrictBody):
     target_tick: int = Field(ge=1)
-    action: dict[str, Any]
+    action: dict[str, Any] | None = None
+    actions: list[dict[str, Any]] | None = Field(default=None, min_length=1, max_length=4)
     observed_projection_hash: str = Field(min_length=64, max_length=64)
     idempotency_key: str = Field(min_length=1, max_length=128)
     rationale_summary: str = Field(default="", max_length=500)
+
+
+class LifePlanBody(_StrictBody):
+    career_goal: Literal[
+        "steady_work", "entrepreneur", "finance", "medicine",
+        "law", "journalism", "governance", "retired",
+    ] = "steady_work"
+    savings_target_bps: int = Field(default=3000, ge=0, le=10_000)
+    invest_risk_tolerance: float = Field(default=0.35, ge=0.0, le=1.0)
+    education_target_major: Literal[
+        "medicine", "law", "engineering", "finance", "journalism", "governance"
+    ] | None = None
+    civic_priority: Literal[
+        "balanced", "health", "education", "growth", "justice", "civic"
+    ] = "balanced"
+    shopping_budget_cents: int = Field(default=1500, ge=0, le=100_000_000)
+    autopilot_enabled: bool = True
+    review_interval_ticks: int = Field(default=14, ge=1, le=365)
+    notes: str = Field(default="", max_length=500)
 
 
 class LocalTurnRenewalBody(_StrictBody):
@@ -243,7 +263,13 @@ def _agent_instructions(identity: dict[str, Any]) -> str:
     return " ".join(guidance)
 
 
-def _tool_definitions(scopes: set[str], *, jev_helper: bool = False, commons_helper: bool = False) -> list[dict[str, Any]]:
+def _tool_definitions(
+    scopes: set[str],
+    *,
+    jev_helper: bool = False,
+    commons_helper: bool = False,
+    living_civilization: bool = False,
+) -> list[dict[str, Any]]:
     tools: list[dict[str, Any]] = [{
         "name": "ae_identity_get",
         "description": "Get this connection's public identity, actor binding, and exact scopes.",
@@ -286,11 +312,12 @@ def _tool_definitions(scopes: set[str], *, jev_helper: bool = False, commons_hel
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         }, {
             "name": "ae_action_submit",
-            "description": "Submit one idempotent action for the exact open wake.",
+            "description": "Submit one idempotent action (or 1..4 actions on Semantics 29) for the exact open wake.",
             "inputSchema": {"type": "object", "required": [
-                "target_tick", "action", "observed_projection_hash", "idempotency_key"],
+                "target_tick", "observed_projection_hash", "idempotency_key"],
                 "properties": {"target_tick": {"type": "integer", "minimum": 1},
                     "action": {"type": "object"},
+                    "actions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "object"}},
                     "observed_projection_hash": {"type": "string", "minLength": 64,
                                                    "maxLength": 64},
                     "idempotency_key": {"type": "string", "minLength": 1,
@@ -304,6 +331,22 @@ def _tool_definitions(scopes: set[str], *, jev_helper: bool = False, commons_hel
                 "properties": {"submission_id": {"type": "string"}},
                 "additionalProperties": False},
         }])
+        if living_civilization:
+            tools.append({
+                "name": "ae_life_plan_set",
+                "description": "Configure the bound citizen's persistent LifePlan and offline autopilot (Semantics 29).",
+                "inputSchema": {"type": "object", "properties": {
+                    "career_goal": {"type": "string"},
+                    "savings_target_bps": {"type": "integer", "minimum": 0, "maximum": 10000},
+                    "invest_risk_tolerance": {"type": "number", "minimum": 0, "maximum": 1},
+                    "education_target_major": {"type": ["string", "null"]},
+                    "civic_priority": {"type": "string"},
+                    "shopping_budget_cents": {"type": "integer", "minimum": 0},
+                    "autopilot_enabled": {"type": "boolean"},
+                    "review_interval_ticks": {"type": "integer", "minimum": 1, "maximum": 365},
+                    "notes": {"type": "string", "maxLength": 500}},
+                    "additionalProperties": False},
+            })
     if SCOPE_COMMONS_READ in scopes:
         tools.append({
             "name": "ae_commons_read",
@@ -366,7 +409,8 @@ def install_external_routes(app: FastAPI, world, *, hosted_safe: bool = False,
         selector = SelectionService(None, service.config)
         return _tool_definitions(set(identity["scopes"]),
             jev_helper=selector.enabled("hermes_helper", service.store.tick + 1),
-            commons_helper=selector.enabled("commons", service.store.tick))
+            commons_helper=selector.enabled("commons", service.store.tick),
+            living_civilization=int(service.config.get("engine_semantics_version", 1)) >= 29)
 
     @app.post("/api/v2/agent/jev-advice")
     async def jev_advice(request: Request, body: JevAdviceBody):
@@ -742,9 +786,34 @@ def install_external_routes(app: FastAPI, world, *, hosted_safe: bool = False,
     async def submit_agent_action(request: Request, body: ActionSubmissionBody):
         identity = await auth(request, SCOPE_WORLD_ACT)
         try:
-            return service.submit_action(identity, body.model_dump())
+            return service.submit_action(identity, body.model_dump(exclude_none=True))
         except ExternalAgentError as exc:
             _raise_external(exc)
+
+    @app.get("/api/v2/agent/life-plan")
+    async def get_agent_life_plan(request: Request):
+        identity = await auth(request, SCOPE_WORLD_READ)
+        if identity.get("actor_id") is None:
+            raise HTTPException(status_code=409, detail={"code": "actor_pending"})
+        return {"life_plan": world.economy.life_plans.get(int(identity["actor_id"]))}
+
+    @app.put("/api/v2/agent/life-plan")
+    async def put_agent_life_plan(request: Request, body: LifePlanBody):
+        identity = await auth(request, SCOPE_WORLD_ACT)
+        if identity.get("actor_id") is None:
+            raise HTTPException(status_code=409, detail={"code": "actor_pending"})
+        if getattr(world.store, "active_tick", None) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "tick_in_progress", "message": "LifePlan edits must occur at a deterministic tick boundary"},
+            )
+        res = world.economy.life_plans.upsert(
+            world.store.tick, int(identity["actor_id"]), body.model_dump(), phase="CONTROL"
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail={"code": "life_plan_error", "message": res.get("reason")})
+        world.store.commit()
+        return res
 
     @app.get("/api/v2/agent/actions/{submission_id}")
     async def get_agent_receipt(request: Request, submission_id: str):
@@ -880,6 +949,20 @@ def install_external_routes(app: FastAPI, world, *, hosted_safe: bool = False,
                              )}
                 elif name == "ae_action_submit":
                     value = service.submit_action(identity, arguments)
+                elif name == "ae_life_plan_set":
+                    if identity.get("actor_id") is None:
+                        raise ExternalAgentError(409, "dedicated actor is pending", "actor_pending")
+                    if getattr(world.store, "active_tick", None) is not None:
+                        raise ExternalAgentError(
+                            409, "LifePlan edits must occur at a deterministic tick boundary", "tick_in_progress"
+                        )
+                    body = LifePlanBody.model_validate(arguments)
+                    value = world.economy.life_plans.upsert(
+                        world.store.tick, int(identity["actor_id"]), body.model_dump(), phase="CONTROL"
+                    )
+                    if not value.get("ok"):
+                        raise ExternalAgentError(400, str(value.get("reason", "invalid life plan")), "invalid_life_plan")
+                    world.store.commit()
                 elif name == "ae_jev_recommend":
                     from agents.hermes_selection import recommend
                     body = JevAdviceBody.model_validate(arguments)

@@ -861,20 +861,355 @@ class ParticipantService:
             items.extend(firm_items)
         if (self.engine_semantics_version >= 13 and self.config.get("urban_development", {}).get("enabled")
                 and self.config.get("city", {}).get("enabled")):
-            owned = [dict(r) for r in self.store.query(
-                "SELECT f.id,f.name,f.region_id FROM firms f WHERE f.founder_agent_id=? AND f.status<>'bankrupt' "
-                "AND EXISTS(SELECT 1 FROM civic_authorizations c WHERE c.consumed_by_firm_id=f.id AND c.status='consumed') ORDER BY f.id", (agent_id,))]
-            parcels = [dict(r) for r in self.store.query("SELECT id,parcel_key,region_id FROM urban_parcels WHERE blocked=0 AND zone_key='commercial' AND owner_firm_id IS NULL ORDER BY id")]
-            projects = [dict(r) for r in self.store.query("SELECT p.id,p.status FROM urban_construction_projects p JOIN firms f ON f.id=p.firm_id WHERE f.founder_agent_id=? AND p.status IN ('building','completed') ORDER BY p.id", (agent_id,))]
-            items.append({"type":"construct_building", "label":"Construct a workplace (50000 cents, 3 ticks)", "fields":[
-                select("firm_id","Funding firm",[{"value":f["id"],"label":f["name"]} for f in owned]),
-                select("parcel_id","Commercial parcel",[{"value":p["id"],"label":p["parcel_key"]} for p in parcels if p["region_id"] in {f["region_id"] for f in owned}]),
-                {"name":"template_key","kind":"hidden","default":"workplace"},
-                text("request_key","Unique request key",maximum=120)]})
-            for kind,status,label in [("cancel_urban_construction","building","Cancel construction (full refund)"),("demolish_building","completed","Demolish workplace (no refund)")]:
-                items.append({"type":kind,"label":label,"fields":[
-                    select("project_id","Project",[{"value":p["id"],"label":f"Project {p['id']}"} for p in projects if p["status"]==status]),
+            if self.engine_semantics_version >= 29:
+                from engine.urban_development import LIVING_CIV_CATALOG
+                permits_required = bool((self.config.get("city") or {}).get("business_permits", {}).get("required", True))
+                owned = [dict(r) for r in self.store.query(
+                    "SELECT f.id,f.name,f.region_id,f.founded_tick FROM firms f "
+                    "WHERE f.founder_agent_id=? AND f.status IN ('private','listed') ORDER BY f.id",
+                    (agent_id,))]
+                if permits_required:
+                    owned = [
+                        f for f in owned
+                        if int(f["founded_tick"] or 0) == 0 or self.store.scalar(
+                            "SELECT 1 FROM civic_authorizations WHERE consumed_by_firm_id=? AND status='consumed'",
+                            (f["id"],),
+                        )
+                    ]
+                owned_regions = {f["region_id"] for f in owned}
+                parcels = [dict(r) for r in self.store.query(
+                    "SELECT id,parcel_key,region_id,zone_key FROM urban_parcels "
+                    "WHERE blocked=0 AND owner_firm_id IS NULL ORDER BY id")]
+                projects = [dict(r) for r in self.store.query(
+                    "SELECT p.id,p.status,p.template_key FROM urban_construction_projects p "
+                    "JOIN firms f ON f.id=p.firm_id WHERE f.founder_agent_id=? "
+                    "AND p.status IN ('building','completed') ORDER BY p.id", (agent_id,))]
+                items.append({
+                    "type": "construct_building",
+                    "label": "Construct a typed city building (housing, hospital, university, workplace, retail, courthouse, media, transit)",
+                    "fields": [
+                        select("firm_id", "Funding firm", [{"value": f["id"], "label": f["name"]} for f in owned]),
+                        select("parcel_id", "Parcel", [
+                            {"value": p["id"], "label": f"{p['parcel_key']} ({p['zone_key']})"}
+                            for p in parcels if p["region_id"] in owned_regions
+                        ]),
+                        select("template_key", "Building type", [
+                            {"value": tpl["template_key"], "label": f"{tpl['name']} ({tpl['cost_cents']}c, {tpl['duration_ticks']}d)"}
+                            for tpl in LIVING_CIV_CATALOG
+                        ]),
+                        text("request_key", "Unique request key", maximum=120),
+                    ],
+                })
+                for kind, status, label in [
+                    ("cancel_urban_construction", "building", "Cancel construction (full refund)"),
+                    ("demolish_building", "completed", "Demolish building (no refund)"),
+                ]:
+                    items.append({"type": kind, "label": label, "fields": [
+                        select("project_id", "Project", [{"value": p["id"], "label": f"Project {p['id']} ({p['template_key']})"} for p in projects if p["status"] == status]),
+                        text("request_key", "Unique request key", maximum=120)]})
+            else:
+                owned = [dict(r) for r in self.store.query(
+                    "SELECT f.id,f.name,f.region_id FROM firms f WHERE f.founder_agent_id=? AND f.status<>'bankrupt' "
+                    "AND EXISTS(SELECT 1 FROM civic_authorizations c WHERE c.consumed_by_firm_id=f.id AND c.status='consumed') ORDER BY f.id", (agent_id,))]
+                parcels = [dict(r) for r in self.store.query("SELECT id,parcel_key,region_id FROM urban_parcels WHERE blocked=0 AND zone_key='commercial' AND owner_firm_id IS NULL ORDER BY id")]
+                projects = [dict(r) for r in self.store.query("SELECT p.id,p.status FROM urban_construction_projects p JOIN firms f ON f.id=p.firm_id WHERE f.founder_agent_id=? AND p.status IN ('building','completed') ORDER BY p.id", (agent_id,))]
+                items.append({"type":"construct_building", "label":"Construct a workplace (50000 cents, 3 ticks)", "fields":[
+                    select("firm_id","Funding firm",[{"value":f["id"],"label":f["name"]} for f in owned]),
+                    select("parcel_id","Commercial parcel",[{"value":p["id"],"label":p["parcel_key"]} for p in parcels if p["region_id"] in {f["region_id"] for f in owned}]),
+                    {"name":"template_key","kind":"hidden","default":"workplace"},
                     text("request_key","Unique request key",maximum=120)]})
+                for kind,status,label in [("cancel_urban_construction","building","Cancel construction (full refund)"),("demolish_building","completed","Demolish workplace (no refund)")]:
+                    items.append({"type":kind,"label":label,"fields":[
+                        select("project_id","Project",[{"value":p["id"],"label":f"Project {p['id']}"} for p in projects if p["status"]==status]),
+                        text("request_key","Unique request key",maximum=120)]})
+
+        if self.engine_semantics_version >= 29:
+            from engine.education import UNIVERSITY_MAJORS
+            controlled_firms = [dict(r) for r in self.store.query(
+                "SELECT id,name,region_id FROM firms WHERE founder_agent_id=? AND status IN ('private','listed') ORDER BY id",
+                (agent_id,))]
+            if self.ctx.e.education.enabled and self.ctx.e.cognition.enabled:
+                non_school_firms = [
+                    f for f in controlled_firms
+                    if not self.store.query_one("SELECT 1 FROM education_schools WHERE firm_id=?", (f["id"],))
+                ]
+                if non_school_firms:
+                    items.append({
+                        "type": "found_university",
+                        "label": "Found a university degree program",
+                        "fields": [
+                            select("firm_id", "Operator firm", [{"value": f["id"], "label": f["name"]} for f in non_school_firms]),
+                            select("major", "Academic major", [{"value": m, "label": m.title()} for m in sorted(UNIVERSITY_MAJORS)]),
+                            text("school_key", "Unique school key", maximum=96),
+                            number("seats", "Student seats", 16, 1),
+                            number("fee_per_session_cents", "Tuition per session (cents)", 1500, 0),
+                            number("session_minutes", "Session length (minutes)", 60, 15),
+                            number("required_minutes", "Required minutes to graduate", 300, 15),
+                            number("duration_ticks", "Program duration (days)", 120, 5),
+                            text("request_key", "Unique request key", maximum=96),
+                        ],
+                    })
+                open_programs = [dict(r) for r in self.store.query(
+                    "SELECT p.id, s.school_key, c.curriculum_key FROM education_programs p "
+                    "JOIN education_schools s ON s.id=p.school_id JOIN education_curricula c ON c.id=p.curriculum_id "
+                    "WHERE s.closed_tick IS NULL AND p.last_tick>=? ORDER BY p.id", (eval_tick,))]
+                if open_programs:
+                    items.append({
+                        "type": "fund_scholarship",
+                        "label": "Endow a university scholarship",
+                        "fields": [
+                            select("program_id", "University program", [
+                                {"value": p["id"], "label": f"{p['school_key']} ({p['curriculum_key']})"} for p in open_programs
+                            ]),
+                            number("grant_per_student_cents", "Grant per student (cents)", 5000, 1),
+                            number("total_endowment_cents", "Total endowment (cents)", 25000, 1),
+                            select("firm_id", "Optional donor firm", [{"value": f["id"], "label": f["name"]} for f in controlled_firms], required=False),
+                            text("request_key", "Unique request key", maximum=96),
+                        ],
+                    })
+            if self.ctx.e.regions.enabled:
+                all_regions = [dict(r) for r in self.store.query("SELECT id,region_key,name,currency_code FROM regions ORDER BY id")]
+                items.append({
+                    "type": "charter_city",
+                    "label": "Charter a new satellite city",
+                    "fields": [
+                        text("region_key", "City key slug", maximum=48),
+                        text("name", "City name", maximum=80),
+                        {"name": "x", "label": "Map X (0.05..0.95)", "kind": "float", "required": True, "default": 0.72, "min": 0.05, "max": 0.95},
+                        {"name": "y", "label": "Map Y (0.05..0.95)", "kind": "float", "required": True, "default": 0.68, "min": 0.05, "max": 0.95},
+                        {"name": "specialization", "label": "Specializations JSON list", "kind": "json", "required": True, "default": ["services"]},
+                        text("currency_code", "Optional 3-letter currency", "", 3, required=False),
+                        select("firm_id", "Optional funding firm", [{"value": f["id"], "label": f["name"]} for f in controlled_firms], required=False),
+                        text("request_key", "Unique request key", maximum=96),
+                    ],
+                })
+                if len(all_regions) >= 2:
+                    region_opts = [{"value": r["id"], "label": f"{r['name']} ({r['region_key']})"} for r in all_regions]
+                    items.append({
+                        "type": "build_corridor",
+                        "label": "Build an inter-city trade and transit corridor",
+                        "fields": [
+                            select("origin_region_id", "Origin city", region_opts),
+                            select("destination_region_id", "Destination city", region_opts),
+                            select("firm_id", "Optional funding firm", [{"value": f["id"], "label": f["name"]} for f in controlled_firms], required=False),
+                            text("request_key", "Unique request key", maximum=96),
+                        ],
+                    })
+            if self.ctx.e.legal.enabled:
+                items.append({
+                    "type": "propose_contract",
+                    "label": "Propose a legally binding contract",
+                    "fields": [
+                        text("title", "Contract title", "Service Agreement", 160),
+                        text("contract_type", "Contract type", "commercial", 60),
+                        {"name": "parties", "label": "Parties JSON list", "kind": "json", "required": True, "default": []},
+                        {"name": "clauses", "label": "Clauses JSON list", "kind": "json", "required": True, "default": []},
+                        text("prose", "Contract text", "", 5000, required=False),
+                    ],
+                })
+                offered_contracts = [dict(r) for r in self.store.query(
+                    "SELECT DISTINCT c.id, c.title, cp.party_type, cp.party_id FROM contracts c "
+                    "JOIN contract_parties cp ON cp.contract_id=c.id "
+                    "WHERE c.status IN ('offered','negotiating') "
+                    "AND ((cp.party_type='agent' AND cp.party_id=?) "
+                    "  OR (cp.party_type='firm' AND cp.party_id IN (SELECT id FROM firms WHERE founder_agent_id=?))) "
+                    "ORDER BY c.id LIMIT 25",
+                    (agent_id, agent_id))]
+                if offered_contracts:
+                    c_opts = [{"value": c["id"], "label": f"#{c['id']} {c['title']}"} for c in offered_contracts]
+                    items.append({
+                        "type": "accept_contract",
+                        "label": "Accept an offered contract",
+                        "fields": [
+                            select("contract_id", "Contract", c_opts),
+                            select("party_type", "Party type", [{"value": "agent", "label": "Self"}, {"value": "firm", "label": "My Firm"}]),
+                            number("party_id", "Party ID", int(agent_id), 1),
+                        ],
+                    })
+                    items.append({
+                        "type": "reject_contract",
+                        "label": "Reject an offered contract",
+                        "fields": [select("contract_id", "Contract", c_opts)],
+                    })
+                items.append({
+                    "type": "file_claim",
+                    "label": "File a civil claim in court",
+                    "fields": [
+                        {"name": "claimant", "label": "Claimant party JSON", "kind": "json", "required": True, "default": {"party_type": "agent", "party_id": int(agent_id), "role": "claimant"}},
+                        {"name": "respondent", "label": "Respondent party JSON", "kind": "json", "required": True, "default": {}},
+                        text("claim_type", "Claim type", "breach", 80),
+                        number("contract_id", "Optional contract ID", 0, 0),
+                        {"name": "requested_remedy", "label": "Requested remedy JSON", "kind": "json", "required": False, "default": {}},
+                    ],
+                })
+                open_matters = [dict(r) for r in self.store.query(
+                    "SELECT id, claim_type, status FROM legal_matters "
+                    "WHERE status IN ('filed','pleading','hearing','settlement_offered') "
+                    "AND ((claimant_type='agent' AND claimant_id=?) OR (respondent_type='agent' AND respondent_id=?) "
+                    "  OR (claimant_type='firm' AND claimant_id IN (SELECT id FROM firms WHERE founder_agent_id=?)) "
+                    "  OR (respondent_type='firm' AND respondent_id IN (SELECT id FROM firms WHERE founder_agent_id=?))) "
+                    "ORDER BY id LIMIT 25",
+                    (agent_id, agent_id, agent_id, agent_id))]
+                if open_matters:
+                    m_opts = [{"value": m["id"], "label": f"Matter #{m['id']} ({m['claim_type']} - {m['status']})"} for m in open_matters]
+                    items.append({
+                        "type": "submit_filing",
+                        "label": "Submit a court brief or evidence filing",
+                        "fields": [
+                            select("matter_id", "Court matter", m_opts),
+                            text("filing_type", "Filing type", "brief", 60),
+                            text("body", "Filing text", "", 5000),
+                            {"name": "evidence_event_ids", "label": "Evidence event IDs JSON list", "kind": "json", "required": False, "default": []},
+                        ],
+                    })
+                    items.append({
+                        "type": "propose_settlement",
+                        "label": "Propose a legal settlement",
+                        "fields": [
+                            select("matter_id", "Court matter", m_opts),
+                            {"name": "terms", "label": "Settlement terms JSON", "kind": "json", "required": True, "default": {}},
+                        ],
+                    })
+                    items.append({
+                        "type": "accept_settlement",
+                        "label": "Accept a proposed settlement",
+                        "fields": [select("matter_id", "Court matter", m_opts)],
+                    })
+                    items.append({
+                        "type": "conduct_trial",
+                        "label": "Convene a multi-turn adversarial court trial",
+                        "fields": [
+                            select("matter_id", "Court matter", m_opts),
+                            select("outcome", "Optional verdict", [
+                                {"value": "claimant", "label": "For Claimant"},
+                                {"value": "respondent", "label": "For Respondent"},
+                                {"value": "dismissed", "label": "Dismissed"},
+                            ], required=False),
+                            {"name": "evidence_event_ids", "label": "Evidence event IDs JSON list", "kind": "json", "required": False, "default": []},
+                            text("plaintiff_argument", "Plaintiff counsel argument", "", 2000, required=False),
+                            text("defense_argument", "Defense counsel argument", "", 2000, required=False),
+                            text("judge_opinion", "Judge written opinion", "", 2000, required=False),
+                            {"name": "remedy", "label": "Optional remedy JSON", "kind": "json", "required": False, "default": None},
+                        ],
+                    })
+            items.append({
+                "type": "set_life_plan",
+                "label": "Update your persistent LifePlan and offline autopilot",
+                "fields": [
+                    select("career_goal", "Career goal", [
+                        {"value": g, "label": g.replace("_", " ").title()}
+                        for g in ("steady_work", "entrepreneur", "finance", "medicine", "law", "journalism", "governance", "retired")
+                    ], required=False),
+                    number("savings_target_bps", "Savings target (bps)", 3000, 0),
+                    {"name": "invest_risk_tolerance", "label": "Investment risk tolerance (0..1)", "kind": "float", "required": False, "default": 0.35, "min": 0.0, "max": 1.0},
+                    select("education_target_major", "Target university major", [
+                        {"value": m, "label": m.title()}
+                        for m in ("medicine", "law", "engineering", "finance", "journalism", "governance")
+                    ], required=False),
+                    select("civic_priority", "Civic priority", [
+                        {"value": p, "label": p.title()}
+                        for p in ("balanced", "health", "education", "growth", "justice", "civic")
+                    ], required=False),
+                    number("shopping_budget_cents", "Daily shopping budget (cents)", 1500, 0),
+                    {"name": "autopilot_enabled", "label": "Enable offline autopilot", "kind": "number", "required": False, "default": True},
+                    number("review_interval_ticks", "Strategic review interval (ticks)", 14, 1),
+                    text("notes", "Personal notes", "", 500, required=False),
+                ],
+            })
+            outlets = list(
+                self.config.get("outlets") or [
+                    {"id": 1, "name": "The Ledger"},
+                    {"id": 2, "name": "Commons Dispatch"},
+                ]
+            )
+            items.append({
+                "type": "publish_article",
+                "label": "Publish a citation-backed newspaper article",
+                "fields": [
+                    text("headline", "Headline", "", 200),
+                    text("body", "Article body", "", 2000),
+                    {"name": "source_event_ids", "label": "Cited event IDs JSON list", "kind": "json", "required": True, "default": []},
+                    select("beat", "Beat", [
+                        {"value": b, "label": b.title()}
+                        for b in ("general", "economy", "markets", "courts", "health", "education", "politics", "urban")
+                    ], required=False),
+                    select("outlet_id", "Outlet", [{"value": o["id"], "label": o["name"]} for o in outlets], required=False),
+                    {"name": "tone", "label": "Tone (-1..1)", "kind": "float", "required": False, "default": 0.0, "min": -1.0, "max": 1.0},
+                ],
+            })
+            if self.ctx.e.politics.enabled:
+                parties = [dict(r) for r in self.store.query("SELECT id, name FROM political_parties ORDER BY id")]
+                legislator_row = self.ctx.e.politics._legislator_for_agent(agent_id)
+                if legislator_row is None:
+                    items.append({
+                        "type": "run_for_office",
+                        "label": "Run for a seat in the city legislature",
+                        "fields": [
+                            select("chamber", "Chamber", [
+                                {"value": "house", "label": "House"},
+                                {"value": "senate", "label": "Senate"},
+                            ], required=False),
+                            select("party_id", "Political party", [{"value": p["id"], "label": p["name"]} for p in parties], required=False),
+                            text("platform_summary", "Platform summary", "", 400, required=False),
+                        ],
+                    })
+                else:
+                    items.append({
+                        "type": "sponsor_bill",
+                        "label": "Sponsor a new legislative bill",
+                        "fields": [
+                            text("title", "Bill title", "", 160),
+                            text("topic", "Topic", "civic", 60, required=False),
+                            text("summary", "Bill summary", "", 1000, required=False),
+                            {"name": "policy_changes", "label": "Policy changes JSON", "kind": "json", "required": True, "default": {}},
+                        ],
+                    })
+                    votable_bills = [dict(r) for r in self.store.query(
+                        "SELECT id, title, status FROM bills WHERE status IN ('floor_house','floor_senate') ORDER BY id DESC LIMIT 20"
+                    )]
+                    if votable_bills:
+                        items.append({
+                            "type": "cast_legislative_vote",
+                            "label": "Cast a floor vote on an active bill",
+                            "fields": [
+                                select("bill_id", "Bill", [{"value": b["id"], "label": f"#{b['id']} {b['title']}"} for b in votable_bills]),
+                                select("vote", "Vote", [
+                                    {"value": "yes", "label": "Yes"},
+                                    {"value": "no", "label": "No"},
+                                    {"value": "abstain", "label": "Abstain"},
+                                ]),
+                            ],
+                        })
+                items.append({
+                    "type": "make_campaign_promise",
+                    "label": "Make a verifiable campaign or policy promise",
+                    "fields": [
+                        select("target_rule", "Policy rule", [
+                            {"value": r, "label": r}
+                            for r in sorted(self.ctx.e.politics._allowed_policy_rules())
+                        ]),
+                        select("direction", "Direction", [
+                            {"value": d, "label": d.title()}
+                            for d in ("increase", "decrease", "enact", "oppose")
+                        ]),
+                        text("summary", "Promise summary", "", 300),
+                        {"name": "target_value", "label": "Optional target numeric value", "kind": "float", "required": False, "default": None},
+                    ],
+                })
+                items.append({
+                    "type": "lobby",
+                    "label": "Fund disclosed civic lobbying on a policy issue",
+                    "fields": [
+                        select("sponsor_type", "Sponsor type", [
+                            {"value": "agent", "label": "Self"},
+                            {"value": "firm", "label": "My Firm"},
+                        ], required=False),
+                        number("sponsor_id", "Sponsor ID", int(agent_id), 1),
+                        number("amount_cents", "Amount (cents)", 1000, 1),
+                        text("position", "Position", "support", 40, required=False),
+                        text("activity_type", "Activity type", "advocacy", 60, required=False),
+                    ],
+                })
 
         for ballot in (self.ctx.e.ballots.upcoming_choices(agent_id, eval_tick)
                        if self.config.get("recorded_voting") else []):
@@ -992,7 +1327,21 @@ class ParticipantService:
                 if field.get("required", True) and not value:
                     raise ParticipantError(400, f"{name} is required")
                 value = value[:int(field.get("max_length", 500))]
-            elif kind in {'people', 'care'}:
+            elif kind == "float":
+                if isinstance(value, bool):
+                    raise ParticipantError(400, f"{name} must be a number")
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    raise ParticipantError(400, f"{name} must be a number") from None
+                import math
+                if not math.isfinite(value):
+                    raise ParticipantError(400, f"{name} must be finite")
+                if "min" in field and value < float(field["min"]):
+                    raise ParticipantError(400, f"{name} must be at least {field['min']}")
+                if "max" in field and value > float(field["max"]):
+                    raise ParticipantError(400, f"{name} must be at most {field['max']}")
+            elif kind in {'people', 'care', 'json'}:
                 if isinstance(value, str):
                     if len(value) > int(field.get('max_length', 16384)):
                         raise ParticipantError(400, f'{name} is too long')

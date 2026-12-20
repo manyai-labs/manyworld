@@ -1,14 +1,16 @@
 .world-os-shell.city-shell { display:block; }
 .city-shell .world-os-topbar { flex-wrap:wrap; gap:16px; padding:16px 24px; }
-.city-brand { display:flex; align-items:center; gap:12px; margin-right:auto; }
-.city-brand img { width:38px; height:38px; }
+.city-brand { display:flex; align-items:center; gap:12px; margin-right:auto; min-width:0; }
+.city-brand > div { min-width:0; }
+.city-brand img { width:38px; height:38px; flex-shrink:0; }
 .city-brand h1 { font-size:22px; line-height:1.1; }
-.city-brand small { color:var(--ae-text-2); font-size:10px; }
+.city-brand small { display:block; color:var(--ae-text-2); font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .city-shell .world-os-top-actions { margin-left:0; }
 .city-shell .city3d-run-controls { width:100%; padding:10px 0 0; border-top:1px solid var(--ae-border-soft); display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .city-shell .city3d-run-controls > span { font-size:12px; margin-right:auto; }
 .city-shell .city3d-run-controls button { padding:7px 12px; }
-.city-tools-menu { position:relative; font-size:12px; }
+.city-tools-menu { position:relative; font-size:12px; flex-shrink:0; }
+.city-shell .citizen-menu-dropdown { flex-shrink:0; }
 .city-tools-menu > summary { cursor:pointer; padding:9px 14px; border:1px solid var(--ae-border-soft); border-radius:5px; }
 .city-tools-menu nav { position:absolute; top:40px; right:0; z-index:80; min-width:210px; padding:8px; background:var(--ae-surface-1); border:1px solid var(--ae-border-soft); box-shadow:0 8px 28px #17303422; }
 .city-tools-menu a { display:block; padding:10px; color:var(--ae-text); }
@@ -101,7 +103,12 @@
   .city-activity > header > span { max-width:none; }
 }
 @media (max-width:600px) {
-  .city-shell .world-os-topbar { padding:12px; gap:10px; }
+  .city-shell .world-os-topbar { padding:12px; gap:8px 10px; align-items:center; }
+  .city-brand { flex:1 1 160px; margin-right:0; gap:8px; }
+  .city-brand img { width:30px; height:30px; }
+  .city-brand h1 { font-size:18px; }
+  .city-tools-menu > summary { padding:7px 10px; white-space:nowrap; }
+  .city-shell .citizen-menu-dropdown { margin-left:0; }
   .city-shell .world-os-main { padding:12px; }
   .city-shell .city3d-run-controls { gap:6px; }
   .city-shell .city3d-run-controls > span { width:100%; }

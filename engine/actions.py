@@ -86,6 +86,11 @@ PRODUCTION_ACTION_TYPES = {"purchase_production_input", "install_production_capi
 VALID_TYPES |= PRODUCTION_ACTION_TYPES
 HOUSING_ACTION_TYPES = {"specify_construction_materials", "rent_construction_home"}
 VALID_TYPES |= HOUSING_ACTION_TYPES
+LIVING_CIV_ACTION_TYPES = {
+    "found_university", "fund_scholarship", "charter_city", "build_corridor",
+    "set_life_plan", "conduct_trial", "publish_article", "run_for_office", "make_campaign_promise",
+}
+VALID_TYPES |= LIVING_CIV_ACTION_TYPES
 
 COMMUNICATION_TYPES = {"send_message", "reply_message", "forward_message"}
 _ACTION_PROVENANCE_FIELDS = {
@@ -299,6 +304,7 @@ class ActionExecutor:
                 and not (atype in EDUCATION_ACTION_TYPES and self.engine_semantics_version < 22)
                 and not (atype in PRODUCTION_ACTION_TYPES and self.engine_semantics_version < 23)
                 and not (atype in HOUSING_ACTION_TYPES and self.engine_semantics_version < 24)
+                and not (atype in LIVING_CIV_ACTION_TYPES and self.engine_semantics_version < 29)
                 and not (atype in ESTATE_BID_TYPES
                          and (self.engine_semantics_version < 20
                               or not self.e.packs.is_enabled("estates")))):
@@ -358,6 +364,7 @@ class ActionExecutor:
                 or (atype in EDUCATION_ACTION_TYPES and self.engine_semantics_version < 22)
                 or (atype in PRODUCTION_ACTION_TYPES and self.engine_semantics_version < 23)
                 or (atype in HOUSING_ACTION_TYPES and self.engine_semantics_version < 24)
+                or (atype in LIVING_CIV_ACTION_TYPES and self.engine_semantics_version < 29)
                 or (atype in ESTATE_BID_TYPES
                     and (self.engine_semantics_version < 20
                          or not self.e.packs.is_enabled("estates")))
@@ -729,7 +736,9 @@ class ActionExecutor:
             "SELECT id, owner_type, owner_id FROM accounts WHERE id=?", (to_acct,))
         if not dest:
             return {"ok": False, "reason": "destination account missing"}
-        if self.engine_semantics_version >= 22 and dest["owner_type"] == "education_enrollment":
+        if (self.engine_semantics_version >= 22 and dest["owner_type"] == "education_enrollment") or (
+            self.engine_semantics_version >= 29 and dest["owner_type"] == "education_scholarship"
+        ):
             return {"ok": False, "reason": "education escrow only accepts recorded tuition"}
         if dest["owner_type"] == "agent" and not self._alive(int(dest["owner_id"] or 0)):
             return {"ok": False, "reason": "destination agent not alive"}
@@ -1022,6 +1031,34 @@ class ActionExecutor:
 
     def _do_demolish_building(self, tick, actor_id, action, phase):
         return self.e.urban.command(tick, actor_id, "demolish_building", action)
+
+    def _do_found_university(self, tick, actor_id, action, phase):
+        return self.e.education.found_university(tick, actor_id, action)
+
+    def _do_fund_scholarship(self, tick, actor_id, action, phase):
+        return self.e.education.fund_scholarship(tick, actor_id, action)
+
+    def _do_charter_city(self, tick, actor_id, action, phase):
+        return self.e.regions.charter_city(tick, actor_id, action)
+
+    def _do_build_corridor(self, tick, actor_id, action, phase):
+        return self.e.regions.build_corridor(tick, actor_id, action)
+
+    def _do_set_life_plan(self, tick, actor_id, action, phase):
+        return self.e.life_plans.upsert(tick, actor_id, action)
+
+    def _do_conduct_trial(self, tick, actor_id, action, phase):
+        return self.e.courts.conduct_trial(tick, actor_id, action)
+
+    def _do_publish_article(self, tick, actor_id, action, phase):
+        from .journalism import publish_citizen_article
+        return publish_citizen_article(self.e, tick, actor_id, action)
+
+    def _do_run_for_office(self, tick, actor_id, action, phase):
+        return self.e.politics.run_for_office(tick, actor_id, action)
+
+    def _do_make_campaign_promise(self, tick, actor_id, action, phase):
+        return self.e.politics.make_campaign_promise(tick, actor_id, action)
 
     def _do_apply_business_permit(self, tick, actor_id, action, phase) -> dict:
         return self.e.city.apply_business_permit(tick, actor_id, action)

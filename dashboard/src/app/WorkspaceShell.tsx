@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import worldOsEmblem from "../assets/world-os-emblem.png";
+import "../city/city-workspace.css";
 import { CityRunControls } from "../city/CityRunControls";
 import { cityEvidenceParams } from "./cityNavigation.js";
 import { CitizenMenu } from "../components/CitizenMenu";
@@ -66,6 +67,7 @@ type CommandGroup = {
 
 const routeGroups: Array<{ label: string; items: RouteItem[] }> = [
   { label: "Civic Atlas", items: [
+    { path: "civilization", label: "Living Civilization", caption: "Cities, biography, press, courts & Model-IQ", icon: "world" },
     { path: "world", label: "City", caption: "Explore places, recorded days, and evidence", icon: "street" },
     { path: "season", label: "Season Broadcast", caption: "Live AgentsCity dossiers & leaderboard", icon: "world" },
     { path: "people", label: "People", caption: "Living Agents, projects, and evidence", icon: "people" },
@@ -150,11 +152,15 @@ export function WorkspaceShell() {
   const commandTrigger = useRef<HTMLButtonElement>(null);
   const commandReturnFocus = useRef<HTMLElement | null>(null);
   const activeSegment = workspaceRouteSegment(location.pathname);
-  const activeRoute = routes.find(route => route.path === activeSegment) || routes[0];
+  const availableRoutes = useMemo(
+    () => (hosted ? routes.filter(route => route.path !== "civilization") : routes),
+    [hosted],
+  );
+  const activeRoute = routes.find(route => route.path === activeSegment) || availableRoutes[0];
   const normalizedCommandQuery = commandQuery.trim().toLowerCase();
-  const filteredRoutes = useMemo(() => routes.filter(route =>
+  const filteredRoutes = useMemo(() => availableRoutes.filter(route =>
     (route.label + " " + route.caption).toLowerCase().includes(normalizedCommandQuery),
-  ), [normalizedCommandQuery]);
+  ), [availableRoutes, normalizedCommandQuery]);
 
   useEffect(() => {
     if (normalizedCommandQuery.length < 2) {
@@ -300,7 +306,7 @@ export function WorkspaceShell() {
 
 
     <section className="world-os-workbench">
-      <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" ? true : undefined}>
+      <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" && activeSegment !== "civilization" ? true : undefined}>
         <div className="world-os-context city-brand">
           <img src={worldOsEmblem} alt="" />
           <div><p className="world-os-kicker">Manyworld</p><h1>City</h1><small>{runId ? 'Run '+runId : 'Identifying run…'}</small></div>

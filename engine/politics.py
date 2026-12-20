@@ -8,7 +8,10 @@ from typing import Any, Mapping, Sequence
 from .ledger import Ledger, SYS_GOV
 from .legal import LegalInstitution
 from .packs.constitutional_rules import ConstitutionalSandbox
-from .semantics import PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+from .semantics import (
+    LIVING_CIVILIZATION_SEMANTICS_VERSION,
+    PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
+)
 from .store import Store
 from .local_participation import is_local
 
@@ -18,6 +21,11 @@ ALLOWED_POLICY_RULES = {
     "competition.hhi_threshold", "competition.delta_threshold",
     "competition.agency_capacity", "ai.mandatory_acquisition_disclosure",
     "ai.interoperability_remedy",
+}
+LIVING_CIV_POLICY_RULES = {
+    "city_charter_cost_cents",
+    "corridor_cost_cents",
+    "healthcare_coverage_bps",
 }
 
 
@@ -106,9 +114,17 @@ class PoliticalEconomy:
             "committees": 8, "agencies": 3}, phase="NIGHT_CLOSE",
             subject_type="government", subject_id=1, importance=3.0)
 
+    def _allowed_policy_rules(self) -> set[str]:
+        if int(self.engine_semantics_version) >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return ALLOWED_POLICY_RULES | LIVING_CIV_POLICY_RULES
+        return set(ALLOWED_POLICY_RULES)
+
     def _spawn_official(self, name: str, occupation: str, role: str, tick: int) -> int:
         region = self.store.query_one(
             "SELECT id,currency_code FROM regions WHERE region_key='northstar' LIMIT 1")
+        if region is None and int(self.engine_semantics_version) >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            region = self.store.query_one(
+                "SELECT id,currency_code FROM regions ORDER BY id LIMIT 1")
         region_id = int(region["id"]) if region else None
         currency = str(region["currency_code"]) if region else "USD"
         agent_id = self.store.insert(
@@ -477,12 +493,301 @@ class PoliticalEconomy:
         raw = row["summary"] if row is not None and row["summary"] else fallback_title
         return str(raw or "")[:300]
 
+    def run_for_office(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        """Allow a living adult citizen (Semantics 29+) to win or claim a legislative seat."""
+        if int(self.engine_semantics_version) < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "run_for_office requires Semantics 29"}
+        if not self.enabled:
+            return {"ok": False, "reason": "political model is disabled"}
+        if not is_local(self, actor_id):
+            return {"ok": False, "reason": "local citizen required to run for office"}
+        actor = self.store.query_one(
+            "SELECT id, name, alive, age, kind FROM agents WHERE id=?", (int(actor_id),)
+        )
+        if not actor or not actor["alive"] or int(actor["age"] or 0) < 18:
+            return {"ok": False, "reason": "living adult citizen required"}
+        existing = self._legislator_for_agent(actor_id)
+        if existing is not None:
+            return {
+                "ok": True,
+                "legislator_id": int(existing["id"]),
+                "chamber": str(existing["chamber"]),
+                "seat_number": int(existing["seat_number"]),
+                "already_seated": True,
+            }
+        if not self.store.query_one("SELECT 1 FROM political_parties LIMIT 1"):
+            self.initialize(tick)
+        chamber = str(data.get("chamber", "house")).strip().lower()
+        if chamber not in {"house", "senate"}:
+            return {"ok": False, "reason": "chamber must be house or senate"}
+        ballots = getattr(self, "ballots", None)
+        if ballots is not None and ballots.active(int(tick)):
+            closed_keys = {c.get("key") for c in ballots._events("ballot_closed", int(tick))}
+            for contest in ballots.contests(int(tick)):
+                if "bill_id" not in contest or contest.get("key") in closed_keys:
+                    continue
+                stage = str(contest.get("stage") or "")
+                affects_chamber = stage == chamber
+                if not affects_chamber and stage == "committee":
+                    bill_info = contest.get("bill") if isinstance(contest.get("bill"), Mapping) else None
+                    comm_id = bill_info.get("committee_id") if bill_info else None
+                    if comm_id is not None:
+                        comm_row = self.store.query_one(
+                            "SELECT chamber FROM committees WHERE id=?", (int(comm_id),)
+                        )
+                        affects_chamber = bool(comm_row and str(comm_row["chamber"]) == chamber)
+                if affects_chamber:
+                    return {
+                        "ok": False,
+                        "reason": "cannot replace seat while a recorded legislative ballot is open in this chamber",
+                    }
+        party_id = data.get("party_id")
+        if party_id is not None:
+            party = self.store.query_one("SELECT id FROM political_parties WHERE id=?", (int(party_id),))
+            if party is None:
+                return {"ok": False, "reason": "political party not found"}
+            resolved_party_id = int(party["id"])
+        else:
+            party = self.store.query_one("SELECT id FROM political_parties ORDER BY id LIMIT 1")
+            if party is None:
+                return {"ok": False, "reason": "no political parties configured"}
+            resolved_party_id = int(party["id"])
+
+        # Replace the highest-numbered staff legislator seat in that chamber (or add an open seat).
+        incumbent = self.store.query_one(
+            "SELECT l.id, l.seat_number FROM legislators l JOIN agents a ON a.id=l.agent_id "
+            "WHERE l.chamber=? AND l.active=1 AND a.kind='staff' "
+            "ORDER BY l.seat_number DESC LIMIT 1",
+            (chamber,),
+        )
+        incumbent_committees: list[dict[str, Any]] = []
+        if incumbent is not None:
+            seat_number = int(incumbent["seat_number"])
+            incumbent_id = int(incumbent["id"])
+            incumbent_committees = [
+                dict(r)
+                for r in self.store.query(
+                    "SELECT committee_id, is_chair FROM committee_members WHERE legislator_id=? ORDER BY committee_id",
+                    (incumbent_id,),
+                )
+            ]
+            self.store.execute("DELETE FROM committee_members WHERE legislator_id=?", (incumbent_id,))
+            self.store.update("legislators", incumbent_id, active=0)
+        else:
+            max_seat = int(
+                self.store.scalar(
+                    "SELECT COALESCE(MAX(seat_number), 0) FROM legislators WHERE chamber=?",
+                    (chamber,),
+                    default=0,
+                )
+            )
+            seat_number = max_seat + 1
+        term = self.house_interval if chamber == "house" else self.house_interval * 3
+        legislator_id = self.store.insert(
+            "legislators",
+            agent_id=int(actor_id),
+            chamber=chamber,
+            seat_number=seat_number,
+            party_id=resolved_party_id,
+            term_start_tick=int(tick),
+            term_end_tick=int(tick) + term,
+            active=1,
+        )
+        # Transfer replaced incumbent's committee memberships (preserving quorum denominators),
+        # or assign to the first committee in chamber for brand-new open seats.
+        if incumbent_committees:
+            for cm in incumbent_committees:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO committee_members(committee_id, legislator_id, is_chair) VALUES(?,?,?)",
+                    (int(cm["committee_id"]), legislator_id, int(cm["is_chair"])),
+                )
+        else:
+            comm = self.store.query_one(
+                "SELECT id FROM committees WHERE chamber=? ORDER BY id LIMIT 1", (chamber,)
+            )
+            if comm is not None:
+                self.store.execute(
+                    "INSERT OR IGNORE INTO committee_members(committee_id, legislator_id, is_chair) VALUES(?,?,0)",
+                    (int(comm["id"]), legislator_id),
+                )
+        platform_summary = str(data.get("platform_summary", "")).strip()[:400]
+        self.store.log_event(
+            int(tick),
+            "citizen_entered_office",
+            {
+                "agent_id": int(actor_id),
+                "legislator_id": legislator_id,
+                "chamber": chamber,
+                "seat_number": seat_number,
+                "party_id": resolved_party_id,
+                "platform_summary": platform_summary,
+            },
+            phase="EXECUTION",
+            subject_type="agent",
+            subject_id=int(actor_id),
+            importance=2.8,
+        )
+        return {
+            "ok": True,
+            "legislator_id": legislator_id,
+            "chamber": chamber,
+            "seat_number": seat_number,
+            "party_id": resolved_party_id,
+        }
+
+    def make_campaign_promise(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
+        """Record a verifiable campaign or policy promise for a citizen or legislator (Semantics 29+)."""
+        if int(self.engine_semantics_version) < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return {"ok": False, "reason": "make_campaign_promise requires Semantics 29"}
+        if not is_local(self, actor_id):
+            return {"ok": False, "reason": "local citizen required"}
+        actor = self.store.query_one("SELECT id, alive FROM agents WHERE id=?", (int(actor_id),))
+        if not actor or not actor["alive"]:
+            return {"ok": False, "reason": "living actor required"}
+        target_rule = str(data.get("target_rule", "")).strip()
+        if target_rule not in self._allowed_policy_rules():
+            return {"ok": False, "reason": f"unsupported target_rule: {target_rule}"}
+        direction = str(data.get("direction", "")).strip().lower()
+        if direction not in {"increase", "decrease", "enact", "oppose"}:
+            return {"ok": False, "reason": "invalid promise direction"}
+        summary = str(data.get("summary", "")).strip()[:300]
+        if len(summary) < 4:
+            return {"ok": False, "reason": "promise summary is required"}
+        target_value = data.get("target_value")
+        resolved_val = float(target_value) if target_value is not None else None
+        legislator = self._legislator_for_agent(actor_id)
+        legislator_id = int(legislator["id"]) if legislator is not None else None
+        existing_count = int(
+            self.store.scalar(
+                "SELECT COUNT(*) FROM political_promises WHERE agent_id=?",
+                (int(actor_id),),
+                default=0,
+            )
+        )
+        promise_key = str(
+            data.get("promise_key") or f"{target_rule}:{direction}:{int(tick)}:{existing_count + 1}"
+        )[:120]
+        promise_id = self.store.insert(
+            "political_promises",
+            legislator_id=legislator_id,
+            agent_id=int(actor_id),
+            promise_key=promise_key,
+            target_rule=target_rule,
+            direction=direction,
+            target_value=resolved_val,
+            summary=summary,
+            status="open",
+            promised_tick=int(tick),
+            evaluated_tick=None,
+            evaluated_bill_id=None,
+        )
+        self.store.log_event(
+            int(tick),
+            "campaign_promise_made",
+            {
+                "promise_id": promise_id,
+                "agent_id": int(actor_id),
+                "target_rule": target_rule,
+                "direction": direction,
+                "target_value": resolved_val,
+                "summary": summary,
+            },
+            phase="EXECUTION",
+            subject_type="agent",
+            subject_id=int(actor_id),
+            importance=1.7,
+        )
+        return {"ok": True, "promise_id": promise_id, "target_rule": target_rule, "direction": direction}
+
+    def _effective_policy_baseline(self, rule: str) -> Any:
+        current = self.active_policy(rule)
+        if current is not None or self.economy is None:
+            return current
+        if rule == "healthcare_coverage_bps":
+            return int(self.economy.lifecycle.h.get("coverage_bps", 0))
+        if rule == "city_charter_cost_cents":
+            return int(self.economy.regions.city_charter_cost_cents)
+        if rule == "corridor_cost_cents":
+            return int(self.economy.regions.corridor_cost_cents)
+        if rule == "tax_rate_bps":
+            return int(self.economy.gov.tax_rate_bps())
+        if rule == "unemployment_benefit_cents":
+            return int(self.economy.gov.benefit_cents())
+        return None
+
+    def _evaluate_promises_for_vote(self, bill: Any, legislator: Any, vote: str, tick: int) -> None:
+        if int(self.engine_semantics_version) < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return
+        if vote not in {"yes", "no"}:
+            return
+        changes = json.loads(str(bill["policy_changes_json"] or "{}"))
+        if not changes:
+            return
+        agent_id = int(legislator["agent_id"])
+        open_promises = self.store.query(
+            "SELECT * FROM political_promises WHERE agent_id=? AND status='open' ORDER BY id",
+            (agent_id,),
+        )
+        for prom in open_promises:
+            rule = str(prom["target_rule"])
+            if rule not in changes:
+                continue
+            direction = str(prom["direction"])
+            proposed = changes[rule]
+            current = self._effective_policy_baseline(rule)
+            if direction == "enact":
+                kept = vote == "yes"
+            elif direction == "oppose":
+                kept = vote == "no"
+            elif direction == "increase":
+                is_up = (
+                    (isinstance(proposed, (int, float)) and isinstance(current, (int, float)) and float(proposed) > float(current))
+                    or current is None
+                )
+                kept = (vote == "yes") if is_up else (vote == "no")
+            elif direction == "decrease":
+                is_down = (
+                    isinstance(proposed, (int, float))
+                    and isinstance(current, (int, float))
+                    and float(proposed) < float(current)
+                )
+                if current is None and prom["target_value"] is not None and isinstance(proposed, (int, float)):
+                    is_down = float(proposed) <= float(prom["target_value"])
+                kept = (vote == "yes") if is_down else (vote == "no")
+            else:
+                continue
+            new_status = "kept" if kept else "broken"
+            self.store.update(
+                "political_promises",
+                int(prom["id"]),
+                status=new_status,
+                evaluated_tick=int(tick),
+                evaluated_bill_id=int(bill["id"]),
+            )
+            self.store.log_event(
+                int(tick),
+                "political_promise_evaluated",
+                {
+                    "promise_id": int(prom["id"]),
+                    "agent_id": agent_id,
+                    "bill_id": int(bill["id"]),
+                    "target_rule": rule,
+                    "vote": vote,
+                    "status": new_status,
+                },
+                phase="EXECUTION",
+                subject_type="agent",
+                subject_id=agent_id,
+                importance=2.0,
+            )
+
     def _record_vote(self, bill, legislator, stage: str, vote: str, tick: int) -> None:
         self.store.execute(
             "INSERT INTO legislative_votes (bill_id,version,legislator_id,stage,vote,tick) "
             "VALUES (?,?,?,?,?,?) ON CONFLICT(bill_id,version,legislator_id,stage) DO UPDATE SET "
             "vote=excluded.vote,tick=excluded.tick",
             (bill["id"], bill["current_version"], legislator["id"], stage, vote, tick))
+        self._evaluate_promises_for_vote(bill, legislator, vote, tick)
 
     def _bill_action(self, bill_id: int, tick: int, action_type: str,
                      actor_id: int | None, detail: dict[str, Any]) -> None:
@@ -543,7 +848,7 @@ class PoliticalEconomy:
             or metadata.get("lobbying_message_ids")
         ):
             return True
-        return any(key not in ALLOWED_POLICY_RULES for key in changes)
+        return any(key not in self._allowed_policy_rules() for key in changes)
 
     def _bill_uses_constitutional_sandbox(self, bill: Any) -> bool:
         if bill is None:
@@ -570,7 +875,8 @@ class PoliticalEconomy:
             changes, effective_lag_ticks=effective_lag_ticks
         )
         if not use_sandbox:
-            unknown = sorted(set(changes) - ALLOWED_POLICY_RULES)
+            allowed_rules = self._allowed_policy_rules()
+            unknown = sorted(set(changes) - allowed_rules)
             if unknown:
                 return f"unsupported policy rules: {', '.join(unknown)}"
             for key, value in changes.items():
@@ -579,6 +885,8 @@ class PoliticalEconomy:
                         return f"{key} must be boolean"
                 elif isinstance(value, bool) or not isinstance(value, (int, float)):
                     return f"{key} must be numeric"
+                elif key in LIVING_CIV_POLICY_RULES and float(value) < 0:
+                    return f"{key} must be non-negative"
             return None
         error, _, _ = self.constitutional_sandbox.validate_scheduled_changes(
             self.store,
@@ -594,8 +902,13 @@ class PoliticalEconomy:
     def lobby(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:
         if not is_local(self, actor_id):
             return {"ok": False, "reason": "local lobbyist or lawyer required"}
-        actor = self.store.query_one("SELECT role FROM agents WHERE id=? AND alive=1", (actor_id,))
-        if not actor or (actor["role"] or "") not in {"lobbyist", "lawyer"}:
+        actor = self.store.query_one("SELECT role, kind FROM agents WHERE id=? AND alive=1", (actor_id,))
+        citizen_lobby_allowed = (
+            int(self.engine_semantics_version) >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+            and actor is not None
+            and str(actor["kind"] or "") == "citizen"
+        )
+        if not actor or ((actor["role"] or "") not in {"lobbyist", "lawyer"} and not citizen_lobby_allowed):
             return {"ok": False, "reason": "registered lobbyist or lawyer required"}
         sponsor_type = str(data.get("sponsor_type", "firm"))
         sponsor_id = int(data.get("sponsor_id", 0))
@@ -713,6 +1026,34 @@ class PoliticalEconomy:
                              importance=4.0)
         return result
 
+    def _apply_enacted_policy_side_effect(self, rule_key: str, value: Any) -> None:
+        if self.economy is None:
+            return
+        if rule_key == "city_charter_cost_cents":
+            self.economy.regions.city_charter_cost_cents = max(0, int(value))
+        elif rule_key == "corridor_cost_cents":
+            self.economy.regions.corridor_cost_cents = max(0, int(value))
+        elif rule_key == "healthcare_coverage_bps":
+            self.economy.lifecycle.h["coverage_bps"] = max(0, min(10_000, int(value)))
+
+    def rehydrate_active_policies(self) -> None:
+        """Restore persisted active policy_rules into in-memory subsystems upon reopen/fork."""
+        if self.economy is None:
+            return
+        try:
+            rows = self.store.query(
+                "SELECT rule_key, value_json FROM policy_rules WHERE status='active' ORDER BY effective_tick ASC, id ASC"
+            )
+        except Exception:
+            return
+        for row in rows:
+            try:
+                self._apply_enacted_policy_side_effect(
+                    str(row["rule_key"]), json.loads(str(row["value_json"]))
+                )
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+
     def run_nightly(self, tick: int) -> None:
         self._run_nightly(tick)
 
@@ -760,8 +1101,9 @@ class PoliticalEconomy:
                 "SELECT * FROM policy_rules WHERE status='pending' AND effective_tick<=? ORDER BY id", (tick,)):
             self.store.update("policy_rules", int(rule["id"]), status="active")
             value = json.loads(rule["value_json"])
-            if rule["rule_key"] in {"tax_rate_bps", "unemployment_benefit_cents"}:
+            if rule["rule_key"] in {"tax_rate_bps", "unemployment_benefit_cents"} or rule["rule_key"] in LIVING_CIV_POLICY_RULES:
                 self.store.record_metric(tick, rule["rule_key"], float(value))
+            self._apply_enacted_policy_side_effect(str(rule["rule_key"]), value)
             if rule["rule_key"] == "competition.agency_capacity":
                 self.store.execute(
                     "UPDATE agencies SET capacity=? WHERE name='Northstar Competition Commission'",

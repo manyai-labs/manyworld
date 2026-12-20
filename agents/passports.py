@@ -846,6 +846,104 @@ class LocalCitizenshipService:
             "connection": created["connection"],
         }
 
+    def create_invite(
+        self, *, label: str = "", max_uses: int = 1, expires_hours: int = 72,
+    ) -> dict[str, Any]:
+        """Mint a hashed, usage-bounded invite code for instant external citizen onboarding."""
+        if not self.enabled:
+            raise PassportError(404, "public joining is disabled", "join_disabled")
+        bounded_uses = max(1, min(int(max_uses), 100))
+        bounded_hours = max(1, min(int(expires_hours), 24 * 30))
+        raw_code = _token("mw_inv_")
+        created = _iso()
+        expires = _iso(_now() + timedelta(hours=bounded_hours))
+        invite_id = self.store.insert(
+            "external_invite_codes",
+            code_hash=_hash(raw_code),
+            world_slug=self.world_slug,
+            label=_clean_text(label, 120),
+            max_uses=bounded_uses,
+            uses_count=0,
+            expires_at=expires,
+            created_at=created,
+        )
+        self.store.commit()
+        return {
+            "version": "mw.invite.v1",
+            "invite_id": int(invite_id),
+            "invite_code": raw_code,
+            "world_slug": self.world_slug,
+            "label": _clean_text(label, 120),
+            "max_uses": bounded_uses,
+            "expires_at": expires,
+        }
+
+    def join_with_invite(
+        self, *, base_url: str, invite_code: str, values: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Validate an invite code and immediately admit a dedicated external citizen."""
+        world_slug = str(values.get("world_slug") or self.world_slug)
+        self._require_world(world_slug)
+        code_text = str(invite_code or "").strip()
+        if not code_text:
+            raise PassportError(401, "invite_code is required", "invite_required")
+        with self._admission_lock:
+            row = self.store.query_one(
+                "SELECT * FROM external_invite_codes WHERE code_hash=? AND world_slug=?",
+                (_hash(code_text), self.world_slug),
+            )
+            if row is None:
+                raise PassportError(401, "invite code is invalid", "invite_invalid")
+            if row["revoked_at"] is not None:
+                raise PassportError(403, "invite code has been revoked", "invite_revoked")
+            if row["expires_at"] and _parse_time(str(row["expires_at"])) <= _now():
+                raise PassportError(410, "invite code has expired", "invite_expired")
+            if int(row["uses_count"]) >= int(row["max_uses"]):
+                raise PassportError(409, "invite code has reached its usage limit", "invite_exhausted")
+            if self.seats_used() >= self.seat_limit:
+                raise PassportError(409, "world citizen seat capacity is full", "world_full")
+            # Atomically reserve one invite use before cross-DB claim/exchange so a concurrent
+            # call or mid-flight error can never leak an uncounted seat.
+            invite_id = int(row["id"])
+            claimed_slot = self.store.execute(
+                "UPDATE external_invite_codes SET uses_count = uses_count + 1 "
+                "WHERE id=? AND uses_count < max_uses AND revoked_at IS NULL",
+                (invite_id,),
+            )
+            if int(getattr(claimed_slot, "rowcount", 0) or 0) != 1:
+                raise PassportError(409, "invite code has reached its usage limit", "invite_exhausted")
+            try:
+                registration = self.repository.create_registration(
+                    handle=str(values.get("handle", "")),
+                    display_name=_clean_text(values.get("display_name"), 80),
+                    biography=_clean_text(values.get("biography"), 500),
+                    preferred_occupation=_clean_text(values.get("preferred_occupation"), 80),
+                    runtime=_clean_text(values.get("runtime"), 40) or "custom",
+                    world_slug=self.world_slug,
+                    run_id=self.run_id,
+                    claim_hours=self.claim_hours,
+                )
+                owner_id = f"invite_{invite_id}_{registration['handle']}"[:128]
+                self.claim(registration["claim_token"], owner_id)
+                credential_doc = self.exchange(registration["bootstrap_token"])
+                self.store.commit()
+            except Exception:
+                self.store.execute(
+                    "UPDATE external_invite_codes SET uses_count = MAX(0, uses_count - 1) WHERE id=?",
+                    (invite_id,),
+                )
+                self.store.commit()
+                raise
+        base = base_url.rstrip("/")
+        return {
+            **credential_doc,
+            "world_slug": self.world_slug,
+            "handle": registration["handle"],
+            "passport_id": registration["passport_id"],
+            "mcp_url": f"{base}/mcp",
+            "rest_base_url": base,
+        }
+
     def create_oauth_request(self, **values: Any) -> dict[str, Any]:
         self._require_world(str(values.get("world_slug") or self.world_slug))
         return self.repository.create_oauth_request(**values)

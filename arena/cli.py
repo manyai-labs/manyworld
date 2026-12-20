@@ -8,6 +8,8 @@ import sys
 from typing import Any
 
 from .bundle import verify_world_bundle
+from .civilization_cli import register_civilization_commands
+from .lab_cli import register_lab_commands
 from .runner import run_arena
 from .scenarios import list_scenarios
 from .scoring import rank_scorecards
@@ -169,8 +171,13 @@ def _cmd_leaderboard(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="manyworld", description="Manyworld CLI and Arena benchmark league")
+    parser = argparse.ArgumentParser(
+        prog="manyworld",
+        description="Manyworld Living Civilization CLI, External Citizen Onboarding & Arena League",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
+    register_civilization_commands(sub)
+    register_lab_commands(sub)
 
     arena_parser = sub.add_parser("arena", help="Run, verify, and rank Manyworld Arena benchmarks")
     arena_sub = arena_parser.add_subparsers(dest="arena_command", required=True)

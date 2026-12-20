@@ -447,11 +447,120 @@ class AgentRuntime:
         pipeline_gate = asyncio.Semaphore(self.decision_pipeline_width)
         with self.mem.batch_access_updates():
             semantics = int(self.config.get("engine_semantics_version", 1))
+            lod_cfg = self.config.get("lod_minds") or {}
+            can_lod_minds = (
+                semantics >= 29
+                and bool(lod_cfg.get("enabled", False))
+                and getattr(self._decide_one, "__func__", None) is AgentRuntime._decide_one
+            )
             can_fast_periphery = (
                 semantics == 7
                 and getattr(self._decide_one, "__func__", None) is AgentRuntime._decide_one
             )
-            if can_fast_periphery:
+            if can_lod_minds:
+                indexed_results: list[Any] = [None] * len(agents)
+                habit_entries: list[tuple[int, Any]] = []
+                strategic_entries: list[tuple[int, Any, str]] = []
+                review_interval = max(1, int(lod_cfg.get("review_interval_ticks", 14)))
+
+                def _partition_lod():
+                    habits = []
+                    strategics = []
+                    wake_state = self.scheduler._wake_state(tick)
+                    event_triggered_ids = wake_state["event_triggered"]
+                    unpriced_holder_ids = wake_state["unpriced_holders"]
+                    city_enabled = bool(getattr(self.e, "city", None) and self.e.city.enabled)
+                    for idx, ag in enumerate(agents):
+                        is_plain_citizen = (
+                            str(ag["kind"] or "") == "citizen"
+                            and str(ag["role"] or "") in ("", "citizen")
+                        )
+                        if not is_plain_citizen:
+                            strategics.append((idx, ag, "institutional_role"))
+                            continue
+                        if city_enabled and self.e.city.required_appointment_action(int(ag["id"]), tick) is not None:
+                            strategics.append((idx, ag, "required_civic_appointment"))
+                            continue
+                        salient, reason = self.e.life_plans.is_salient_wake(
+                            ag,
+                            tick,
+                            event_triggered_ids=event_triggered_ids,
+                            unpriced_holder_ids=unpriced_holder_ids,
+                        )
+                        if salient:
+                            strategics.append((idx, ag, reason))
+                        else:
+                            habits.append((idx, ag))
+                    return habits, strategics
+
+                habit_entries, strategic_entries = await self._run_sync_writer(_partition_lod)
+
+                def _run_habit_chunk(chunk):
+                    chunk_out = []
+                    for idx, ag in chunk:
+                        try:
+                            aid = int(ag["id"])
+                            habit_actions = self.e.life_plans.compile_habit_actions(
+                                aid, tick, max_actions=2
+                            )
+                            res = {
+                                "agent_id": aid,
+                                "purpose": "life_plan_habit",
+                                "envelope": {"actions": habit_actions, "belief_updates": []},
+                                "reasoning": "Routine daily habit compiled from active LifePlan (LOD fast-path).",
+                                "llm_call_id": None,
+                                "communication_sources": [],
+                                "communication_read_context_key": None,
+                                "attention_context_key": None,
+                                "attention_source_event_ids": [],
+                            }
+                        except Exception as exc:
+                            res = exc
+                        chunk_out.append((idx, res))
+                    return chunk_out
+
+                for start in range(0, len(habit_entries), 64):
+                    chunk = habit_entries[start:start + 64]
+                    chunk_results = await self._run_sync_writer(_run_habit_chunk, chunk)
+                    for idx, res in chunk_results:
+                        indexed_results[idx] = res
+
+                if strategic_entries:
+                    strat_tasks = [
+                        self._decide_pipelined_guarded(
+                            tick,
+                            agent,
+                            preparation_gate=preparation_gate,
+                            dispatch_gate=dispatch_gate,
+                            pipeline_gate=pipeline_gate,
+                        )
+                        for _, agent, _ in strategic_entries
+                    ]
+                    strat_results = await _gather_fail_fast(strat_tasks)
+                    to_refresh = []
+                    for (idx, ag, reason), res in zip(strategic_entries, strat_results):
+                        indexed_results[idx] = res
+                        if (
+                            reason in {"initial_life_plan", "periodic_strategic_review"}
+                            and isinstance(res, dict)
+                            and str(ag["kind"] or "") == "citizen"
+                        ):
+                            emitted = [
+                                a.get("type")
+                                for a in ((res.get("envelope") or {}).get("actions") or [])
+                                if isinstance(a, dict)
+                            ]
+                            if "set_life_plan" not in emitted:
+                                to_refresh.append(ag)
+                    if to_refresh:
+                        def _refresh_plans():
+                            for ag in to_refresh:
+                                self.e.life_plans.ensure_baseline_reviewed(
+                                    tick, ag, review_interval_ticks=review_interval
+                                )
+                        await self._run_sync_writer(_refresh_plans)
+                results = indexed_results
+            elif can_fast_periphery:
                 indexed_results: list[Any] = [None] * len(agents)
                 core_entries = []
                 periphery_entries = []

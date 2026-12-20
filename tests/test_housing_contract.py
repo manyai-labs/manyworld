@@ -40,18 +40,19 @@ def test_schema32_source_hashes_survive_additive_upgrade(tmp_path, monkeypatch):
     source_bytes = source.read_bytes()
     upgrade = tmp_path/"upgrade.db"
     upgrade.write_bytes(source_bytes)
+    from engine.schema import SCHEMA_VERSION
     original = registry.registered_migrations()
-    broken = registry.Migration.create(33,original[-1].name,
+    broken = registry.Migration.create(33,next(m.name for m in original if m.version == 33),
         "CREATE TABLE construction_material_terms(project_id INTEGER PRIMARY KEY); SELECT * FROM missing_probe;")
     with monkeypatch.context() as context:
-        context.setattr(registry,"_MIGRATIONS",(*original[:-1],broken))
+        context.setattr(registry,"_MIGRATIONS",tuple(broken if m.version == 33 else m for m in original))
         with pytest.raises(registry.MigrationError):
             Store(str(upgrade))
     with closing(sqlite3.connect(str(upgrade))) as conn:
         assert conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] == 32
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='construction_material_terms'").fetchone()
     with closing(Store(str(upgrade))) as store:
-        assert store.scalar("SELECT MAX(version) FROM schema_migrations") == 33
+        assert store.scalar("SELECT MAX(version) FROM schema_migrations") == SCHEMA_VERSION
         after = canonical_hashes(store)
         assert after["contract_id"] == "hash-contract-v13"
         assert {name for name in before["tables"] if before["tables"][name] != after["tables"][name]} == {"run_meta"}

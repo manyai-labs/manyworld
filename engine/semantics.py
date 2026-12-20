@@ -21,7 +21,11 @@ BANK_FUNDING_SEMANTICS_VERSION = 25
 FIRM_FINANCE_SEMANTICS_VERSION = 26
 AGENT_HARNESS_SEMANTICS_VERSION = 27
 PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION = 28
-CURRENT_ENGINE_SEMANTICS_VERSION = PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+# Semantics 1-28 are frozen as replay-only historical contracts. All new
+# Living Civilization mechanisms target Semantics 29+.
+FROZEN_LEGACY_MAX_SEMANTICS_VERSION = PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+LIVING_CIVILIZATION_SEMANTICS_VERSION = 29
+CURRENT_ENGINE_SEMANTICS_VERSION = LIVING_CIVILIZATION_SEMANTICS_VERSION
 SUPPORTED_ENGINE_SEMANTICS = (
     *range(1, LEGACY_ENGINE_SEMANTICS_VERSION + 1),
     EDUCATION_SEMANTICS_VERSION,
@@ -31,6 +35,7 @@ SUPPORTED_ENGINE_SEMANTICS = (
     FIRM_FINANCE_SEMANTICS_VERSION,
     AGENT_HARNESS_SEMANTICS_VERSION,
     PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
+    LIVING_CIVILIZATION_SEMANTICS_VERSION,
 )
 KERNEL_V2_VERSION = 2
 
@@ -125,3 +130,15 @@ def semantics_version(
             return require_semantics_version(config)
         return validate_engine_semantics_version(default)
     return validate_engine_semantics_version(config["engine_semantics_version"])
+
+
+def is_living_civilization(config_or_version: Mapping[str, Any] | int | None) -> bool:
+    """Return True when the run targets the Semantics 29+ Living Civilization baseline."""
+    if isinstance(config_or_version, int) and not isinstance(config_or_version, bool):
+        return config_or_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+    if not isinstance(config_or_version, Mapping):
+        return False
+    raw = config_or_version.get("engine_semantics_version")
+    if raw is None:
+        return False
+    return validate_engine_semantics_version(raw) >= LIVING_CIVILIZATION_SEMANTICS_VERSION

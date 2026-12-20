@@ -305,6 +305,8 @@ def create_app(world: World, *, served_ticks: int | None = None,
     app.state.run_controller = controller
     from server.v2_api import install_v2_routes
     install_v2_routes(app, world, controller, operator_workspace=operator_workspace)
+    from server.living_civ_api import install_living_civ_routes
+    install_living_civ_routes(app, world, hosted_safe=hosted_safe)
     from server.external_api import install_external_routes
     install_external_routes(app, world, hosted_safe=hosted_safe,
                             passport_repository=passport_repository)
@@ -556,6 +558,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
     @app.get("/api/run/status")
     async def run_status():
         payload = controller.status()
+        payload["semantics_version"] = int(world.economy.engine_semantics_version)
         citizenship = getattr(app.state, "citizenship_service", None)
         if citizenship is not None and citizenship.enabled:
             from server.citizenship_api import navigation_document

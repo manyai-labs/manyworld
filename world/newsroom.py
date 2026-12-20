@@ -16,9 +16,15 @@ from itertools import accumulate
 import json
 import math
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from engine.core import Economy
+from engine.journalism import (
+    TRUE_OFFWORLD_BRANDS_RE as _TRUE_OFFWORLD_BRANDS_RE,
+    audit_article_grounding,
+    classify_article_beat,
+    publish_citizen_article,
+)
 from engine.keyed_random import daily_draw, daily_seed, person_key, policy_seed
 from engine.local_participation import is_local
 from engine.semantics import AGENT_HARNESS_SEMANTICS_VERSION
@@ -307,6 +313,18 @@ class Newsroom:
                         "outlet": outlet["name"], "headline": art["headline"],
                         "tone": art.get("tone", 0.0)},
                         phase="NEWSROOM", importance=1.5)
+                    if int(self.e.engine_semantics_version) >= 29:
+                        audit_article_grounding(
+                            self.store,
+                            tick,
+                            aid,
+                            art["headline"][:200],
+                            art.get("body", "")[:2000],
+                            [int(item) for item in art.get("source_event_ids", [])],
+                            outlet_id=int(outlet["id"]),
+                            author_agent_id=self._desk_agent("editor", int(outlet["id"])),
+                            phase="NEWSROOM",
+                        )
                     articles.append(art)
             return articles
 
@@ -1154,7 +1172,11 @@ class Conversations:
                 if len(avoid_texts) > 24 else None
             )
             if (repeats_question
-                    or self._has_ungrounded_detail(text, grounded_persona=grounded_persona)
+                    or self._has_ungrounded_detail(
+                        text,
+                        grounded_persona=grounded_persona,
+                        living_civilization=int(self.e.engine_semantics_version) >= 29,
+                    )
                     or self._previously_said(text, avoid_texts, _prior_index=prior_index)):
                 fallback_context = dict(context)
                 fallback_context["avoid_texts"] = list(avoid_texts)
@@ -1533,13 +1555,24 @@ class Conversations:
         return {"state": state, "memories": mems, "inbox_subjects": inbox_subjects}
 
     @staticmethod
-    def _has_ungrounded_detail(text: str, *, grounded_persona: bool = False) -> bool:
+    def _has_ungrounded_detail(
+        text: str,
+        *,
+        grounded_persona: bool = False,
+        living_civilization: bool = False,
+    ) -> bool:
         """Allow only cautious, impersonal provider lines under legacy semantics,
-        or grounded in-world first-person lines under Semantics 27+."""
+        grounded in-world first-person lines under Semantics 27+, and real
+        courtroom/civic vocabulary (attorney, lawsuit, litigation) under Semantics 29+."""
         lowered = text.lower()
         if grounded_persona:
+            if living_civilization:
+                return bool(_TRUE_OFFWORLD_BRANDS_RE.search(lowered))
             return bool(_OFFWORLD_UNGROUNDED_RE.search(lowered))
-        if any(pattern.search(lowered) for pattern in _UNGROUNDED_DETAIL_RES):
+        if living_civilization and not _TRUE_OFFWORLD_BRANDS_RE.search(lowered):
+            if any(pattern.search(lowered) for pattern in _UNGROUNDED_DETAIL_RES[1:]):
+                return True
+        elif any(pattern.search(lowered) for pattern in _UNGROUNDED_DETAIL_RES):
             return True
         if _FIRST_PERSON_RE.search(lowered):
             return True

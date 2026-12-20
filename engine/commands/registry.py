@@ -7,8 +7,10 @@ from typing import Iterable, Type
 from pydantic import BaseModel, ValidationError as PydanticValidationError
 
 from .models import (ApplyBusinessPermit, ApplyConstructionPermit,
-                     AttendCivicAppointment,
-                     ConstructBuilding, CancelUrbanConstruction, DemolishBuilding,
+                     AttendCivicAppointment, BuildCorridor, CharterCity,
+                     ConductTrial, ConstructBuilding, CancelUrbanConstruction, DemolishBuilding,
+                     FoundUniversity, FundScholarship, LivingCivConstructBuilding,
+                     MakeCampaignPromise, PublishArticle, RunForOffice, SetLifePlan,
 
                      BuyComputePlan, CancelComputePlan,
                      CancelConstruction, ContributeConstructionFunding,
@@ -56,6 +58,8 @@ class CommandRegistry:
             raise CommandValidationError(f"unknown action type: {command_type}")
         if semantics >= 24 and command_type == "perform_construction_work":
             return replace(definition, model=MaterialConstructionWork)
+        if semantics >= 29 and command_type == "construct_building":
+            return replace(definition, model=LivingCivConstructBuilding)
         return definition
 
     def validate(self, command_type: str, payload: dict, semantics: int) -> tuple[CommandDefinition, dict]:
@@ -143,6 +147,18 @@ ESTATE_BID_MODELS = {
     "withdraw_estate_unlisted_bid": WithdrawEstateUnlistedBid,
 }
 
+LIVING_CIVILIZATION_MODELS = {
+    "found_university": FoundUniversity,
+    "fund_scholarship": FundScholarship,
+    "charter_city": CharterCity,
+    "build_corridor": BuildCorridor,
+    "set_life_plan": SetLifePlan,
+    "conduct_trial": ConductTrial,
+    "publish_article": PublishArticle,
+    "run_for_office": RunForOffice,
+    "make_campaign_promise": MakeCampaignPromise,
+}
+
 
 def default_registry(known_types: Iterable[str]) -> CommandRegistry:
     registry = CommandRegistry()
@@ -161,6 +177,7 @@ def default_registry(known_types: Iterable[str]) -> CommandRegistry:
         | legal_mandates
         | set(ESTATE_BID_MODELS)
         | set(URBAN_MODELS)
+        | set(LIVING_CIVILIZATION_MODELS)
     )
     for command_type in sorted(set(known_types) - strict_types):
         registry.register(CommandDefinition(
@@ -219,5 +236,7 @@ def default_registry(known_types: Iterable[str]) -> CommandRegistry:
             handler_name=f"_do_{command_type}", introduced_in_semantics=20))
     for command_type, model in URBAN_MODELS.items():
         registry.register(CommandDefinition(command_type, model, f"_do_{command_type}", 13))
+    for command_type, model in LIVING_CIVILIZATION_MODELS.items():
+        registry.register(CommandDefinition(command_type, model, f"_do_{command_type}", 29))
 
     return registry

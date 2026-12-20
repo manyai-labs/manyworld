@@ -27,6 +27,8 @@ from . import (
     v031_education,
     v032_production_network,
     v033_housing_construction,
+    v034_living_civilization,
+    v035_living_institutions,
 )
 
 
@@ -120,6 +122,8 @@ _MIGRATIONS = (
     Migration.create(31, v031_education.NAME, v031_education.SQL, verify=v031_education.verify),
     Migration.create(32, v032_production_network.NAME, v032_production_network.SQL, verify=v032_production_network.verify),
     Migration.create(33, v033_housing_construction.NAME, v033_housing_construction.SQL, verify=v033_housing_construction.verify),
+    Migration.create(34, v034_living_civilization.NAME, v034_living_civilization.SQL, verify=v034_living_civilization.verify),
+    Migration.create(35, v035_living_institutions.NAME, v035_living_institutions.SQL, verify=v035_living_institutions.verify),
 )
 
 

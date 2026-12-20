@@ -153,6 +153,27 @@ do_nothing. Projects progress through proposed, permitting, funding, building,
 and completed. Funding, wages, procurement, and refunds settle through the
 ledger. A project is not an operational place until completion."""
 
+LIVING_CIVILIZATION_ACTIONS_SUFFIX = """
+Semantics 29 Living Civilization actions (all monetary effects settle through the ledger):
+- Planning: set_life_plan{career_goal,savings_target_bps?,invest_risk_tolerance?,
+  education_target_major?,civic_priority?,shopping_budget_cents?,autopilot_enabled?,
+  review_interval_ticks?,notes?}.
+- Urban construction: construct_building{firm_id,parcel_id,template_key,request_key}
+  supports templates workplace|retail|housing|hospital|university|courthouse|media_house|transit_hub.
+- Universities & scholarships: found_university{firm_id,major,school_key,request_key,seats?,
+  fee_per_session_cents?,session_minutes?,required_minutes?,duration_ticks?}
+  (major: medicine|law|engineering|finance|journalism|governance);
+  fund_scholarship{program_id,grant_per_student_cents,total_endowment_cents,request_key,firm_id?}.
+- Multi-city growth: charter_city{region_key,name,x,y,specialization,request_key,currency_code?,firm_id?};
+  build_corridor{origin_region_id,destination_region_id,request_key,firm_id?}.
+- Courts: conduct_trial{matter_id,evidence_event_ids?,outcome?,remedy?,plaintiff_argument?,
+  defense_argument?,judge_opinion?}.
+- Press: publish_article{headline,body,source_event_ids,outlet_id?,beat?,tone?} — cite only real
+  event IDs supplied in context; never reference off-world platforms.
+- Office & accountability: run_for_office{chamber?,party_id?,platform_summary?};
+  make_campaign_promise{target_rule,direction,summary,target_value?,promise_key?}
+  (direction: increase|decrease|enact|oppose)."""
+
 
 def render_cognition_and_civic_user_slices(context: Mapping[str, Any]) -> list[str]:
     """Render cognition, frontier, attention, civic, and construction sections."""
@@ -213,6 +234,11 @@ def render_cognition_and_civic_user_slices(context: Mapping[str, Any]) -> list[s
     if context.get("housing_rental"):
         lines.append("[OPTIONAL HOUSING RENTAL - COPY AT MOST ONE QUOTE] "
                      + json.dumps(context["housing_rental"], separators=(",", ":"), ensure_ascii=False)[:6000])
+    if context.get("living_civilization"):
+        lines.append(
+            "[LIVING CIVILIZATION - LIFE PLAN, UNIVERSITIES, CITIES, COURTS, PRESS & OFFICE] "
+            + json.dumps(context["living_civilization"], separators=(",", ":"), ensure_ascii=False)[:6000]
+        )
     return lines
 
 
@@ -257,6 +283,8 @@ def assemble_domain_system_prompt(
             system += COMMONS_UNTRUSTED_SUFFIX
         if semantics_version >= 11:
             system += COGNITION_ACTIONS_SUFFIX
+        if semantics_version >= 29:
+            system += LIVING_CIVILIZATION_ACTIONS_SUFFIX
 
     if context.get("population_boundary"):
         system += (
@@ -437,6 +465,7 @@ __all__ = [
     "ENTREPRENEURSHIP_ACTIONS_SUFFIX",
     "INSTITUTIONAL_ACTIONS_SUFFIX",
     "LABOR_IPO_ACTIONS_SUFFIX",
+    "LIVING_CIVILIZATION_ACTIONS_SUFFIX",
     "NUMERIC_GROUNDING_SUFFIX",
     "PROMPT_HARDENING_SEMANTICS_VERSION",
     "SEMANTICS7_INSTITUTIONAL_ACTIONS_SUFFIX",

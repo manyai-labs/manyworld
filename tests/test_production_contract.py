@@ -62,7 +62,8 @@ def test_schema31_upgrade_preserves_source_and_prior_v12_table_content(tmp_path,
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='production_sites'").fetchone()
     store=Store(str(failed))
     try:
-        assert store.scalar("SELECT MAX(version) FROM schema_migrations")==33
+        from engine.schema import SCHEMA_VERSION
+        assert store.scalar("SELECT MAX(version) FROM schema_migrations")==SCHEMA_VERSION
         after=canonical_hashes(store)
         # A migrated copy honestly records the new schema_version in run_meta.
         # All other authoritative and derived table digests stay identical;
