@@ -755,6 +755,25 @@ def execute_prepared_fork(prepared: Mapping[str, Any]) -> dict[str, Any]:
             req_bps = int(banks_ov["reserve_requirement_bps"])
             child_world.store.execute("UPDATE banks SET reserve_requirement_bps=?", (req_bps,))
             applied_state_overrides["reserve_requirement_bps"] = req_bps
+        health_ov = clean_overrides.get("health") or {}
+        if "coverage_bps" in health_ov:
+            cov_bps = max(0, min(10_000, int(health_ov["coverage_bps"])))
+            child_world.economy.lifecycle.h["coverage_bps"] = cov_bps
+            if child_world.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='policy_rules'"
+            ):
+                child_world.store.execute(
+                    "UPDATE policy_rules SET status='superseded' "
+                    "WHERE status='active' AND rule_key='healthcare_coverage_bps' AND effective_tick<=?",
+                    (int(resolved_fork_tick),),
+                )
+            child_world.store.record_metric(resolved_fork_tick, "healthcare_coverage_bps", cov_bps)
+            applied_state_overrides["healthcare_coverage_bps"] = cov_bps
+        if "premium_cents" in health_ov:
+            prem_cents = max(0, int(health_ov["premium_cents"]))
+            child_world.economy.lifecycle.h["premium_cents"] = prem_cents
+            child_world.store.record_metric(resolved_fork_tick, "healthcare_premium_cents", prem_cents)
+            applied_state_overrides["healthcare_premium_cents"] = prem_cents
         if applied_state_overrides:
             child_world.store.log_event(
                 resolved_fork_tick,

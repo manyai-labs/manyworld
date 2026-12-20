@@ -103,7 +103,10 @@ STUDY_REGISTRY: dict[str, LabStudySpec] = {
             "relieve urban parcel scarcity and alter firm output and cross-city dynamics relative "
             "to a single-city constrained Foundersburg?"
         ),
-        design="Paired-seed comparison of single-city constrained Foundersburg vs multi-city + corridor expansion.",
+        design=(
+            "Paired-seed comparison of single-city constrained Foundersburg vs multi-city + corridor expansion "
+            "(identical matched 700,000-cent pioneer endowment granted in both arms; charter & corridor charged only in treatment)."
+        ),
         arms=("single_city_control", "multi_city_corridor"),
         default_ticks=8,
         default_seeds=2,
@@ -326,15 +329,19 @@ def _extract_run_rows(
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """Collect tidy analytical panel rows and arm summary metrics from a live closed/completed world."""
     store = world.store
-    overview = build_civilization_overview(world)
-    pulse = build_civilization_pulse(world)
+    overview = build_civilization_overview(world, firm_limit=None, include_deceased=True)
+    pulse = build_civilization_pulse(world, article_limit=None, trial_limit=None)
     tick = int(overview["meta"]["tick"])
 
     person_rows: list[dict[str, Any]] = []
     for c in overview["citizens"]:
         aid = int(c["id"])
         cur_tier = str(c["model_tier"])
-        assigned_tier = str(assigned_tiers.get(aid, cur_tier)) if assigned_tiers else cur_tier
+        in_initial_cohort = 1 if (assigned_tiers is None or aid in assigned_tiers) else 0
+        if assigned_tiers is not None:
+            assigned_tier = str(assigned_tiers[aid]) if aid in assigned_tiers else "post_genesis"
+        else:
+            assigned_tier = cur_tier
         person_rows.append({
             "study": study,
             "arm": arm,
@@ -347,6 +354,7 @@ def _extract_run_rows(
             "age": int(c["age"]),
             "health": str(c["health"]),
             "alive": 1 if c["alive"] else 0,
+            "in_initial_cohort": in_initial_cohort,
             "region_id": int(c["region_id"]),
             "model_tier": cur_tier,
             "assigned_model_tier": assigned_tier,
@@ -445,8 +453,9 @@ def _extract_run_rows(
             **row,
         })
 
-    net_worths = [float(r["net_worth_cents"]) for r in person_rows]
-    sick_or_crit = sum(1 for r in person_rows if r["health"] in {"sick", "critical"})
+    living_person_rows = [r for r in person_rows if r["alive"] == 1]
+    net_worths = [float(r["net_worth_cents"]) for r in living_person_rows]
+    sick_or_crit = sum(1 for r in living_person_rows if r["health"] in {"sick", "critical"})
     deceased = int(store.scalar("SELECT COUNT(*) FROM agents WHERE kind='citizen' AND alive=0", default=0))
     total_parcels = sum(int(c["parcels_total"]) for c in city_rows)
     occupied_parcels = sum(int(c["parcels_occupied"]) for c in city_rows)
@@ -455,7 +464,7 @@ def _extract_run_rows(
         "seed": int(seed),
         "run_id": run_id,
         "tick": tick,
-        "living_citizens": len(person_rows),
+        "living_citizens": len(living_person_rows),
         "deceased_citizens": deceased,
         "sick_or_critical": sick_or_crit,
         "mean_net_worth_cents": round(float(statistics.mean(net_worths)), 2) if net_worths else 0.0,
@@ -523,7 +532,8 @@ def _write_parquet_panels_and_duckdb(
         "person_day": [
             ("study", "VARCHAR"), ("arm", "VARCHAR"), ("seed", "BIGINT"), ("run_id", "VARCHAR"),
             ("tick", "BIGINT"), ("agent_id", "BIGINT"), ("name", "VARCHAR"), ("occupation", "VARCHAR"),
-            ("age", "BIGINT"), ("health", "VARCHAR"), ("alive", "BIGINT"), ("region_id", "BIGINT"),
+            ("age", "BIGINT"), ("health", "VARCHAR"), ("alive", "BIGINT"),
+            ("in_initial_cohort", "BIGINT"), ("region_id", "BIGINT"),
             ("model_tier", "VARCHAR"), ("assigned_model_tier", "VARCHAR"),
             ("cash_cents", "BIGINT"), ("savings_cents", "BIGINT"),
             ("stock_value_cents", "BIGINT"), ("net_worth_cents", "BIGINT"), ("degrees_count", "BIGINT"),
@@ -837,15 +847,17 @@ def run_lab_study(
                 cfg["external_gateway"]["public_join"]["passport_db_path"] = str(arm_dir / "passports.db")
                 store, world, run_id = open_run(cfg, None, None, data_dir=arm_dir)
                 try:
-                    if arm == "multi_city_corridor":
-                        e = world.economy
-                        ex = ActionExecutor(e)
-                        founder = store.query_one(
-                            "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND age>=18 ORDER BY id LIMIT 1"
-                        )
-                        if founder is not None:
-                            fid = int(founder["id"])
-                            _grant_cash(e, 0, fid, 700_000)
+                    e = world.economy
+                    founder = store.query_one(
+                        "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND age>=18 ORDER BY id LIMIT 1"
+                    )
+                    if founder is not None:
+                        fid = int(founder["id"])
+                        # Grant the identical starting endowment to the matched founder in BOTH arms
+                        # so the paired contrast isolates city chartering + corridor infrastructure.
+                        _grant_cash(e, 0, fid, 700_000)
+                        if arm == "multi_city_corridor":
+                            ex = ActionExecutor(e)
                             charter = ex.execute_action(0, fid, {
                                 "type": "charter_city",
                                 "region_key": f"harborview_{seed}",
@@ -862,7 +874,7 @@ def run_lab_study(
                                     "destination_region_id": int(charter["region_id"]),
                                     "request_key": f"lab-corridor-{seed}",
                                 })
-                            store.commit()
+                        store.commit()
                     asyncio.run(world.run(max_ticks=n_ticks))
                     rows_bundle, summary = _extract_run_rows(
                         world, study=study_slug, arm=arm, seed=seed, run_id=run_id
@@ -903,23 +915,61 @@ def run_lab_study(
     comparisons["arm_net_worth_diff_cents"] = _paired_seed_bootstrap_ci(arm_paired_diffs, seed=base_seed + 101)
 
     if study_slug == "cognitive-stratification":
-        # Intent-to-treat fixed-cohort contrast computed per matched seed within the 'cohort' arm.
-        cohort_seed_diffs: list[float] = []
+        # Strict intent-to-treat (ITT) fixed-initial-cohort contrast per matched seed within 'cohort':
+        # includes every citizen assigned at tick 0 (deceased members retained at terminal realized net worth,
+        # typically 0 after estate settlement) and excludes post-genesis arrivals.
+        # Survivors-only contrast over the same initial cohort is reported separately and labeled explicitly.
+        cohort_itt_diffs: list[float] = []
+        cohort_survivor_diffs: list[float] = []
         for s in sorted({int(r["seed"]) for r in run_records if r["arm"] == "cohort"}):
-            prem = [
+            prem_itt = [
+                float(r["net_worth_cents"]) if int(r["alive"]) == 1 else 0.0
+                for r in all_panels["person_day"]
+                if r["arm"] == "cohort"
+                and int(r["seed"]) == s
+                and int(r.get("in_initial_cohort", 0)) == 1
+                and r["assigned_model_tier"] == "premium"
+            ]
+            loc_itt = [
+                float(r["net_worth_cents"]) if int(r["alive"]) == 1 else 0.0
+                for r in all_panels["person_day"]
+                if r["arm"] == "cohort"
+                and int(r["seed"]) == s
+                and int(r.get("in_initial_cohort", 0)) == 1
+                and r["assigned_model_tier"] == "local"
+            ]
+            if prem_itt and loc_itt:
+                cohort_itt_diffs.append(float(statistics.mean(prem_itt) - statistics.mean(loc_itt)))
+            prem_surv = [
                 float(r["net_worth_cents"])
                 for r in all_panels["person_day"]
-                if r["arm"] == "cohort" and int(r["seed"]) == s and r["assigned_model_tier"] == "premium"
+                if r["arm"] == "cohort"
+                and int(r["seed"]) == s
+                and int(r.get("in_initial_cohort", 0)) == 1
+                and int(r["alive"]) == 1
+                and r["assigned_model_tier"] == "premium"
             ]
-            loc = [
+            loc_surv = [
                 float(r["net_worth_cents"])
                 for r in all_panels["person_day"]
-                if r["arm"] == "cohort" and int(r["seed"]) == s and r["assigned_model_tier"] == "local"
+                if r["arm"] == "cohort"
+                and int(r["seed"]) == s
+                and int(r.get("in_initial_cohort", 0)) == 1
+                and int(r["alive"]) == 1
+                and r["assigned_model_tier"] == "local"
             ]
-            if prem and loc:
-                cohort_seed_diffs.append(float(statistics.mean(prem) - statistics.mean(loc)))
+            if prem_surv and loc_surv:
+                cohort_survivor_diffs.append(float(statistics.mean(prem_surv) - statistics.mean(loc_surv)))
         comparisons["premium_minus_local_net_worth_cents"] = _paired_seed_bootstrap_ci(
-            cohort_seed_diffs, seed=base_seed + 202
+            cohort_itt_diffs, seed=base_seed + 202
+        )
+        comparisons["premium_minus_local_survivors_net_worth_cents"] = _paired_seed_bootstrap_ci(
+            cohort_survivor_diffs, seed=base_seed + 203
+        )
+        comparisons["itt_cohort_definition"] = (
+            "Fixed genesis cohort (in_initial_cohort=1, post-genesis arrivals excluded); "
+            "deceased cohort members retained in ITT with terminal net_worth_cents=0. "
+            "Survivors-only contrast reported separately under premium_minus_local_survivors_net_worth_cents."
         )
         comparisons["earned_minus_cohort_gini"] = round(
             arm_aggregates["earned"]["avg_gini_net_worth"] - arm_aggregates["cohort"]["avg_gini_net_worth"], 6

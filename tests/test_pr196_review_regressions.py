@@ -583,3 +583,286 @@ def test_lod_partition_keeps_civic_appointments_and_salient_wakes_strategic(tmp_
     finally:
         world.close()
 
+
+def test_multiverse_health_override_supersedes_inherited_policy_and_persists_on_reopen(tmp_path):
+    """Covers PRRT_kwDOTUPgv87GmEt4 (world/multiverse.py:55): fork health override beats inherited rule across reopen."""
+    import asyncio
+    from world.multiverse import fork_branch
+
+    cfg = copy.deepcopy(load_config("runs/founding-town.yaml"))
+    cfg["seed"] = 7107
+    cfg["population"]["size"] = 32
+    cfg["checkpoint_every"] = 2
+    cfg["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "passports.db")
+    store, world, _run_id = open_run(cfg, None, None, data_dir=tmp_path)
+    try:
+        # Enact an inherited active healthcare_coverage_bps policy rule at 2000 bps on parent.
+        store.insert(
+            "policy_rules",
+            bill_id=None,
+            rule_key="healthcare_coverage_bps",
+            value_json="2000",
+            enacted_tick=1,
+            effective_tick=1,
+            status="active",
+        )
+        world.economy.politics.rehydrate_active_policies()
+        assert world.economy.lifecycle.h["coverage_bps"] == 2000
+        store.commit()
+
+        for _ in range(2):
+            asyncio.run(world.step())
+
+        res = fork_branch(
+            store,
+            fork_tick=2,
+            policy_overrides={"health": {"coverage_bps": 9500, "premium_cents": 1200}},
+            label="Universal Override Test",
+            advance_ticks=0,
+        )
+        branch_id = str(res["run_id"])
+    finally:
+        world.close()
+
+    # Reopen the published child branch and verify 9500 bps persists and governs new policies.
+    re_store, re_world, _ = open_run(cfg, branch_id, None, data_dir=tmp_path)
+    try:
+        assert re_world.economy.lifecycle.h["coverage_bps"] == 9500
+        assert re_world.economy.lifecycle.h["premium_cents"] == 1200
+        inherited = re_store.query_one(
+            "SELECT status FROM policy_rules WHERE rule_key='healthcare_coverage_bps' AND effective_tick<=2"
+        )
+        assert inherited is not None and inherited["status"] == "superseded"
+
+        # Uninsured citizen buys a new policy -> must receive 9500 bps coverage, not 2000!
+        insurer = re_store.query_one(
+            "SELECT id FROM firms WHERE sector='insurance' AND status<>'bankrupt' ORDER BY id LIMIT 1"
+        )
+        buyer = re_store.query_one(
+            "SELECT a.id, a.checking_account_id FROM agents a "
+            "WHERE a.kind='citizen' AND a.alive=1 AND a.age>=18 "
+            "AND NOT EXISTS(SELECT 1 FROM insurance_policies p WHERE p.agent_id=a.id AND p.status='active') "
+            "ORDER BY a.id LIMIT 1"
+        )
+        assert insurer is not None and buyer is not None
+        _grant_cash(re_world.economy, 3, int(buyer["checking_account_id"]), 50_000)
+        ex = ActionExecutor(re_world.economy)
+        bought = ex.execute_action(
+            3,
+            int(buyer["id"]),
+            {"type": "buy_insurance", "insurer_firm_id": int(insurer["id"])},
+        )
+        assert bought["ok"], bought
+        pol = re_store.query_one(
+            "SELECT coverage_bps FROM insurance_policies WHERE agent_id=? AND status='active' ORDER BY id DESC LIMIT 1",
+            (int(buyer["id"]),),
+        )
+        assert pol is not None and int(pol["coverage_bps"]) == 9500
+    finally:
+        re_world.close()
+
+
+def test_politics_prunes_unconsumed_rules_and_defers_seat_handoff_during_open_ballot(tmp_path):
+    """Covers PRRT_kwDOTUPgv87GmFJ9 (politics.py:33) and PRRT_kwDOTUPgv87GmFKA (politics.py:558)."""
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=7108)
+    try:
+        e = world.economy
+        ex = ActionExecutor(e)
+        e.politics.initialize(0)
+        citizen = store.query_one(
+            "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND age>=18 ORDER BY id LIMIT 1"
+        )
+        assert citizen is not None
+        cid = int(citizen["id"])
+
+        # Enter office on a tick without an open recorded ballot.
+        office = ex.execute_action(1, cid, {"type": "run_for_office", "chamber": "house"})
+        assert office["ok"], office
+
+        # Pruned unconsumed rules must be rejected for both promises and bills.
+        for bad_rule in (
+            "public_hospital_subsidy_cents",
+            "university_scholarship_grant_cents",
+            "urban_zoning_ring_bonus",
+            "wealth_tax_bps",
+        ):
+            bad_prom = ex.execute_action(
+                1, cid, {"type": "make_campaign_promise", "target_rule": bad_rule, "direction": "increase"}
+            )
+            assert not bad_prom["ok"], f"{bad_rule} should be rejected"
+            bad_bill = ex.execute_action(
+                1,
+                cid,
+                {
+                    "type": "sponsor_bill",
+                    "title": f"Bad {bad_rule}",
+                    "topic": "civic",
+                    "summary": "Unwired rule",
+                    "policy_changes": {bad_rule: 100},
+                },
+            )
+            assert not bad_bill["ok"], f"bill with {bad_rule} should be rejected"
+
+        # Simulate an active recorded House ballot on tick 2 -> seat handoff in House must be deferred!
+        citizen2 = store.query_one(
+            "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND age>=18 AND id<>? ORDER BY id LIMIT 1",
+            (cid,),
+        )
+        assert citizen2 is not None
+        cid2 = int(citizen2["id"])
+        e.ballots.enabled = True
+        e.ballots.activation_tick = 1
+        e.politics.ballots = e.ballots
+        store.log_event(
+            2,
+            "ballot_opened",
+            {
+                "contract": "recorded-voting-v1",
+                "key": "bill_1_1_house",
+                "opened_tick": 2,
+                "closes_tick": 2,
+                "electorate": [cid],
+                "choices": {"yes": {"meaning": "yes"}, "no": {"meaning": "no"}},
+                "bill_id": 1,
+                "version": 1,
+                "stage": "house",
+            },
+            phase="NIGHT_CLOSE",
+        )
+        blocked = ex.execute_action(2, cid2, {"type": "run_for_office", "chamber": "house"})
+        assert not blocked["ok"] and "ballot is open" in str(blocked.get("reason", ""))
+
+        # Unaffected chamber (senate) still allows seat entry, and closing the ballot unblocks house.
+        store.log_event(
+            2,
+            "ballot_closed",
+            {"contract": "recorded-voting-v1", "key": "bill_1_1_house", "status": "passed"},
+            phase="FINALIZE",
+        )
+        unblocked = ex.execute_action(2, cid2, {"type": "run_for_office", "chamber": "house"})
+        assert unblocked["ok"], unblocked
+    finally:
+        world.close()
+
+
+def test_lab_uncapped_panels_matched_multicity_endowment_and_fixed_itt_cohort(tmp_path):
+    """Covers PRRT_kwDOTUPgv87GmGN9 (panels), PRRT_kwDOTUPgv87GmFsQ (parity), PRRT_kwDOTUPgv87GmGOD (ITT)."""
+    from server.living_civ_api import build_civilization_overview, build_civilization_pulse
+
+    # 1. Verify dashboard defaults stay capped (30/25/20) while research callers (None) get full population.
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path / "cap_world", seed=7109)
+    try:
+        e = world.economy
+        region_id = e.regions.primary_region_id()
+        existing_firms = int(store.scalar("SELECT COUNT(*) FROM firms WHERE status IN ('listed','private')", default=0))
+        needed_firms = max(0, 33 - existing_firms)
+        for i in range(needed_firms):
+            acct = e.ledger.create_account("firm", None, "checking", label=f"extra-firm-{i}", currency_code="NSD")
+            fid = store.insert(
+                "firms",
+                name=f"Extra Corp {i}",
+                sector="services",
+                status="private",
+                account_id=acct,
+                region_id=region_id,
+                currency_code="NSD",
+                shares_outstanding=100,
+                inventory=0,
+            )
+            store.execute("UPDATE accounts SET owner_id=? WHERE id=?", (fid, acct))
+        for i in range(28):
+            store.insert(
+                "news_articles",
+                tick=1,
+                outlet_id=1,
+                outlet_name="Foundersburg Chronicle",
+                headline=f"Article {i}",
+                body="Verified civic update.",
+                tone="neutral",
+                source_event_ids="[]",
+                slant_tags="[]",
+            )
+        for i in range(23):
+            store.insert(
+                "legal_matters",
+                matter_type="civil_claim",
+                claim_type="contract_breach",
+                status="filed",
+                venue="civil",
+                filed_tick=1,
+                response_due_tick=5,
+                claimant_type="agent",
+                claimant_id=1,
+                respondent_type="agent",
+                respondent_id=2,
+                requested_remedy_json="{}",
+            )
+        ov_capped = build_civilization_overview(world)
+        ov_full = build_civilization_overview(world, firm_limit=None, include_deceased=True)
+        assert len(ov_capped["stock_market"]) == 30
+        assert len(ov_full["stock_market"]) >= 33
+
+        pu_capped = build_civilization_pulse(world)
+        pu_full = build_civilization_pulse(world, article_limit=None, trial_limit=None)
+        assert len(pu_capped["articles"]) == 25 and len(pu_capped["trials"]) == 20
+        assert len(pu_full["articles"]) >= 28 and len(pu_full["trials"]) >= 23
+    finally:
+        world.close()
+
+    # 2. Verify multi-city-emergence grants identical matched 700,000-cent endowment in BOTH arms.
+    mc_cap = tmp_path / "mc.world-lab"
+    mc_res = run_lab_study(
+        "multi-city-emergence",
+        seeds=1,
+        base_seed=7120,
+        ticks=4,
+        citizens=30,
+        output_dir=mc_cap,
+        overwrite=True,
+    )
+    assert verify_lab_capsule(mc_cap)["ok"]
+    mc_manifest = json.loads((mc_cap / "capsule-manifest.json").read_text(encoding="utf-8"))
+    endow_by_arm = {}
+    for run in mc_manifest["runs"]:
+        s = Store(str(mc_cap / run["db_path"]))
+        try:
+            total = int(
+                s.scalar(
+                    "SELECT COALESCE(SUM(le.delta_cents), 0) FROM ledger_entries le "
+                    "JOIN transactions t ON t.id=le.txn_id "
+                    "WHERE t.kind='lab_endowment' AND le.delta_cents>0",
+                    default=0,
+                )
+            )
+            endow_by_arm[run["arm"]] = total
+        finally:
+            s.close()
+    assert endow_by_arm == {"single_city_control": 700_000, "multi_city_corridor": 700_000}
+
+    # 3. Verify cognitive-stratification records fixed-cohort ITT & survivors-only separately with in_initial_cohort.
+    cs_cap = tmp_path / "cs.world-lab"
+    cs_res = run_lab_study(
+        "cognitive-stratification",
+        seeds=1,
+        base_seed=7130,
+        ticks=4,
+        citizens=30,
+        output_dir=cs_cap,
+        overwrite=True,
+    )
+    assert verify_lab_capsule(cs_cap)["ok"]
+    comps = cs_res["report"]["comparisons"]
+    assert "premium_minus_local_net_worth_cents" in comps
+    assert "premium_minus_local_survivors_net_worth_cents" in comps
+    assert "itt_cohort_definition" in comps
+    import duckdb
+    con = duckdb.connect(str(cs_cap / "lab.duckdb"), read_only=True)
+    try:
+        cols = {r[0] for r in con.execute("DESCRIBE person_day").fetchall()}
+        assert "in_initial_cohort" in cols
+        cohort_rows = con.execute("SELECT COUNT(*) FROM person_day WHERE in_initial_cohort=1").fetchone()[0]
+        assert cohort_rows >= 60  # >=30 initial citizens across both arms
+    finally:
+        con.close()
+
+

@@ -340,13 +340,13 @@ def test_politics_citizen_office_promises_accountability_and_city_rules(tmp_path
         assert office["ok"] is True, office
         assert office["chamber"] == "house"
 
-        # Make two verifiable campaign promises.
+        # Make two verifiable campaign promises targeting live-wired Semantics 29 rules.
         p1 = ex.execute_action(1, cid, {
             "type": "make_campaign_promise",
-            "target_rule": "public_hospital_subsidy_cents",
+            "target_rule": "healthcare_coverage_bps",
             "direction": "increase",
-            "target_value": 25000.0,
-            "summary": "Increase public hospital subsidies to 250 dollars.",
+            "target_value": 8500.0,
+            "summary": "Increase public healthcare coverage to 85%.",
         })
         p2 = ex.execute_action(1, cid, {
             "type": "make_campaign_promise",
@@ -360,10 +360,10 @@ def test_politics_citizen_office_promises_accountability_and_city_rules(tmp_path
         # Sponsor bills touching each rule.
         b1 = ex.execute_action(1, cid, {
             "type": "sponsor_bill",
-            "title": "Public Hospital Relief Act",
+            "title": "Public Healthcare Expansion Act",
             "topic": "health",
-            "summary": "Raise hospital subsidy to 25000 cents.",
-            "policy_changes": {"public_hospital_subsidy_cents": 25000},
+            "summary": "Raise healthcare coverage to 8500 bps.",
+            "policy_changes": {"healthcare_coverage_bps": 8500},
         })
         b2 = ex.execute_action(1, cid, {
             "type": "sponsor_bill",
@@ -462,9 +462,9 @@ def test_external_multi_action_life_plan_and_offline_autopilot(tmp_path: Path):
                 {"type": "run_for_office", "chamber": "house", "platform_summary": "Civic transparency"},
                 {
                     "type": "make_campaign_promise",
-                    "target_rule": "university_scholarship_grant_cents",
-                    "direction": "increase",
-                    "summary": "Fund university journalism scholarships.",
+                    "target_rule": "corridor_cost_cents",
+                    "direction": "decrease",
+                    "summary": "Lower inter-city corridor construction costs.",
                 },
             ],
             "rationale_summary": "Enter politics and pledge scholarship funding.",
@@ -510,9 +510,9 @@ def test_milestone2_exact_offline_replay_and_reconciliation(tmp_path: Path):
         assert ex.execute_action(0, c1, {"type": "run_for_office", "chamber": "house"})["ok"]
         assert ex.execute_action(0, c1, {
             "type": "make_campaign_promise",
-            "target_rule": "public_hospital_subsidy_cents",
+            "target_rule": "healthcare_coverage_bps",
             "direction": "increase",
-            "summary": "Increase hospital subsidies.",
+            "summary": "Expand healthcare coverage.",
         })["ok"]
         ev_id = store.log_event(
             0, "civic_notice_record", {"topic": "foundersburg_audit", "amount": 500},

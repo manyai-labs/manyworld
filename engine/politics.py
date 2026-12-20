@@ -23,13 +23,9 @@ ALLOWED_POLICY_RULES = {
     "ai.interoperability_remedy",
 }
 LIVING_CIV_POLICY_RULES = {
-    "public_hospital_subsidy_cents",
-    "university_scholarship_grant_cents",
-    "urban_zoning_ring_bonus",
     "city_charter_cost_cents",
     "corridor_cost_cents",
     "healthcare_coverage_bps",
-    "wealth_tax_bps",
 }
 
 
@@ -524,6 +520,27 @@ class PoliticalEconomy:
         chamber = str(data.get("chamber", "house")).strip().lower()
         if chamber not in {"house", "senate"}:
             return {"ok": False, "reason": "chamber must be house or senate"}
+        ballots = getattr(self, "ballots", None)
+        if ballots is not None and ballots.active(int(tick)):
+            closed_keys = {c.get("key") for c in ballots._events("ballot_closed", int(tick))}
+            for contest in ballots.contests(int(tick)):
+                if "bill_id" not in contest or contest.get("key") in closed_keys:
+                    continue
+                stage = str(contest.get("stage") or "")
+                affects_chamber = stage == chamber
+                if not affects_chamber and stage == "committee":
+                    bill_info = contest.get("bill") if isinstance(contest.get("bill"), Mapping) else None
+                    comm_id = bill_info.get("committee_id") if bill_info else None
+                    if comm_id is not None:
+                        comm_row = self.store.query_one(
+                            "SELECT chamber FROM committees WHERE id=?", (int(comm_id),)
+                        )
+                        affects_chamber = bool(comm_row and str(comm_row["chamber"]) == chamber)
+                if affects_chamber:
+                    return {
+                        "ok": False,
+                        "reason": "cannot replace seat while a recorded legislative ballot is open in this chamber",
+                    }
         party_id = data.get("party_id")
         if party_id is not None:
             party = self.store.query_one("SELECT id FROM political_parties WHERE id=?", (int(party_id),))

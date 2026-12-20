@@ -60,8 +60,8 @@ def test_living_civilization_overview_biography_and_pulse_endpoints(tmp_path: Pa
         })["ok"]
         assert ex.execute_action(0, c1, {"type": "run_for_office", "chamber": "house"})["ok"]
         assert ex.execute_action(0, c1, {
-            "type": "make_campaign_promise", "target_rule": "public_hospital_subsidy_cents",
-            "direction": "increase", "summary": "Expand public hospital funding.",
+            "type": "make_campaign_promise", "target_rule": "healthcare_coverage_bps",
+            "direction": "increase", "summary": "Expand public healthcare coverage.",
         })["ok"]
 
         ev_id = store.log_event(

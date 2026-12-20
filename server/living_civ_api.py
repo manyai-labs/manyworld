@@ -133,7 +133,12 @@ def _cached_reconcile(world) -> tuple[bool, int]:
     return bool(reconciled_ok), grand_sum_cents
 
 
-def build_civilization_overview(world) -> dict[str, Any]:
+def build_civilization_overview(
+    world,
+    *,
+    firm_limit: int | None = 30,
+    include_deceased: bool = False,
+) -> dict[str, Any]:
     store = world.store
     e = world.economy
     tick = int(store.tick)
@@ -345,7 +350,7 @@ def build_civilization_overview(world) -> dict[str, Any]:
             "career_goal": str(lp["career_goal"]) if lp else None,
         }
         tier_buckets[tier].append(entry)
-        if entry["alive"]:
+        if entry["alive"] or include_deceased:
             citizens.append(entry)
 
     # Model-IQ Leaderboard summary
@@ -384,7 +389,7 @@ def build_civilization_overview(world) -> dict[str, Any]:
     cities: list[dict[str, Any]] = []
     for r in regions_rows:
         rid = int(r["id"])
-        r_citizens = [c for c in citizens if c["region_id"] == rid]
+        r_citizens = [c for c in citizens if c["region_id"] == rid and c["alive"]]
         r_buildings = [b for b in buildings if b["region_id"] == rid]
         r_parcels = [p for p in parcels if int(p["region_id"]) == rid]
         r_firms = int(store.scalar("SELECT COUNT(*) FROM firms WHERE region_id=? AND status<>'bankrupt'", (rid,), default=0))
@@ -409,12 +414,17 @@ def build_civilization_overview(world) -> dict[str, Any]:
     # 5. Stock Market
     firm_prices = _latest_firm_prices(store)
     stock_market: list[dict[str, Any]] = []
-    for row in store.query(
+    firm_sql = (
         "SELECT f.id, f.name, f.sector, f.status, f.shares_outstanding, "
         "f.region_id, COALESCE(a.balance_cents, 0) AS cash_cents "
         "FROM firms f LEFT JOIN accounts a ON a.id=f.account_id "
-        "WHERE f.status IN ('listed','private') ORDER BY (f.status='listed') DESC, f.id LIMIT 30"
-    ):
+        "WHERE f.status IN ('listed','private') ORDER BY (f.status='listed') DESC, f.id"
+    )
+    firm_params: tuple[Any, ...] = ()
+    if firm_limit is not None:
+        firm_sql += " LIMIT ?"
+        firm_params = (int(firm_limit),)
+    for row in store.query(firm_sql, firm_params):
         fid = int(row["id"])
         emps = int(store.scalar("SELECT COUNT(*) FROM employments WHERE firm_id=? AND status='active'", (fid,), default=0))
         price = firm_prices.get(fid)
@@ -492,7 +502,7 @@ def build_civilization_overview(world) -> dict[str, Any]:
             "tick": tick,
             "status": str(getattr(world, "status", "idle")),
             "semantics_version": int(e.engine_semantics_version),
-            "living_citizens": len(citizens),
+            "living_citizens": sum(1 for c in citizens if c["alive"]),
             "cities_count": len(cities),
             "corridors_count": len(corridors),
             "firms_count": total_firms,
@@ -738,7 +748,12 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
     }
 
 
-def build_civilization_pulse(world) -> dict[str, Any]:
+def build_civilization_pulse(
+    world,
+    *,
+    article_limit: int | None = 25,
+    trial_limit: int | None = 20,
+) -> dict[str, Any]:
     store = world.store
 
     # 1. Newspaper Front Page + Grounding/Distortion Audits
@@ -746,20 +761,25 @@ def build_civilization_pulse(world) -> dict[str, Any]:
     if _has_table(store, "news_articles"):
         has_audits = _has_table(store, "news_distortion_audits")
         if has_audits:
-            rows = store.query(
+            art_sql = (
                 "SELECT a.id, a.tick, a.outlet_name, a.headline, a.body, a.tone, "
                 "a.source_event_ids, a.slant_tags, "
                 "au.beat, au.distortion_score, au.cited_event_count, "
                 "au.verified_entity_count, au.ungrounded_numeric_count "
                 "FROM news_articles a "
                 "LEFT JOIN news_distortion_audits au ON au.article_id=a.id "
-                "ORDER BY a.id DESC LIMIT 25"
+                "ORDER BY a.id DESC"
             )
         else:
-            rows = store.query(
+            art_sql = (
                 "SELECT id, tick, outlet_name, headline, body, tone, source_event_ids, slant_tags "
-                "FROM news_articles ORDER BY id DESC LIMIT 25"
+                "FROM news_articles ORDER BY id DESC"
             )
+        art_params: tuple[Any, ...] = ()
+        if article_limit is not None:
+            art_sql += " LIMIT ?"
+            art_params = (int(article_limit),)
+        rows = store.query(art_sql, art_params)
         for row in rows:
             item = dict(row)
             item["source_event_ids"] = load_json(item.get("source_event_ids"), [])
@@ -776,13 +796,18 @@ def build_civilization_pulse(world) -> dict[str, Any]:
     trials: list[dict[str, Any]] = []
     if _has_table(store, "legal_matters"):
         has_turns = _has_table(store, "court_trial_turns")
-        matters = store.query(
+        trial_sql = (
             "SELECT m.id, m.claim_type, m.status, m.venue, m.filed_tick, m.resolved_tick, "
             "m.claimant_type, m.claimant_id, m.respondent_type, m.respondent_id, "
             "d.outcome, d.rationale_summary, d.remedy_json "
             "FROM legal_matters m LEFT JOIN legal_decisions d ON d.matter_id=m.id "
-            "ORDER BY m.id DESC LIMIT 20"
+            "ORDER BY m.id DESC"
         )
+        trial_params: tuple[Any, ...] = ()
+        if trial_limit is not None:
+            trial_sql += " LIMIT ?"
+            trial_params = (int(trial_limit),)
+        matters = store.query(trial_sql, trial_params)
         for m in matters:
             item = dict(m)
             item["remedy"] = load_json(item.pop("remedy_json", "{}"), {})
