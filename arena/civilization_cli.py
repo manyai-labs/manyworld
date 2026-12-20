@@ -1,7 +1,8 @@
 """Unified Living Civilization CLI commands (`manyworld up`, `invite`, `join`).
 
 Keeps zero-cost deterministic launch as the safe default while supporting local
-Ollama models and mixed Ollama / DeepSeek / OpenAI cognitive-stratification runs.
+Ollama models, Venice AI (DeepSeek Uncensored), and mixed Ollama / DeepSeek / OpenAI
+cognitive-stratification runs.
 """
 from __future__ import annotations
 
@@ -21,6 +22,70 @@ from run_config import load_config
 
 DEFAULT_FOUNDING_CONFIG = "runs/founding-town.yaml"
 
+VENICE_MODEL_CATALOG: dict[str, dict[str, Any]] = {
+    "deepseek-v4-1-flash-uncensored": {
+        "pricing": {"in": 0.33, "out": 1.32, "cache": 0.00825},
+        "supports_reasoning_effort": True,
+        "supports_response_format": True,
+    },
+    "deepseek-v4-1-flash-1214": {
+        "pricing": {"in": 0.15, "out": 0.60, "cache": 0.0075},
+        "supports_reasoning_effort": True,
+        "supports_response_format": True,
+    },
+    "qwen-4-35b-a3b": {
+        "pricing": {"in": 0.04, "out": 0.30, "cache": 0.04},
+        "supports_reasoning_effort": False,
+        "supports_response_format": True,
+    },
+    "minimax-m3-1-flash": {
+        "pricing": {"in": 0.15, "out": 0.60, "cache": 0.015},
+        "supports_reasoning_effort": False,
+        "supports_response_format": False,
+    },
+}
+
+
+def _venice_provider_spec(
+    venice_url: str,
+    *,
+    reasoning_effort: str | None = None,
+    send_response_format: bool = True,
+) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "stream": False,
+        "temperature": 0.2,
+        "venice_parameters": {"include_venice_system_prompt": False},
+    }
+    if reasoning_effort:
+        defaults["reasoning_effort"] = reasoning_effort
+    spec: dict[str, Any] = {
+        "kind": "openai_compat",
+        "base_url": venice_url,
+        "api_key_env": "VENICE_API_KEY",
+        "prompt_cache_mode": "provider_automatic",
+        "timeout_s": 180,
+        "healthcheck_path": "/models",
+        "request_defaults": defaults,
+    }
+    if not send_response_format:
+        spec["send_response_format"] = False
+    return spec
+
+
+def _apply_venice_llm_defaults(llm: dict[str, Any]) -> None:
+    llm["concurrency"] = max(1, int(llm.get("concurrency", 8)))
+    llm["institutional_role_purposes"] = True
+    llm["decision_max_tokens"] = max(int(llm.get("decision_max_tokens", 2400)), 2400)
+    llm["conversation_max_tokens"] = max(int(llm.get("conversation_max_tokens", 1000)), 1000)
+    llm["reporter_max_tokens"] = max(int(llm.get("reporter_max_tokens", 1800)), 1800)
+    llm["newsroom_max_tokens"] = max(int(llm.get("newsroom_max_tokens", 1600)), 1600)
+    llm["persona_max_tokens"] = max(int(llm.get("persona_max_tokens", 1200)), 1200)
+    llm["memory_max_tokens"] = max(int(llm.get("memory_max_tokens", 1000)), 1000)
+    pricing = llm.setdefault("pricing", {})
+    for model_id, meta in VENICE_MODEL_CATALOG.items():
+        pricing.setdefault(model_id, dict(meta["pricing"]))
+
 
 def build_founding_town_config(
     config_path: str | Path = DEFAULT_FOUNDING_CONFIG,
@@ -31,7 +96,9 @@ def build_founding_town_config(
     local_model: str = "qwen3.5:9b",
     flash_model: str = "deepseek-chat",
     premium_model: str = "gpt-4o",
+    venice_model: str = "deepseek-v4-1-flash-uncensored",
     ollama_url: str = "http://127.0.0.1:11434/v1",
+    venice_url: str = "https://api.venice.ai/api/v1",
     seed: int | None = None,
     port: int | None = None,
 ) -> dict[str, Any]:
@@ -90,6 +157,57 @@ def build_founding_town_config(
             "local": dict(route),
             "flash": dict(route),
             "premium": dict(route),
+        }
+        llm["routes"] = {}
+    elif models == "venice":
+        _apply_venice_llm_defaults(llm)
+        meta = VENICE_MODEL_CATALOG.get(venice_model, {})
+        supports_effort = bool(meta.get("supports_reasoning_effort", False))
+        supports_rf = bool(meta.get("supports_response_format", True))
+        llm["providers"] = {
+            "venice": _venice_provider_spec(
+                venice_url,
+                reasoning_effort="low" if supports_effort else None,
+                send_response_format=supports_rf,
+            )
+        }
+        route = {"provider": "venice", "model": venice_model}
+        llm["default_route"] = dict(route)
+        llm["tier_routes"] = {
+            "local": dict(route),
+            "flash": dict(route),
+            "premium": dict(route),
+        }
+        llm["routes"] = {}
+    elif models == "venice-multi":
+        _apply_venice_llm_defaults(llm)
+        base_m = local_model if local_model in VENICE_MODEL_CATALOG else "qwen-4-35b-a3b"
+        mid_m = flash_model if flash_model in VENICE_MODEL_CATALOG else "minimax-m3-1-flash"
+        top_m = premium_model if premium_model in VENICE_MODEL_CATALOG else "deepseek-v4-1-flash-1214"
+        llm["providers"] = {
+            "venice": _venice_provider_spec(venice_url),
+            "venice_plain": _venice_provider_spec(venice_url, send_response_format=False),
+            "venice_reasoning": _venice_provider_spec(venice_url, reasoning_effort="low"),
+        }
+
+        def _venice_route(model_name: str) -> dict[str, str]:
+            meta = VENICE_MODEL_CATALOG.get(model_name, {})
+            if not bool(meta.get("supports_response_format", True)):
+                provider_name = "venice_plain"
+            elif bool(meta.get("supports_reasoning_effort", False)):
+                provider_name = "venice_reasoning"
+            else:
+                provider_name = "venice"
+            return {"provider": provider_name, "model": model_name}
+
+        local_route = _venice_route(base_m)
+        flash_route = _venice_route(mid_m)
+        premium_route = _venice_route(top_m)
+        llm["default_route"] = dict(local_route)
+        llm["tier_routes"] = {
+            "local": local_route,
+            "flash": flash_route,
+            "premium": premium_route,
         }
         llm["routes"] = {}
     elif models == "mixed":
@@ -187,7 +305,10 @@ def summarize_world_state(store, economy) -> dict[str, Any]:
 
 
 def cmd_up(args: argparse.Namespace) -> int:
+    from dotenv import load_dotenv
     from world.bootstrap import open_run
+
+    load_dotenv()
 
     cfg = build_founding_town_config(
         args.config,
@@ -197,7 +318,9 @@ def cmd_up(args: argparse.Namespace) -> int:
         local_model=args.local_model,
         flash_model=args.flash_model,
         premium_model=args.premium_model,
+        venice_model=args.venice_model,
         ollama_url=args.ollama_url,
+        venice_url=args.venice_url,
         seed=args.seed,
         port=args.port,
     )
@@ -374,9 +497,9 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
     p_up.add_argument("--citizens", type=int, default=None, help="Founding citizen count (e.g. 60-90)")
     p_up.add_argument(
         "--models",
-        choices=("scripted", "local", "mixed"),
+        choices=("scripted", "local", "venice", "venice-multi", "mixed"),
         default="scripted",
-        help="Cognition backend: scripted (free default), local (Ollama), or mixed (Ollama+DeepSeek+OpenAI)",
+        help="Cognition backend: scripted (free default), local (Ollama), venice (single Venice model), venice-multi (Qwen+MiniMax+DeepSeek on Venice), or mixed (Ollama+DeepSeek+OpenAI)",
     )
     p_up.add_argument(
         "--model-mode",
@@ -387,7 +510,13 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
     p_up.add_argument("--local-model", default="qwen3.5:9b", help="Local Ollama model name")
     p_up.add_argument("--flash-model", default="deepseek-chat", help="Flash-tier model name")
     p_up.add_argument("--premium-model", default="gpt-4o", help="Premium-tier model name")
+    p_up.add_argument(
+        "--venice-model",
+        default="deepseek-v4-1-flash-uncensored",
+        help="Venice AI model name (used when --models venice)",
+    )
     p_up.add_argument("--ollama-url", default=os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
+    p_up.add_argument("--venice-url", default=os.environ.get("VENICE_BASE_URL", "https://api.venice.ai/api/v1"))
     p_up.add_argument("--seed", type=int, default=None, help="Deterministic RNG seed override")
     p_up.add_argument("--run-id", default=None, help="Optional run ID for a fresh world")
     p_up.add_argument("--resume", default=None, help="Resume an existing run ID")

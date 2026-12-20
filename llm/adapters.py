@@ -240,6 +240,7 @@ class OpenAICompatAdapter(Adapter):
         self.healthcheck_path = str(config.get("healthcheck_path", "/models"))
         self.max_tokens_field = str(config.get("max_tokens_field", "max_tokens"))
         self.send_temperature = bool(config.get("send_temperature", True))
+        self.send_response_format = bool(config.get("send_response_format", True))
         self.api_mode = str(config.get("api_mode", "chat_completions")).strip().lower()
         if self.api_mode not in self.API_MODES:
             raise ValueError(
@@ -265,11 +266,14 @@ class OpenAICompatAdapter(Adapter):
             headers["Authorization"] = f"Bearer {self.api_key}"
         body: dict[str, Any] = {
             "model": model, "messages": messages,
-            "response_format": {"type": "json_object"},
         }
+        if self.send_response_format:
+            body["response_format"] = {"type": "json_object"}
         if self.send_temperature:
             body["temperature"] = temperature
         body.update(self.request_defaults)
+        if not self.send_response_format or body.get("response_format") is None:
+            body.pop("response_format", None)
         if not self.send_temperature or body.get("temperature") is None:
             body.pop("temperature", None)
         # Provider extras are defaults; the purpose-specific gateway budget is

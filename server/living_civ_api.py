@@ -47,6 +47,18 @@ def _normalize_model_tier(plan_tier: str | None, agent_tier: str | None) -> str:
     return "local"
 
 
+def _tier_display_label(config: dict[str, Any] | None, tier_key: str, default_label: str) -> str:
+    llm = (config or {}).get("llm") or {}
+    tier_routes = llm.get("tier_routes") or {}
+    route = tier_routes.get(tier_key)
+    if isinstance(route, dict) and isinstance(route.get("primary"), dict):
+        route = route["primary"]
+    model = str(route.get("model") or "").strip() if isinstance(route, dict) else ""
+    if model and model.lower() not in {"scripted", "mock"}:
+        return f"{tier_key.capitalize()} ({model})"
+    return default_label
+
+
 def _active_model_tiers(store) -> dict[int, str]:
     out: dict[int, str] = {}
     if _has_table(store, "compute_subscriptions"):
@@ -355,12 +367,14 @@ def build_civilization_overview(
             citizens.append(entry)
 
     # Model-IQ Leaderboard summary
+    world_cfg = getattr(world, "config", None)
     leaderboard: list[dict[str, Any]] = []
-    for tier_key, label in (
+    for tier_key, default_label in (
         ("local", "Local (Ollama)"),
         ("flash", "Flash (DeepSeek)"),
         ("premium", "Premium (OpenAI / Frontier)"),
     ):
+        label = _tier_display_label(world_cfg, tier_key, default_label)
         group = tier_buckets[tier_key]
         living = [c for c in group if c["alive"]]
         n_total = len(group)
