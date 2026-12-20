@@ -357,8 +357,6 @@ def assemble_domain_system_prompt(
             system += COMMONS_UNTRUSTED_SUFFIX
         if semantics_version >= 11:
             system += COGNITION_ACTIONS_SUFFIX
-        if semantics_version >= 29:
-            system += LIVING_CIVILIZATION_ACTIONS_SUFFIX
     if semantics_version >= 11:
         cognition_shapes = []
         if context.get("compute_plan_offers"):

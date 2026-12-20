@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from .cognition import SKILL_KEYS
 from .semantics import EDUCATION_SEMANTICS_VERSION, LIVING_CIVILIZATION_SEMANTICS_VERSION
