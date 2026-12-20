@@ -208,8 +208,14 @@ def build_founding_town_config(
             return {"provider": provider_name, "model": model_name}
 
         local_route = _venice_route(base_m)
-        flash_route = _venice_route(mid_m)
+        flash_primary = _venice_route(mid_m)
         premium_route = _venice_route(top_m)
+        # Models without native response_format JSON mode (e.g. minimax-m3-1-flash on Venice)
+        # get a JSON-mode fallback so a rare plain-text slip recovers cleanly without pausing the world.
+        if flash_primary["provider"] == "venice_plain" and flash_primary != premium_route:
+            flash_route: dict[str, Any] = {"primary": flash_primary, "fallback": dict(premium_route)}
+        else:
+            flash_route = flash_primary
         llm["default_route"] = dict(local_route)
         llm["tier_routes"] = {
             "local": local_route,
@@ -317,6 +323,9 @@ def cmd_up(args: argparse.Namespace) -> int:
 
     load_dotenv()
 
+    ollama_url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
+    venice_url = args.venice_url or os.environ.get("VENICE_BASE_URL", "https://api.venice.ai/api/v1")
+
     cfg = build_founding_town_config(
         args.config,
         citizens=args.citizens,
@@ -326,8 +335,8 @@ def cmd_up(args: argparse.Namespace) -> int:
         flash_model=args.flash_model,
         premium_model=args.premium_model,
         venice_model=args.venice_model,
-        ollama_url=args.ollama_url,
-        venice_url=args.venice_url,
+        ollama_url=ollama_url,
+        venice_url=venice_url,
         seed=args.seed,
         port=args.port,
     )
@@ -522,8 +531,8 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
         default="deepseek-v4-1-flash-uncensored",
         help="Venice AI model name (used when --models venice)",
     )
-    p_up.add_argument("--ollama-url", default=os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1"))
-    p_up.add_argument("--venice-url", default=os.environ.get("VENICE_BASE_URL", "https://api.venice.ai/api/v1"))
+    p_up.add_argument("--ollama-url", default=None, help="Ollama OpenAI-compatible base URL (defaults to OLLAMA_BASE_URL or http://127.0.0.1:11434/v1)")
+    p_up.add_argument("--venice-url", default=None, help="Venice AI OpenAI-compatible base URL (defaults to VENICE_BASE_URL or https://api.venice.ai/api/v1)")
     p_up.add_argument("--seed", type=int, default=None, help="Deterministic RNG seed override")
     p_up.add_argument("--run-id", default=None, help="Optional run ID for a fresh world")
     p_up.add_argument("--resume", default=None, help="Resume an existing run ID")

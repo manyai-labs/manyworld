@@ -49,6 +49,9 @@ def _normalize_model_tier(plan_tier: str | None, agent_tier: str | None) -> str:
 
 def _tier_display_label(config: dict[str, Any] | None, tier_key: str, default_label: str) -> str:
     llm = (config or {}).get("llm") or {}
+    cohorts = llm.get("citizen_model_cohorts")
+    if isinstance(cohorts, list) and len(cohorts) > 0:
+        return f"{tier_key.capitalize()} (mixed cohorts)"
     tier_routes = llm.get("tier_routes") or {}
     route = tier_routes.get(tier_key)
     if isinstance(route, dict) and isinstance(route.get("primary"), dict):

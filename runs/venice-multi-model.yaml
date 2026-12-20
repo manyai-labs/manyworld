@@ -119,7 +119,9 @@ llm:
   default_route: {provider: venice, model: qwen-4-35b-a3b}
   tier_routes:
     local:   {provider: venice, model: qwen-4-35b-a3b}
-    flash:   {provider: venice_plain, model: minimax-m3-1-flash}
+    flash:
+      primary:  {provider: venice_plain, model: minimax-m3-1-flash}
+      fallback: {provider: venice_reasoning, model: deepseek-v4-1-flash-1214}
     premium: {provider: venice_reasoning, model: deepseek-v4-1-flash-1214}
   routes: {}
   pricing:

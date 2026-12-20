@@ -255,14 +255,16 @@ class Exchange:
         self.store.execute("UPDATE orders SET status='expired' WHERE id=?", (order_id,))
 
     def expire_session(self, tick: int) -> None:
-        """Expire resting orders older than ``order_ttl_ticks`` sessions (default 1)."""
+        """Expire session-scoped market orders and resting limit orders past ``order_ttl_ticks``."""
         if self.order_ttl_ticks <= 1:
             self.store.execute(
                 "UPDATE orders SET status='expired' WHERE status IN ('open','partial')")
         else:
             cutoff_tick = int(tick) - (self.order_ttl_ticks - 1)
             self.store.execute(
-                "UPDATE orders SET status='expired' WHERE status IN ('open','partial') AND tick <= ?",
+                "UPDATE orders SET status='expired' "
+                "WHERE status IN ('open','partial') "
+                "AND (order_type='market' OR limit_price_cents IS NULL OR tick <= ?)",
                 (cutoff_tick,))
 
     # ── index (float-weighted) ───────────────────────────────────────────────

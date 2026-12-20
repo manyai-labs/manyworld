@@ -699,8 +699,8 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     multi_cfg = build_founding_town_config(models="venice-multi", citizens=75)
     assert multi_cfg["llm"]["tier_routes"]["local"] == {"provider": "venice", "model": "qwen-4-35b-a3b"}
     assert multi_cfg["llm"]["tier_routes"]["flash"] == {
-        "provider": "venice_plain",
-        "model": "minimax-m3-1-flash",
+        "primary": {"provider": "venice_plain", "model": "minimax-m3-1-flash"},
+        "fallback": {"provider": "venice_reasoning", "model": "deepseek-v4-1-flash-1214"},
     }
     assert multi_cfg["llm"]["tier_routes"]["premium"] == {
         "provider": "venice_reasoning",
@@ -711,11 +711,12 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     multi_yaml = load_config("runs/venice-multi-model.yaml")
     assert multi_yaml["cognition"]["duration_ticks"] >= 3650
     assert multi_yaml["llm"]["tier_routes"]["local"]["model"] == "qwen-4-35b-a3b"
-    assert multi_yaml["llm"]["tier_routes"]["flash"]["model"] == "minimax-m3-1-flash"
+    assert multi_yaml["llm"]["tier_routes"]["flash"]["primary"]["model"] == "minimax-m3-1-flash"
+    assert multi_yaml["llm"]["tier_routes"]["flash"]["fallback"]["model"] == "deepseek-v4-1-flash-1214"
     assert multi_yaml["llm"]["tier_routes"]["premium"]["model"] == "deepseek-v4-1-flash-1214"
     assert validate_llm_config(multi_yaml, require_secrets=True)["ready"] is True
 
-    # Model-IQ leaderboard labels reflect actual routed models (and keep defaults for scripted).
+    # Model-IQ leaderboard labels reflect actual routed models, cohort overrides, and scripted defaults.
     from server.living_civ_api import _tier_display_label
 
     assert _tier_display_label(multi_yaml, "local", "Local (Ollama)") == "Local (qwen-4-35b-a3b)"
@@ -723,6 +724,14 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     assert (
         _tier_display_label(multi_yaml, "premium", "Premium (OpenAI / Frontier)")
         == "Premium (deepseek-v4-1-flash-1214)"
+    )
+    assert (
+        _tier_display_label(
+            {"llm": {"citizen_model_cohorts": [{"name": "a", "count": 5}], "tier_routes": multi_yaml["llm"]["tier_routes"]}},
+            "local",
+            "Local (Ollama)",
+        )
+        == "Local (mixed cohorts)"
     )
     assert _tier_display_label({"llm": {}}, "local", "Local (Ollama)") == "Local (Ollama)"
 
@@ -821,7 +830,11 @@ def test_exchange_order_ttl_and_venice_tournament_genesis(tmp_path: Path):
         assert fills[0].price_cents == 1000
         assert store.scalar("SELECT status FROM orders WHERE id=?", (sell_id,)) == "filled"
         assert store.scalar("SELECT status FROM orders WHERE id=?", (buy_id,)) == "filled"
-        # An unmatched order placed on tick 1 expires on tick 5 (5 sessions inclusive).
+        # Market orders remain session-scoped even when order_ttl_ticks > 1.
+        mkt_id = ex.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=None, order_type="market")
+        ex.expire_session(tick=1)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (mkt_id,)) == "expired"
+        # An unmatched limit order placed on tick 1 expires on tick 5 (5 sessions inclusive).
         stale_id = ex.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=100)
         ex.expire_session(tick=4)
         assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "open"
