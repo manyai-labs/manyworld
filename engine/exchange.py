@@ -28,7 +28,9 @@ class Fill:
 
 class Exchange:
     def __init__(self, store: Store, ledger: Ledger,
-                 circuit_breaker_drop: Optional[float] = None, *, engine_semantics_version: int = 2):
+                 circuit_breaker_drop: Optional[float] = None, *,
+                 engine_semantics_version: int = 2,
+                 order_ttl_ticks: int = 1):
         self.store = store
         self.ledger = ledger
         self.estate_securities = None
@@ -36,6 +38,9 @@ class Exchange:
         # Optional circuit breaker (TECH-SPEC §9): halt a symbol for the rest of
         # the session once it falls this fraction below the previous close.
         self.circuit_breaker_drop = circuit_breaker_drop
+        # Default 1-tick session expiration preserves exact historical v1/v2 replay.
+        # Configs may opt into multi-tick resting limit orders via exchange.order_ttl_ticks.
+        self.order_ttl_ticks = max(1, int(order_ttl_ticks))
 
     # ── cap table helpers ────────────────────────────────────────────────────
     def shares_held(self, firm_id: int, holder_type: str, holder_id: int) -> int:
@@ -244,9 +249,15 @@ class Exchange:
         self.store.execute("UPDATE orders SET status='expired' WHERE id=?", (order_id,))
 
     def expire_session(self, tick: int) -> None:
-        """Orders live for one session (TECH-SPEC §9)."""
-        self.store.execute(
-            "UPDATE orders SET status='expired' WHERE status IN ('open','partial')")
+        """Expire resting orders older than ``order_ttl_ticks`` sessions (default 1)."""
+        if self.order_ttl_ticks <= 1:
+            self.store.execute(
+                "UPDATE orders SET status='expired' WHERE status IN ('open','partial')")
+        else:
+            cutoff_tick = int(tick) - (self.order_ttl_ticks - 1)
+            self.store.execute(
+                "UPDATE orders SET status='expired' WHERE status IN ('open','partial') AND tick <= ?",
+                (cutoff_tick,))
 
     # ── index (float-weighted) ───────────────────────────────────────────────
     def compute_index(self, tick: int, base_divisor: Optional[float] = None) -> Optional[float]:

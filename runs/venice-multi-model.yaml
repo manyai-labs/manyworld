@@ -39,6 +39,30 @@ lod_minds:
 cognition:
   duration_ticks: 3650
 
+firms:
+  pay_interval_ticks: 15
+
+exchange:
+  order_ttl_ticks: 6
+
+education:
+  schools:
+    - school_key: foundersburg-university
+      firm_id: 10
+      curriculum_key: major_finance
+      version: 1
+      skill_key: finance
+      session_minutes: 60
+      required_minutes: 180
+      xp_numerator: 1
+      xp_denominator: 4
+      min_teacher_level: 0
+      learners_per_teacher: 6
+      seats: 12
+      fee_per_session_cents: 500
+      first_tick: 1
+      last_tick: 90
+
 llm:
   concurrency: 8
   max_in_flight: 8

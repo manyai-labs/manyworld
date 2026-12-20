@@ -771,3 +771,86 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     )
     assert captured_bodies[-1]["response_format"] == {"type": "json_object"}
 
+
+def test_exchange_order_ttl_and_venice_tournament_genesis(tmp_path: Path):
+    from run_config import load_config
+
+    # 1. Opt-in multi-tick limit orders rest across staggered wakes and cross on later ticks,
+    #    while default order_ttl_ticks=1 preserves single-session expiration.
+    cfg_rest = build_founding_town_config(models="scripted", citizens=24, seed=42)
+    cfg_rest["exchange"]["order_ttl_ticks"] = 5
+    cfg_rest["checkpoint_every"] = 0
+    cfg_rest["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "ttl-pp.db")
+    store, world, _ = open_run(cfg_rest, None, None, data_dir=tmp_path / "ttl_run")
+    try:
+        ex = world.economy.exchange
+        assert ex.order_ttl_ticks == 5
+        listed_firm = int(store.scalar("SELECT id FROM firms WHERE status='listed' ORDER BY id LIMIT 1"))
+        seller = int(
+            store.scalar(
+                "SELECT holder_id FROM shares WHERE firm_id=? AND holder_type='agent' AND qty >= 5 LIMIT 1",
+                (listed_firm,),
+            )
+        )
+        buyer = int(
+            store.scalar(
+                "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND id != ? LIMIT 1",
+                (seller,),
+            )
+        )
+        sell_id = ex.place_order(tick=1, agent_id=seller, firm_id=listed_firm, side="sell", qty=2, limit_price_cents=1000)
+        ex.expire_session(tick=1)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (sell_id,)) == "open"
+        # Buyer arrives on tick 3 and matches the resting tick-1 sell order!
+        buy_id = ex.place_order(tick=3, agent_id=buyer, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=1200)
+        fills = ex.match_firm(tick=3, firm_id=listed_firm)
+        assert len(fills) == 1
+        assert fills[0].qty == 2
+        assert fills[0].price_cents == 1000
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (sell_id,)) == "filled"
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (buy_id,)) == "filled"
+        # An unmatched order placed on tick 1 expires on tick 5 (5 sessions inclusive).
+        stale_id = ex.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=100)
+        ex.expire_session(tick=4)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "open"
+        ex.expire_session(tick=5)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "expired"
+        ok, diag = world.economy.ledger.reconcile()
+        assert ok, diag
+    finally:
+        world.close()
+
+    # 2. Default order_ttl_ticks=1 still expires orders at the end of the same session.
+    cfg_def = build_founding_town_config(models="scripted", citizens=24, seed=42)
+    cfg_def["checkpoint_every"] = 0
+    cfg_def["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "def-pp.db")
+    s2, w2, _ = open_run(cfg_def, None, None, data_dir=tmp_path / "def_run")
+    try:
+        ex2 = w2.economy.exchange
+        assert ex2.order_ttl_ticks == 1
+        listed_firm = int(s2.scalar("SELECT id FROM firms WHERE status='listed' ORDER BY id LIMIT 1"))
+        buyer = int(s2.scalar("SELECT id FROM agents WHERE kind='citizen' AND alive=1 LIMIT 1"))
+        oid = ex2.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=500)
+        ex2.expire_session(tick=1)
+        assert s2.scalar("SELECT status FROM orders WHERE id=?", (oid,)) == "expired"
+    finally:
+        w2.close()
+
+    # 3. Venice multi-model tournament profile boots cleanly with Foundersburg University open at genesis!
+    t_cfg = load_config("runs/venice-multi-model.yaml")
+    t_cfg["llm"]["providers"] = {}
+    t_cfg["llm"]["default_route"] = {"provider": "scripted", "model": "scripted"}
+    t_cfg["llm"]["tier_routes"] = {}
+    t_cfg["checkpoint_every"] = 0
+    t_cfg["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "uni-pp.db")
+    s3, w3, _ = open_run(t_cfg, None, None, data_dir=tmp_path / "uni_run")
+    try:
+        assert w3.economy.exchange.order_ttl_ticks == 6
+        assert s3.scalar("SELECT COUNT(*) FROM education_schools WHERE school_key='foundersburg-university'") == 1
+        assert s3.scalar("SELECT COUNT(*) FROM education_programs") == 1
+        ok, diag = w3.economy.ledger.reconcile()
+        assert ok, diag
+    finally:
+        w3.close()
+
+
