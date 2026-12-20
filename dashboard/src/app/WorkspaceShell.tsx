@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, Outlet, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import worldOsEmblem from "../assets/world-os-emblem.png";
+import "../city/city-workspace.css";
 import { CityRunControls } from "../city/CityRunControls";
 import { cityEvidenceParams } from "./cityNavigation.js";
 import { CitizenMenu } from "../components/CitizenMenu";
@@ -301,7 +302,7 @@ export function WorkspaceShell() {
 
 
     <section className="world-os-workbench">
-      <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" ? true : undefined}>
+      <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" && activeSegment !== "civilization" ? true : undefined}>
         <div className="world-os-context city-brand">
           <img src={worldOsEmblem} alt="" />
           <div><p className="world-os-kicker">Manyworld</p><h1>City</h1><small>{runId ? 'Run '+runId : 'Identifying run…'}</small></div>
