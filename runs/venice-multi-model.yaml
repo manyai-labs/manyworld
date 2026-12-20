@@ -66,6 +66,7 @@ education:
 llm:
   concurrency: 8
   max_in_flight: 8
+  logical_deadline_s: 180
   provider_retries: 2
   institutional_role_purposes: true
   decision_max_tokens: 6000
@@ -81,7 +82,7 @@ llm:
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
-      timeout_s: 180
+      timeout_s: 60
       healthcheck_path: /models
       request_defaults:
         stream: false
@@ -94,7 +95,7 @@ llm:
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
-      timeout_s: 180
+      timeout_s: 60
       healthcheck_path: /models
       send_response_format: false
       request_defaults:
@@ -108,7 +109,7 @@ llm:
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
-      timeout_s: 180
+      timeout_s: 60
       healthcheck_path: /models
       request_defaults:
         stream: false

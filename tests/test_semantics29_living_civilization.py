@@ -714,6 +714,12 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     assert multi_yaml["llm"]["tier_routes"]["flash"]["primary"]["model"] == "minimax-m3-1-flash"
     assert multi_yaml["llm"]["tier_routes"]["flash"]["fallback"]["model"] == "deepseek-v4-1-flash-1214"
     assert multi_yaml["llm"]["tier_routes"]["premium"]["model"] == "deepseek-v4-1-flash-1214"
+    # Primary must retain >= 60s window after gateway reserves fallback.timeout_s from logical_deadline_s.
+    for cfg_checked in (multi_cfg, multi_yaml):
+        deadline_s = float(cfg_checked["llm"].get("logical_deadline_s", 150))
+        fb_provider = cfg_checked["llm"]["tier_routes"]["flash"]["fallback"]["provider"]
+        fb_timeout = float(cfg_checked["llm"]["providers"][fb_provider]["timeout_s"])
+        assert deadline_s - fb_timeout >= 60.0
     assert validate_llm_config(multi_yaml, require_secrets=True)["ready"] is True
 
     # Model-IQ leaderboard labels reflect actual routed models, cohort overrides, and scripted defaults.

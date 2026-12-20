@@ -68,7 +68,7 @@ def _venice_provider_spec(
         "base_url": venice_url,
         "api_key_env": "VENICE_API_KEY",
         "prompt_cache_mode": "provider_automatic",
-        "timeout_s": 180,
+        "timeout_s": 60,
         "healthcheck_path": "/models",
         "request_defaults": defaults,
     }
@@ -79,6 +79,7 @@ def _venice_provider_spec(
 
 def _apply_venice_llm_defaults(llm: dict[str, Any]) -> None:
     llm["concurrency"] = max(1, int(llm.get("concurrency", 8)))
+    llm["logical_deadline_s"] = max(180, int(llm.get("logical_deadline_s", 180)))
     llm["institutional_role_purposes"] = True
     llm["decision_max_tokens"] = max(int(llm.get("decision_max_tokens", 6000)), 6000)
     llm["conversation_max_tokens"] = max(int(llm.get("conversation_max_tokens", 1400)), 1400)
