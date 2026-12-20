@@ -186,3 +186,52 @@ def test_sector_output_per_worker_override_keeps_prng_and_applies_food_cap(tmp_p
             assert int(prod["output_per_worker"]) == 9
     finally:
         world.close()
+
+
+def test_overview_exposes_construction_progress_fields(tmp_path):
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9105)
+    try:
+        region_id = int(store.scalar("SELECT id FROM regions ORDER BY id LIMIT 1"))
+        agent_id = int(store.scalar("SELECT id FROM agents WHERE kind='citizen' ORDER BY id LIMIT 1"))
+        firm_id = int(store.scalar("SELECT id FROM firms ORDER BY id LIMIT 1"))
+        # Advance run_meta tick so progress ratio is strictly between 0.08 and 0.95.
+        store.execute("UPDATE run_meta SET tick=10 WHERE id=1")
+        parcel_id = store.insert(
+            "urban_parcels",
+            parcel_key="ring1-test-parcel",
+            region_id=region_id,
+            x=12.0,
+            y=8.0,
+            zone_key="commercial",
+            blocked=0,
+            owner_firm_id=firm_id,
+            created_tick=0,
+        )
+        project_id = store.insert(
+            "urban_construction_projects",
+            actor_agent_id=agent_id,
+            firm_id=firm_id,
+            parcel_id=parcel_id,
+            template_key="office",
+            status="building",
+            requested_tick=5,
+            completion_tick=15,
+            cost_cents=50_000,
+            currency_code="USD",
+            capacity=12,
+        )
+        store.commit()
+
+        client = TestClient(create_app(world, hosted_safe=False))
+        resp = client.get("/api/v2/civilization/overview")
+        assert resp.status_code == 200, resp.text
+        buildings = resp.json()["buildings"]
+        match = [b for b in buildings if b["id"] == f"project:{project_id}"]
+        assert len(match) == 1
+        proj = match[0]
+        assert proj["status"] == "building"
+        assert proj["requested_tick"] == 5
+        assert proj["completion_tick"] == 15
+        assert proj["construction_progress"] == pytest.approx(0.5)
+    finally:
+        world.close()

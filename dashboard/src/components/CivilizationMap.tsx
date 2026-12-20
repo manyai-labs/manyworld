@@ -2,20 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MAP_VIEW_W,
   MAP_VIEW_H,
-  ROAD_X,
-  ROAD_Y,
   ROAD_HALF_WIDTH,
-  CITY_GRID_MIN_X,
-  CITY_GRID_MAX_X,
-  CITY_GRID_MIN_Y,
-  CITY_GRID_MAX_Y,
-  CONVERSATION_SPOTS,
-  STREET_VEHICLES,
   assignBuildingsToLots,
+  buildCityGrid,
   computeCitizenMotion,
   computeVehiclePosition,
-  isoProject,
-  isoRectPolygon,
   shortBuildingLabel,
   type GridPoint,
   type IsoPoint,
@@ -68,6 +59,9 @@ export type CivBuilding = {
   last_price_cents?: number | null;
   is_university?: boolean;
   status: string;
+  requested_tick?: number | null;
+  completion_tick?: number | null;
+  construction_progress?: number | null;
   zone_key: string;
   ring: number;
   slot_index: number;
@@ -341,46 +335,6 @@ function isoWindowQuad(
   return `${x0.toFixed(1)},${(y0 - zb).toFixed(1)} ${x1.toFixed(1)},${(y1 - zb).toFixed(1)} ${x1.toFixed(1)},${(y1 - zt).toFixed(1)} ${x0.toFixed(1)},${(y0 - zt).toFixed(1)}`;
 }
 
-const PARK_TREES: Array<GridPoint & { scale: number }> = [
-  { gx: 5.55, gy: 2.86, scale: 1.08 },
-  { gx: 8.45, gy: 2.86, scale: 0.96 },
-  { gx: 5.65, gy: 4.55, scale: 0.92 },
-  { gx: 8.35, gy: 4.55, scale: 1.1 },
-  { gx: 0.65, gy: 2.15, scale: 0.88 },
-  { gx: 0.65, gy: 6.3, scale: 0.94 },
-  { gx: 13.32, gy: 2.35, scale: 0.9 },
-  { gx: 13.32, gy: 7.2, scale: 0.86 },
-  { gx: 4.5, gy: 9.42, scale: 0.84 },
-  { gx: 9.5, gy: 9.42, scale: 0.88 },
-  { gx: 2.75, gy: 9.42, scale: 0.92 },
-  { gx: 11.45, gy: 9.42, scale: 0.85 },
-  // Pocket-park greenery along the south waterfront plazas
-  { gx: 6.1, gy: 7.65, scale: 1.04 },
-  { gx: 7.75, gy: 7.65, scale: 0.95 },
-  { gx: 6.95, gy: 8.05, scale: 1.12 },
-  { gx: 10.6, gy: 7.65, scale: 1.0 },
-  { gx: 11.9, gy: 7.85, scale: 0.92 },
-];
-
-const STREET_LAMPS: GridPoint[] = [
-  { gx: 4.68, gy: 1.35 },
-  { gx: 9.32, gy: 1.35 },
-  { gx: 4.68, gy: 4.65 },
-  { gx: 9.32, gy: 4.65 },
-  { gx: 4.68, gy: 8.65 },
-  { gx: 9.32, gy: 8.65 },
-  { gx: 1.35, gy: 4.65 },
-  { gx: 12.65, gy: 4.65 },
-];
-
-const DISTRICT_SIGNS: Array<{ label: string; gx: number; gy: number }> = [
-  { label: "CIVIC CORE", gx: 7.0, gy: 1.18 },
-  { label: "MARKET SQ", gx: 3.0, gy: 1.18 },
-  { label: "TECH PARK", gx: 11.0, gy: 1.18 },
-  { label: "HOMES", gx: 3.0, gy: 8.85 },
-  { label: "RIVERFRONT", gx: 7.0, gy: 10.65 },
-];
-
 export function CivilizationMap({
   cities,
   corridors,
@@ -521,7 +475,15 @@ export function CivilizationMap({
     return m;
   }, [cityCitizens]);
 
-  const layout = useMemo(() => assignBuildingsToLots(cityBuildings), [cityBuildings]);
+  const grid = useMemo(
+    () => buildCityGrid(cityBuildings.length, activeCity?.max_ring ?? 0, cityCitizens.length),
+    [cityBuildings.length, activeCity?.max_ring, cityCitizens.length],
+  );
+
+  const layout = useMemo(
+    () => assignBuildingsToLots(cityBuildings, grid, cityCitizens.length),
+    [cityBuildings, grid, cityCitizens.length],
+  );
 
   const stagedConversations = useMemo(() => {
     const out: CivConversation[] = [];
@@ -564,7 +526,7 @@ export function CivilizationMap({
   const conversationAnchors = useMemo(() => {
     const anchors = new Map<number, { point: GridPoint; facing: -1 | 1; convId: string }>();
     displayedConvs.forEach((conv, idx) => {
-      const spot = CONVERSATION_SPOTS[idx % CONVERSATION_SPOTS.length];
+      const spot = grid.conversationSpots[idx % grid.conversationSpots.length];
       const parts = conv.participants.slice(0, 2);
       if (parts.length === 1) {
         if (!anchors.has(parts[0].id)) anchors.set(parts[0].id, { point: spot, facing: 1, convId: conv.id });
@@ -577,7 +539,7 @@ export function CivilizationMap({
       });
     });
     return anchors;
-  }, [displayedConvs]);
+  }, [displayedConvs, grid.conversationSpots]);
 
   const citizenFrames = useMemo(() => {
     return cityCitizens
@@ -589,10 +551,11 @@ export function CivilizationMap({
           conversationAnchors.get(cit.id),
           animSec,
           motionEnabled && !reducedMotion,
+          grid,
         ),
       }))
       .sort((a, b) => (a.frame.point.gx + a.frame.point.gy) - (b.frame.point.gx + b.frame.point.gy));
-  }, [cityCitizens, layout.byPlaceId, conversationAnchors, animSec, motionEnabled, reducedMotion]);
+  }, [cityCitizens, layout.byPlaceId, conversationAnchors, animSec, motionEnabled, reducedMotion, grid]);
 
   const frameByCitizenId = useMemo(() => {
     const m = new Map<number, IsoPoint>();
@@ -738,15 +701,17 @@ export function CivilizationMap({
   const flashModel = routedModels?.flash || "flash";
   const premiumModel = routedModels?.premium || "premium";
 
-  const g0 = isoProject(CITY_GRID_MIN_X, CITY_GRID_MIN_Y);
-  const g1 = isoProject(CITY_GRID_MAX_X, CITY_GRID_MIN_Y);
-  const g2 = isoProject(CITY_GRID_MAX_X, CITY_GRID_MAX_Y + 1.35);
-  const g3 = isoProject(CITY_GRID_MIN_X, CITY_GRID_MAX_Y + 1.35);
+  const g0 = grid.project(grid.minX, grid.minY);
+  const g1 = grid.project(grid.maxX, grid.minY);
+  const g2 = grid.project(grid.maxX, grid.maxY + grid.canalDepth);
+  const g3 = grid.project(grid.minX, grid.maxY + grid.canalDepth);
   const slabDepth = 20;
 
   // Canal water taxi animation
-  const boatU = ((animSec * 0.045) % 1) * (CITY_GRID_MAX_X - CITY_GRID_MIN_X - 1.6) + CITY_GRID_MIN_X + 0.8;
-  const boatPt = isoProject(boatU, CITY_GRID_MAX_Y + 0.68, 2);
+  const boatU = ((animSec * 0.045) % 1) * (grid.maxX - grid.minX - 1.6) + grid.minX + 0.8;
+  const boatPt = grid.project(boatU, grid.maxY + 0.68, 2);
+
+  const stageSummary = `${grid.stageLabel} · ${layout.placed.length}/${grid.lots.length} lots${grid.maxRing > 0 ? ` · Ring ${grid.maxRing}` : ""}`;
 
   return (
     <section className="lc-panel lc-map-panel" aria-labelledby="lc-map-heading">
@@ -764,7 +729,7 @@ export function CivilizationMap({
             </button>
           </div>
         ) : (
-          <span className="lc-map-city-badge">City View</span>
+          <span className="lc-map-city-badge">{stageSummary}</span>
         )}
 
         <div className="lc-map-controls" role="group" aria-label="Map layers and camera">
@@ -809,7 +774,7 @@ export function CivilizationMap({
             preserveAspectRatio="xMidYMid meet"
             role="group"
             tabIndex={0}
-            aria-label={`Isometric city of ${activeCity?.name || "Foundersburg"} with ${cityBuildings.length} buildings and ${cityCitizens.length} citizens. Use arrow keys to pan.`}
+            aria-label={`Isometric ${grid.stageLabel.toLowerCase()} of ${activeCity?.name || "Foundersburg"} with ${layout.placed.length} of ${grid.lots.length} lots used and ${cityCitizens.length} citizens. Use arrow keys to pan.`}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -860,25 +825,25 @@ export function CivilizationMap({
 
               {/* Top Ground Lawn Surface */}
               <polygon
-                points={isoRectPolygon(CITY_GRID_MIN_X, CITY_GRID_MIN_Y, CITY_GRID_MAX_X - CITY_GRID_MIN_X, CITY_GRID_MAX_Y - CITY_GRID_MIN_Y)}
+                points={grid.rectPolygon(grid.minX, grid.minY, grid.maxX - grid.minX, grid.maxY - grid.minY)}
                 fill={pal.grass}
               />
 
               {/* Scenic Canal Riverfront along South Edge */}
               <polygon
-                points={isoRectPolygon(CITY_GRID_MIN_X, CITY_GRID_MAX_Y, CITY_GRID_MAX_X - CITY_GRID_MIN_X, 1.35)}
+                points={grid.rectPolygon(grid.minX, grid.maxY, grid.maxX - grid.minX, grid.canalDepth)}
                 fill={pal.water}
               />
               <polygon
-                points={isoRectPolygon(CITY_GRID_MIN_X, CITY_GRID_MAX_Y + 0.92, CITY_GRID_MAX_X - CITY_GRID_MIN_X, 0.43)}
+                points={grid.rectPolygon(grid.minX, grid.maxY + 0.92, grid.maxX - grid.minX, 0.43)}
                 fill={pal.waterDeep}
                 opacity="0.55"
               />
               {/* Animated Canal Shimmer Lines */}
-              {[1.6, 3.8, 6.4, 9.2, 11.8].map((wx, idx) => {
+              {grid.canalShimmers.map((wx, idx) => {
                 const shift = motionEnabled && !reducedMotion ? Math.sin(animSec * 1.4 + idx) * 0.25 : 0;
-                const a = isoProject(wx + shift, CITY_GRID_MAX_Y + 0.36 + (idx % 2) * 0.36);
-                const b = isoProject(wx + 0.9 + shift, CITY_GRID_MAX_Y + 0.36 + (idx % 2) * 0.36);
+                const a = grid.project(wx + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
+                const b = grid.project(wx + 0.9 + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
                 return (
                   <line key={wx} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={pal.waterHighlight} strokeWidth="1.8" strokeOpacity="0.42" strokeLinecap="round" aria-hidden="true" />
                 );
@@ -891,29 +856,27 @@ export function CivilizationMap({
                 <rect x="-3" y="-4" width="6" height="4" rx="1" fill={pal.arcPublic} />
               </g>
 
-              {/* Two Arched Pedestrian Canal Bridges */}
-              {[5.0, 9.0].map(bx => (
+              {/* Pedestrian Canal Bridges */}
+              {grid.bridges.map(bx => (
                 <g key={`bridge-${bx}`} aria-hidden="true">
-                  <polygon points={isoRectPolygon(bx - 0.38, CITY_GRID_MAX_Y - 0.04, 0.76, 1.42, 4)} fill={pal.bridge} stroke={pal.roadLine} strokeWidth="1" />
+                  <polygon points={grid.rectPolygon(bx - 0.38, grid.maxY - 0.04, 0.76, grid.canalDepth + 0.07, 4)} fill={pal.bridge} stroke={pal.roadLine} strokeWidth="1" />
                 </g>
               ))}
 
-              {/* Slightly raised sidewalk pads under each of the 6 urban blocks */}
-              {[1.38, 5.38, 9.38].map(bx =>
-                [1.38, 5.38].map(by => (
-                  <polygon
-                    key={`blk-${bx}-${by}`}
-                    points={isoRectPolygon(bx, by, 3.24, 3.24)}
-                    fill={bx === 5.38 && by === 1.38 ? pal.parkGrass : pal.sidewalk}
-                    stroke={pal.grassAlt}
-                    strokeWidth="1"
-                  />
-                )),
-              )}
+              {/* Slightly raised sidewalk pads under each urban block */}
+              {grid.blocks.map(blk => (
+                <polygon
+                  key={`blk-${blk.col}-${blk.row}`}
+                  points={grid.rectPolygon(blk.gx, blk.gy, blk.w, blk.d)}
+                  fill={blk.isCivicPark ? pal.parkGrass : pal.sidewalk}
+                  stroke={pal.grassAlt}
+                  strokeWidth="1"
+                />
+              ))}
 
               {/* Subtle Painted Corner District Signage */}
-              {DISTRICT_SIGNS.map(ds => {
-                const pt = isoProject(ds.gx, ds.gy);
+              {grid.districtSigns.map(ds => {
+                const pt = grid.project(ds.gx, ds.gy);
                 return (
                   <text
                     key={ds.label}
@@ -932,9 +895,9 @@ export function CivilizationMap({
               })}
 
               {/* Central Founders Civic Park Plaza, Radial Paths & Stone Fountain */}
-              <polygon points={isoRectPolygon(5.85, 2.75, 2.3, 0.85)} fill={pal.plazaStone} opacity="0.94" />
+              <polygon points={grid.rectPolygon(grid.parkPlazaRect.gx, grid.parkPlazaRect.gy, grid.parkPlazaRect.w, grid.parkPlazaRect.d)} fill={pal.plazaStone} opacity="0.94" />
               {(() => {
-                const fc = isoProject(7.0, 3.16);
+                const fc = grid.project(grid.fountainCenter.gx, grid.fountainCenter.gy);
                 const ripple = motionEnabled && !reducedMotion ? (animSec * 1.05) % 1 : 0.4;
                 return (
                   <g aria-hidden="true">
@@ -955,38 +918,38 @@ export function CivilizationMap({
               })()}
 
               {/* Shared Boulevard Road Network */}
-              {ROAD_X.map(rx => (
+              {grid.roadX.map(rx => (
                 <g key={`rx-${rx}`} aria-hidden="true">
-                  <polygon points={isoRectPolygon(rx - ROAD_HALF_WIDTH, CITY_GRID_MIN_Y, ROAD_HALF_WIDTH * 2, CITY_GRID_MAX_Y - CITY_GRID_MIN_Y)} fill={pal.road} />
-                  {[1.6, 2.8, 4.0, 6.0, 7.2, 8.2].map(gy => {
-                    const p0 = isoProject(rx, gy);
-                    const p1 = isoProject(rx, gy + 0.52);
+                  <polygon points={grid.rectPolygon(rx - ROAD_HALF_WIDTH, grid.minY, ROAD_HALF_WIDTH * 2, grid.maxY - grid.minY)} fill={pal.road} />
+                  {Array.from({ length: grid.rows * 3 }, (_, idx) => 1.6 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gy => {
+                    const p0 = grid.project(rx, gy);
+                    const p1 = grid.project(rx, gy + 0.52);
                     return <line key={`dl-x-${rx}-${gy}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
                   })}
                 </g>
               ))}
-              {ROAD_Y.map(ry => (
+              {grid.roadY.map(ry => (
                 <g key={`ry-${ry}`} aria-hidden="true">
-                  <polygon points={isoRectPolygon(CITY_GRID_MIN_X, ry - ROAD_HALF_WIDTH, CITY_GRID_MAX_X - CITY_GRID_MIN_X, ROAD_HALF_WIDTH * 2)} fill={pal.road} />
-                  {[1.8, 3.1, 4.2, 5.8, 7.0, 8.1, 9.8, 11.1, 12.1].map(gx => {
-                    const p0 = isoProject(gx, ry);
-                    const p1 = isoProject(gx + 0.52, ry);
+                  <polygon points={grid.rectPolygon(grid.minX, ry - ROAD_HALF_WIDTH, grid.maxX - grid.minX, ROAD_HALF_WIDTH * 2)} fill={pal.road} />
+                  {Array.from({ length: grid.cols * 3 }, (_, idx) => 1.8 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gx => {
+                    const p0 = grid.project(gx, ry);
+                    const p1 = grid.project(gx + 0.52, ry);
                     return <line key={`dl-y-${ry}-${gx}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
                   })}
                 </g>
               ))}
 
               {/* Intersection Zebra Crosswalk Markers */}
-              {ROAD_X.map(rx =>
-                ROAD_Y.map(ry => {
-                  const pt = isoProject(rx, ry);
+              {grid.roadX.map(rx =>
+                grid.roadY.map(ry => {
+                  const pt = grid.project(rx, ry);
                   return <circle key={`xw-${rx}-${ry}`} cx={pt.x} cy={pt.y} r="3.4" fill={pal.crosswalk} opacity="0.34" aria-hidden="true" />;
                 }),
               )}
 
               {/* Twilight Boulevard Streetlamps + Soft Light Pools */}
-              {STREET_LAMPS.map((lp, idx) => {
-                const pt = isoProject(lp.gx, lp.gy);
+              {grid.lamps.map((lp, idx) => {
+                const pt = grid.project(lp.gx, lp.gy);
                 return (
                   <g key={`lamp-${idx}`} aria-hidden="true">
                     {theme === "dark" && <ellipse cx={pt.x} cy={pt.y} rx="22" ry="11" fill="url(#lc-lamp-glow)" />}
@@ -997,9 +960,9 @@ export function CivilizationMap({
               })}
 
               {/* Animated Lane-Offset Street Traffic */}
-              {STREET_VEHICLES.map(v => {
-                const pos = computeVehiclePosition(v, motionEnabled && !reducedMotion ? animSec : 0);
-                const pt = isoProject(pos.point.gx, pos.point.gy, 2);
+              {grid.vehicles.map(v => {
+                const pos = computeVehiclePosition(v, motionEnabled && !reducedMotion ? animSec : 0, grid);
+                const pt = grid.project(pos.point.gx, pos.point.gy, 2);
                 const bodyCol = v.kind === "shuttle" ? (theme === "dark" ? "#38bdf8" : "#0284c7") : v.kind === "van" ? (theme === "dark" ? "#f59e0b" : "#b45309") : (theme === "dark" ? "#e2e8f0" : "#e44732");
                 const len = v.kind === "shuttle" ? 13 : 9;
                 return (
@@ -1012,8 +975,8 @@ export function CivilizationMap({
               })}
 
               {/* Layered Multi-Cluster Isometric Shade Trees */}
-              {PARK_TREES.map((tr, i) => {
-                const pt = isoProject(tr.gx, tr.gy);
+              {grid.trees.map((tr, i) => {
+                const pt = grid.project(tr.gx, tr.gy);
                 const s = tr.scale;
                 return (
                   <g key={`tree-${i}`} transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) scale(${s})`} aria-hidden="true">
@@ -1034,6 +997,7 @@ export function CivilizationMap({
                 const col = buildingColors(b, theme);
                 const isSelected = selectedBuildingId === b.id;
                 const isHovered = hoveredBuildingId === b.id;
+                const isBuilding = b.status === "building";
                 const isBankrupt = b.firm_status === "bankrupt";
                 const isUniv = Boolean(b.is_university || b.building_type === "university");
                 const isHosp = b.building_type === "hospital";
@@ -1042,18 +1006,20 @@ export function CivilizationMap({
                 const isRetail = b.building_type === "retail" || b.building_type === "food";
                 const isCivic = b.building_type === "licensing_office" || b.building_type === "courthouse" || b.building_type === "civic_hall";
                 const isFactory = b.firm_sector === "manufacturing" || b.firm_sector === "energy";
+                const resTier = pb.resTier ?? "cottage";
 
-                const b0 = isoProject(gx, gy);
-                const b1 = isoProject(gx + w, gy);
-                const b2 = isoProject(gx + w, gy + d);
-                const b3 = isoProject(gx, gy + d);
-                const t0 = isoProject(gx, gy, h);
-                const t1 = isoProject(gx + w, gy, h);
-                const t2 = isoProject(gx + w, gy + d, h);
-                const t3 = isoProject(gx, gy + d, h);
-                const rc = isoProject(gx + w / 2, gy + d / 2, h);
+                const b0 = grid.project(gx, gy);
+                const b1 = grid.project(gx + w, gy);
+                const b2 = grid.project(gx + w, gy + d);
+                const b3 = grid.project(gx, gy + d);
+                const t0 = grid.project(gx, gy, h);
+                const t1 = grid.project(gx + w, gy, h);
+                const t2 = grid.project(gx + w, gy + d, h);
+                const t3 = grid.project(gx, gy + d, h);
+                const rc = grid.project(gx + w / 2, gy + d / 2, h);
                 const labelText = b.display_name || b.name;
-                const rows = h >= 44 ? [0.22, 0.46, 0.7] : h >= 26 ? [0.26, 0.58] : [0.35];
+                const rows = h >= 44 ? [0.2, 0.42, 0.64, 0.82] : h >= 34 ? [0.22, 0.46, 0.7] : h >= 24 ? [0.26, 0.58] : [0.35];
+                const craneSwing = motionEnabled && !reducedMotion ? Math.sin(animSec * 0.6 + b.slot_index) * 14 : 6;
 
                 return (
                   <g
@@ -1089,7 +1055,7 @@ export function CivilizationMap({
                     {/* Selection / Hover Footprint Halo */}
                     {(isSelected || isHovered) && (
                       <polygon
-                        points={isoRectPolygon(gx - 0.14, gy - 0.14, w + 0.28, d + 0.28, 1)}
+                        points={grid.rectPolygon(gx - 0.14, gy - 0.14, w + 0.28, d + 0.28, 1)}
                         fill="none"
                         stroke={col.accent}
                         strokeWidth={isSelected ? 2.8 : 1.8}
@@ -1153,27 +1119,75 @@ export function CivilizationMap({
                       strokeOpacity={isSelected || isHovered ? 1 : 0.48}
                     />
 
-                    {/* Distinct Silhouettes by Building Archetype */}
-                    {isRes && (
+                    {/* Distinct Silhouettes by Building Archetype & Density */}
+                    {isBuilding && (
                       <g aria-hidden="true">
-                        {/* Proper gabled pitched roof with ridge line + chimney */}
-                        <polygon points={`${t3.x},${t3.y} ${t2.x},${t2.y} ${rc.x + 8},${rc.y - 12} ${rc.x - 10},${rc.y - 18}`} fill={col.roof} stroke={pal.outline} strokeWidth="0.6" />
-                        <polygon points={`${t0.x},${t0.y} ${t3.x},${t3.y} ${rc.x - 10},${rc.y - 18} ${t1.x},${t1.y}`} fill={col.accent} opacity="0.55" />
-                        <rect x={rc.x - 14} y={rc.y - 21} width="5" height="9" fill={col.right} />
+                        {/* Exposed steel/amber X-braced scaffolding on both visible walls */}
+                        <line x1={b3.x} y1={b3.y} x2={t2.x} y2={t2.y} stroke="#f59e0b" strokeWidth="1.2" strokeOpacity="0.88" />
+                        <line x1={b2.x} y1={b2.y} x2={t3.x} y2={t3.y} stroke="#f59e0b" strokeWidth="1.2" strokeOpacity="0.88" />
+                        <line x1={b2.x} y1={b2.y} x2={t1.x} y2={t1.y} stroke="#d97706" strokeWidth="1.2" strokeOpacity="0.85" />
+                        <line x1={b1.x} y1={b1.y} x2={t2.x} y2={t2.y} stroke="#d97706" strokeWidth="1.2" strokeOpacity="0.85" />
+                        {/* Steel framing border around roof slab */}
+                        <polygon
+                          points={`${t0.x},${t0.y} ${t1.x},${t1.y} ${t2.x},${t2.y} ${t3.x},${t3.y}`}
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth="1.6"
+                          strokeDasharray="4 2"
+                        />
+                        {/* Animated Lattice Tower Crane & Hook Line */}
+                        <rect x={rc.x - 14} y={rc.y - 38} width="4" height="39" fill="#d97706" stroke={pal.outline} strokeWidth="0.6" />
+                        <line x1={rc.x - 26} y1={rc.y - 35} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#f59e0b" strokeWidth="2.8" strokeLinecap="round" />
+                        <line x1={rc.x - 12} y1={rc.y - 43} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#fbbf24" strokeWidth="1" />
+                        <line x1={rc.x - 12} y1={rc.y - 43} x2={rc.x - 24} y2={rc.y - 35} stroke="#fbbf24" strokeWidth="1" />
+                        <rect x={rc.x - 27} y={rc.y - 36.5} width="5.5" height="4" rx="0.6" fill="#475569" />
+                        <line x1={rc.x + 10 + craneSwing * 0.35} y1={rc.y - 36.5} x2={rc.x + 10 + craneSwing * 0.35} y2={rc.y - 19} stroke="#e2e8f0" strokeWidth="0.9" />
+                        <rect x={rc.x + 7.5 + craneSwing * 0.35} y={rc.y - 19} width="5" height="4" rx="0.5" fill="#f59e0b" />
                       </g>
                     )}
 
-                    {isUniv && (
+                    {!isBuilding && isRes && (resTier === "cottage" || resTier === "townhouse") && (
+                      <g aria-hidden="true">
+                        {/* Proper gabled pitched roof with ridge line + chimney */}
+                        <polygon points={`${t3.x},${t3.y} ${t2.x},${t2.y} ${rc.x + 8},${rc.y - 12} ${rc.x - 10},${rc.y - 18}`} fill={col.roof} stroke={pal.outline} strokeWidth="0.6" />
+                        <polygon points={`${t0.x},${t0.y} ${t3.x},${t3.y} ${rc.x - 10},${rc.y - 18} ${t1.x},${t1.y}`} fill={col.accent} opacity={resTier === "townhouse" ? "0.68" : "0.52"} />
+                        <rect x={rc.x - 14} y={rc.y - 21} width="5" height="9" fill={col.right} />
+                        {resTier === "townhouse" && (
+                          <rect x={rc.x + 4} y={rc.y - 15} width="5" height="7" fill={col.right} />
+                        )}
+                      </g>
+                    )}
+
+                    {!isBuilding && isRes && resTier === "apartment" && (
+                      <g aria-hidden="true">
+                        {/* Parapet roofline + rooftop skylight & garden planter */}
+                        <polygon points={grid.rectPolygon(gx + 0.14, gy + 0.14, w - 0.28, d - 0.28, h + 4)} fill={col.left} stroke={col.accent} strokeWidth="0.9" />
+                        <polygon points={grid.rectPolygon(gx + 0.28, gy + 0.26, 0.36, 0.34, h + 6)} fill={pal.windowCool} opacity="0.82" />
+                        <ellipse cx={rc.x + 7} cy={rc.y - 4} rx="5.5" ry="3" fill={pal.treeTop} />
+                      </g>
+                    )}
+
+                    {!isBuilding && isRes && resTier === "highrise" && (
+                      <g aria-hidden="true">
+                        {/* Condo tower setback crown + terrace greenery */}
+                        <polygon points={grid.rectPolygon(gx + 0.2, gy + 0.18, w - 0.4, d - 0.36, h + 10)} fill={col.roof} stroke={col.accent} strokeWidth="1.05" />
+                        <polygon points={grid.rectPolygon(gx + 0.32, gy + 0.3, w - 0.64, d - 0.6, h + 16)} fill={col.left} stroke={col.accent} strokeWidth="0.85" />
+                        <ellipse cx={rc.x - 8} cy={rc.y - 6} rx="4" ry="2.2" fill={pal.treeTop} />
+                        <ellipse cx={rc.x + 8} cy={rc.y - 6} rx="4" ry="2.2" fill={pal.treeTop} />
+                      </g>
+                    )}
+
+                    {!isBuilding && isUniv && (
                       <g aria-hidden="true">
                         {/* Stepped academic clock turret + peaked copper roof */}
-                        <polygon points={isoRectPolygon(gx + 0.3, gy + 0.25, w - 0.6, d - 0.5, h + 11)} fill={col.roof} stroke={col.accent} strokeWidth="1" />
+                        <polygon points={grid.rectPolygon(gx + 0.3, gy + 0.25, w - 0.6, d - 0.5, h + 11)} fill={col.roof} stroke={col.accent} strokeWidth="1" />
                         <rect x={rc.x - 8} y={rc.y - 28} width="16" height="17" rx="1.5" fill={col.left} stroke={col.accent} strokeWidth="1" />
                         <circle cx={rc.x} cy={rc.y - 20} r="4" fill={theme === "dark" ? "#fef3c7" : "#ffffff"} stroke={col.accent} strokeWidth="0.9" />
                         <polygon points={`${rc.x - 11},${rc.y - 28} ${rc.x},${rc.y - 39} ${rc.x + 11},${rc.y - 28}`} fill={col.accent} />
                       </g>
                     )}
 
-                    {isHosp && (
+                    {!isBuilding && isHosp && (
                       <g aria-hidden="true">
                         {/* Rooftop Helipad circle + crimson cross */}
                         <ellipse cx={rc.x} cy={rc.y} rx="11" ry="6" fill={theme === "dark" ? "#334155" : "#e2e8f0"} stroke={col.accent} strokeWidth="1.2" />
@@ -1182,7 +1196,7 @@ export function CivilizationMap({
                       </g>
                     )}
 
-                    {isCivic && (
+                    {!isBuilding && isCivic && (
                       <g aria-hidden="true">
                         {/* Neoclassical rotunda dome + flagpole */}
                         <ellipse cx={rc.x} cy={rc.y - 3} rx="13" ry="7" fill={col.accent} opacity="0.35" />
@@ -1191,16 +1205,16 @@ export function CivilizationMap({
                       </g>
                     )}
 
-                    {isListed && (
+                    {!isBuilding && isListed && (
                       <g aria-hidden="true">
                         {/* Setback skyline penthouse + illuminated spire */}
-                        <polygon points={isoRectPolygon(gx + 0.24, gy + 0.22, w - 0.48, d - 0.44, h + 13)} fill={col.roof} stroke={col.accent} strokeWidth="1.1" />
+                        <polygon points={grid.rectPolygon(gx + 0.24, gy + 0.22, w - 0.48, d - 0.44, h + 13)} fill={col.roof} stroke={col.accent} strokeWidth="1.1" />
                         <line x1={rc.x} y1={rc.y - 12} x2={rc.x} y2={rc.y - 30} stroke={col.accent} strokeWidth="2" />
                         <circle cx={rc.x} cy={rc.y - 31} r="3" fill={col.accent} opacity={motionEnabled && !reducedMotion ? (0.55 + 0.45 * Math.sin(animSec * 3.5)) : 1} />
                       </g>
                     )}
 
-                    {isFactory && !isListed && !isBankrupt && (
+                    {!isBuilding && isFactory && !isListed && !isBankrupt && (
                       <g aria-hidden="true">
                         {/* Twin smokestacks with gentle rising wisps */}
                         {[rc.x - 10, rc.x + 4].map((sx, sIdx) => {
@@ -1339,20 +1353,30 @@ export function CivilizationMap({
                     const isRes = t === "residential_district" || t === "housing";
                     const isSelected = selectedBuildingId === b.id;
                     const isHovered = hoveredBuildingId === b.id;
+                    const isBuilding = b.status === "building";
                     const isBankrupt = b.firm_status === "bankrupt";
                     const isListed = b.firm_status === "listed";
                     const isUniv = Boolean(b.is_university || t === "university");
 
-                    if (isRes && residentialClusterLabel && !isSelected && !isHovered) return null;
-                    if (!showLabels && !isSelected && !isHovered && !isBankrupt && !isListed) return null;
+                    if (isRes && residentialClusterLabel && !isSelected && !isHovered && !isBuilding) return null;
+                    if (!showLabels && !isSelected && !isHovered && !isBankrupt && !isListed && !isBuilding) return null;
 
                     const label = shortBuildingLabel(b.display_name || b.name, t, isUniv);
-                    const yBase = pb.screenCenter.y - pb.heightPx - (isUniv ? 44 : isListed ? 36 : 16);
+                    const yBase = pb.screenCenter.y - pb.heightPx - (isBuilding ? 46 : isUniv ? 44 : isListed ? 36 : 16);
                     const pillW = Math.max(56, label.length * 5.8 + 14);
+                    const pct = Math.round((pb.constructionProgress ?? 0.35) * 100);
 
                     return (
                       <g key={`lbl-${b.id}`} transform={`translate(${pb.screenCenter.x.toFixed(1)}, ${yBase.toFixed(1)})`}>
-                        {isBankrupt && (
+                        {isBuilding && (
+                          <g transform="translate(0, -19)">
+                            <rect x="-44" y="-9" width="88" height="16" rx="4" fill="#92400e" />
+                            <text x="0" y="2.8" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="800">
+                              {`BUILDING ${pct}%`}
+                            </text>
+                          </g>
+                        )}
+                        {!isBuilding && isBankrupt && (
                           <g transform="translate(0, -19)">
                             <rect x="-32" y="-9" width="64" height="16" rx="4" fill="#b91c1c" />
                             <text x="0" y="2.8" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="800">
@@ -1360,7 +1384,7 @@ export function CivilizationMap({
                             </text>
                           </g>
                         )}
-                        {isListed && b.last_price_cents != null && (
+                        {!isBuilding && isListed && b.last_price_cents != null && (
                           <g transform="translate(0, -19)">
                             <rect x="-25" y="-9" width="50" height="16" rx="4" fill="#047857" />
                             <text x="0" y="2.8" textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="800">
@@ -1452,6 +1476,15 @@ export function CivilizationMap({
             </div>
             <div className="lc-building-pop-stats">
               <span>Occupants: <strong>{selectedBuilding.data.occupant_count ?? 0}</strong></span>
+              {selectedBuilding.data.status === "building" && (
+                <span>
+                  Progress: <strong>{Math.round((selectedBuilding.constructionProgress ?? 0.35) * 100)}%</strong>
+                  {selectedBuilding.data.completion_tick != null ? ` (Est. Day ${selectedBuilding.data.completion_tick})` : ""}
+                </span>
+              )}
+              {selectedBuilding.resTier && (
+                <span>Density: <strong>{selectedBuilding.resTier}</strong></span>
+              )}
               {selectedBuilding.data.last_price_cents != null && (
                 <span>Share: <strong>{fmtMoneyShort(selectedBuilding.data.last_price_cents)}</strong></span>
               )}

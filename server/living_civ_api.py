@@ -469,6 +469,18 @@ def build_civilization_overview(
             btype = "university" if is_univ else str(b["template_key"])
             fname = finfo.get("name") or firm_names.get(fid)
             display_name, subtitle = _friendly_place_title(fname or btype, btype, fname, is_university=is_univ)
+            status_val = str(b["status"])
+            req_tick = int(b["requested_tick"]) if b.get("requested_tick") is not None else None
+            comp_tick = int(b["completion_tick"]) if b.get("completion_tick") is not None else None
+            if status_val == "completed":
+                construction_progress = 1.0
+            elif req_tick is not None and comp_tick is not None:
+                construction_progress = round(
+                    max(0.08, min(0.95, (tick - req_tick) / max(1, comp_tick - req_tick))),
+                    2,
+                )
+            else:
+                construction_progress = 0.35
             buildings.append({
                 "id": f"project:{b['id']}",
                 "project_id": int(b["id"]),
@@ -486,7 +498,10 @@ def build_civilization_overview(
                 "firm_inventory": finfo.get("inventory"),
                 "last_price_cents": firm_prices_early.get(fid),
                 "is_university": is_univ,
-                "status": str(b["status"]),
+                "status": status_val,
+                "requested_tick": req_tick,
+                "completion_tick": comp_tick,
+                "construction_progress": construction_progress,
                 "zone_key": str(b["zone_key"]),
                 "ring": _parcel_ring(str(b.get("parcel_key") or "")),
                 "slot_index": idx % 12,
