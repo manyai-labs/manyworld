@@ -827,6 +827,19 @@ def test_exchange_order_ttl_and_venice_tournament_genesis(tmp_path: Path):
         assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "open"
         ex.expire_session(tick=5)
         assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "expired"
+        # Self-trade prevention: resting sell + later self-buy cancels aggressor cleanly
+        # without LedgerError, while allowing a third-party buyer to still fill the resting sell.
+        self_sell = ex.place_order(tick=3, agent_id=seller, firm_id=listed_firm, side="sell", qty=2, limit_price_cents=900)
+        self_buy = ex.place_order(tick=4, agent_id=seller, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=1100)
+        other_buy = ex.place_order(tick=4, agent_id=buyer, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=950)
+        stp_fills = ex.match_firm(tick=4, firm_id=listed_firm)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (self_buy,)) == "cancelled"
+        assert len(stp_fills) == 1
+        assert stp_fills[0].buyer_id == buyer
+        assert stp_fills[0].seller_id == seller
+        assert stp_fills[0].price_cents == 900
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (self_sell,)) == "filled"
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (other_buy,)) == "filled"
         ok, diag = world.economy.ledger.reconcile()
         assert ok, diag
     finally:

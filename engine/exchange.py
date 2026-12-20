@@ -162,6 +162,12 @@ class Exchange:
             seller_acct = (self.estate_securities.sale_account(best_sell)
                 if self.estate_securities is not None and self.estate_securities.enabled
                 else self.ledger.agent_checking_id(seller_id))
+            if seller_acct is None:
+                self._cancel_order(best_sell["id"]); continue
+            if buyer_id == seller_id or buyer_acct == seller_acct:
+                # Self-trade prevention (STP): cancel the aggressor (newer) order
+                # so an agent cannot wash-trade against their own resting order.
+                self._cancel_order(aggressor["id"]); continue
             buyer_currency = str(self.store.scalar(
                 "SELECT currency_code FROM accounts WHERE id=?", (buyer_acct,),
                 default="") or "")
