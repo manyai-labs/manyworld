@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { workspaceApi } from "../app/api";
+import { useModalFocus } from "./useModalFocus";
 
 type CitizenBioResponse = {
   profile: {
@@ -17,6 +18,7 @@ type CitizenBioResponse = {
     is_external: boolean;
     arrived_tick: number;
     died_tick: number | null;
+    current_place_name?: string | null;
   };
   finances: {
     cash_cents: number;
@@ -48,6 +50,17 @@ type CitizenBioResponse = {
   legislator: { chamber: string; seat_number: number; party_name: string } | null;
   promises: Array<{ id: number; target_rule: string; direction: string; summary: string; status: string; promised_tick: number }>;
   recent_events: Array<{ id: number; tick: number; phase: string; kind: string }>;
+  recent_conversations?: Array<{
+    id: string;
+    source: "conversation" | "direct_message";
+    tick: number;
+    topic: string;
+    speaker_id: number;
+    speaker_name: string;
+    partner_id: number | null;
+    partner_name: string | null;
+    text: string;
+  }>;
   news_mentions: Array<{ id: number; tick: number; outlet_name: string; headline: string }>;
 };
 
@@ -58,18 +71,28 @@ function fmtMoney(cents: number): string {
 export function CitizenBiographyDrawer({
   agentId,
   onClose,
+  onLocateCitizen,
+  onSelectCitizen,
+  routedModels,
 }: {
   agentId: number | null;
   onClose: () => void;
+  onLocateCitizen?: (agentId: number) => void;
+  onSelectCitizen?: (agentId: number) => void;
+  routedModels?: Record<string, string>;
 }) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const dialogRef = useModalFocus({
+    active: agentId !== null,
+    initialFocusRef: headingRef,
+    onEscape: onClose,
+  });
+
   useEffect(() => {
-    if (agentId === null) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [agentId, onClose]);
+    if (agentId !== null && headingRef.current) {
+      headingRef.current.focus();
+    }
+  }, [agentId]);
 
   const query = useQuery({
     queryKey: ["living-civ", "citizen-bio", agentId],
@@ -90,21 +113,22 @@ export function CitizenBiographyDrawer({
         if (e.currentTarget === e.target) onClose();
       }}
     >
-      <aside className="lc-drawer" role="dialog" aria-modal="true" aria-label="Citizen Life Biography">
+      <aside ref={dialogRef} className="lc-drawer" role="dialog" aria-modal="true" aria-labelledby="lc-bio-heading">
         <header className="lc-drawer-head">
           <div>
             <p className="lc-kicker">Citizen Life Biography · #{agentId}</p>
-            <h2 className="lc-title" style={{ fontSize: "18px", marginTop: 4 }}>
+            <h2 id="lc-bio-heading" ref={headingRef} tabIndex={-1} className="lc-title" style={{ fontSize: "18px", marginTop: 4 }}>
               {profile ? profile.name : "Loading citizen…"}
             </h2>
             {profile && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                 <span className="lc-pill">{profile.occupation}</span>
-                <span className="lc-pill lc-pill--accent">{profile.model_tier} AI</span>
+                <span className="lc-pill lc-pill--accent">{routedModels?.[profile.model_tier] || `${profile.model_tier} AI`}</span>
                 <span className={`lc-pill ${profile.health === "healthy" ? "lc-pill--pos" : "lc-pill--neg"}`}>
                   {profile.health}
                 </span>
                 <span className="lc-pill">Age {profile.age} · {profile.city_name || "Foundersburg"}</span>
+                {profile.current_place_name && <span className="lc-pill">{profile.current_place_name}</span>}
                 {profile.is_external && <span className="lc-pill lc-pill--accent">External Agent</span>}
                 {bio?.legislator && (
                   <span className="lc-pill lc-pill--caution">
@@ -114,9 +138,23 @@ export function CitizenBiographyDrawer({
               </div>
             )}
           </div>
-          <button type="button" className="lc-btn" onClick={onClose} aria-label="Close biography drawer">
-            Close · Esc
-          </button>
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            {profile && onLocateCitizen && (
+              <button
+                type="button"
+                className="lc-btn lc-btn--primary"
+                onClick={() => {
+                  onLocateCitizen(profile.id);
+                  onClose();
+                }}
+              >
+                Locate
+              </button>
+            )}
+            <button type="button" className="lc-btn" onClick={onClose} aria-label="Close biography drawer">
+              Close · Esc
+            </button>
+          </div>
         </header>
 
         <div className="lc-drawer-body">
@@ -150,7 +188,7 @@ export function CitizenBiographyDrawer({
               {/* Persistent LifePlan (LOD Mind) */}
               <div>
                 <h3 className="lc-section-title">
-                  <span>Active LifePlan (LOD Mind)</span>
+                  <span>Life Plan</span>
                   {bio.life_plan && (
                     <span className={`lc-pill ${bio.life_plan.autopilot_enabled ? "lc-pill--pos" : ""}`}>
                       {bio.life_plan.autopilot_enabled ? "Autopilot On" : "Manual"}
@@ -160,15 +198,15 @@ export function CitizenBiographyDrawer({
                 {bio.life_plan ? (
                   <div className="lc-card">
                     <div className="lc-card-meta">
-                      <span>Career: <strong>{bio.life_plan.career_goal}</strong></span>
-                      <span>Priority: <strong>{bio.life_plan.civic_priority}</strong></span>
+                      <span>Career: <strong>{bio.life_plan.career_goal.replace(/_/g, " ")}</strong></span>
+                      <span>Priority: <strong>{bio.life_plan.civic_priority.replace(/_/g, " ")}</strong></span>
                       {bio.life_plan.education_target_major && (
-                        <span>Target Major: <strong>{bio.life_plan.education_target_major}</strong></span>
+                        <span>Target Major: <strong>{bio.life_plan.education_target_major.replace(/_/g, " ")}</strong></span>
                       )}
                       <span>Review: every {bio.life_plan.review_interval_ticks}d</span>
                     </div>
-                    {bio.life_plan.plan?.notes && (
-                      <p className="lc-card-body">{bio.life_plan.plan.notes}</p>
+                    {bio.life_plan.plan?.notes && bio.life_plan.plan.notes !== "baseline_strategic_review" && (
+                      <p className="lc-card-body">{bio.life_plan.plan.notes.replace(/_/g, " ")}</p>
                     )}
                   </div>
                 ) : (
@@ -230,6 +268,43 @@ export function CitizenBiographyDrawer({
                       {m.rationale_summary && <p className="lc-card-body">{m.rationale_summary}</p>}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Recent Conversations & Messages */}
+              {(bio.recent_conversations?.length || 0) > 0 && (
+                <div>
+                  <h3 className="lc-section-title">
+                    <span>Recent Conversations</span>
+                    <span>{bio.recent_conversations!.length}</span>
+                  </h3>
+                  {bio.recent_conversations!.slice(0, 6).map(rc => {
+                    const otherId = rc.partner_id && rc.partner_id !== rc.speaker_id ? rc.partner_id : (rc.speaker_id !== profile?.id ? rc.speaker_id : null);
+                    const otherName = otherId === rc.partner_id ? rc.partner_name : (otherId === rc.speaker_id ? rc.speaker_name : null);
+                    return (
+                    <div key={rc.id} className="lc-card" style={{ marginBottom: 8 }}>
+                      <div className="lc-card-head">
+                        <strong style={{ color: "var(--ae-text-hi)", fontSize: "12px" }}>{rc.topic.replace(/\bTick\s+(\d+)\b/g, "Day $1")}</strong>
+                        <span className={`lc-pill ${rc.source === "direct_message" ? "lc-pill--accent" : "lc-pill--pos"}`}>
+                          {rc.source === "direct_message" ? "DM" : "Talk"} · D{rc.tick}
+                        </span>
+                      </div>
+                      <p className="lc-card-body">“{rc.text}”</p>
+                      <div className="lc-card-meta">
+                        <span>By {rc.speaker_name}</span>
+                        {otherId && otherName && onSelectCitizen && (
+                          <button
+                            type="button"
+                            className="lc-link-btn"
+                            onClick={() => onSelectCitizen(otherId)}
+                          >
+                            <span>View {otherName}</span>
+                            <span className="lc-arrow" aria-hidden="true">→</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );})}
                 </div>
               )}
 

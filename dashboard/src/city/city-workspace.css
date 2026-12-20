@@ -89,7 +89,7 @@
 .city-financial-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .city-financial-grid > * { grid-column:auto; min-width:0; }
 @media(max-width:750px) { .city-financial-grid { grid-template-columns:1fr; } }
-.city-shell :focus-visible { outline:2px solid #2457d6; outline-offset:3px; }
+.city-shell :focus-visible { outline:2px solid var(--ae-focus); outline-offset:2px; }
 .civic-city__agent.is-pending { color:#11191a; }
 .civic-city__agent.is-recorded { color:#fff; }
 @media (min-width:1700px) {
@@ -104,9 +104,11 @@
 }
 @media (max-width:600px) {
   .city-shell .world-os-topbar { padding:12px; gap:8px 10px; align-items:center; }
-  .city-brand { flex:1 1 160px; margin-right:0; gap:8px; }
-  .city-brand img { width:30px; height:30px; }
-  .city-brand h1 { font-size:18px; }
+  .city-brand { flex:1 1 120px; margin-right:0; gap:8px; overflow:hidden; }
+  .city-brand > div { flex-direction:column; align-items:flex-start; gap:1px; overflow:hidden; }
+  .city-brand img { width:28px; height:28px; }
+  .city-brand h1 { font-size:17px; }
+  .city-brand small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .city-tools-menu > summary { padding:7px 10px; white-space:nowrap; }
   .city-shell .citizen-menu-dropdown { margin-left:0; }
   .city-shell .world-os-main { padding:12px; }

@@ -551,6 +551,10 @@ def create_app(world: World, *, served_ticks: int | None = None,
         async def snapshot_for_replay(body: AdvanceOneBody):
             return await controller.snapshot_for_replay(body.expected_run_id, body.expected_tick)
 
+        @app.post("/api/run/retry-failed")
+        async def retry_failed_run(max_ticks: Optional[int] = Query(default=None, ge=1)):
+            return await controller.retry_failed(max_ticks)
+
     @app.post("/api/run/speed")
     async def set_speed(body: SpeedBody):
         return controller.set_speed(body.delay_s)

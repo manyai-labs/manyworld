@@ -583,7 +583,7 @@ body::before {
 .world-os-tick-control button.active { background: var(--ae-surface-3); color: var(--ae-text-hi); }
 .world-os-tick-control label { display: flex; height: 26px; align-items: center; border-inline: 1px solid var(--ae-border-soft); }
 .world-os-tick-control input { width: 52px; border: 0; outline: 0; background: transparent; color: var(--ae-text); text-align: center; font: var(--ae-fs-5) var(--ae-font-mono); }
-.world-os-tick-control input::placeholder { color: var(--ae-text-4); }
+.world-os-tick-control input::placeholder { color: var(--ae-text-3); }
 .world-os-command-button { display: flex; align-items: center; gap: var(--ae-space-2); padding: 0 var(--ae-space-2); color: var(--ae-text-2); cursor: pointer; }
 .world-os-command-button:hover { border-color: var(--ae-border); color: var(--ae-text-hi); }
 .world-os-command-button .world-os-glyph { width: 14px; height: 14px; }

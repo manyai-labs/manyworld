@@ -38,9 +38,16 @@ lod_minds:
 
 cognition:
   duration_ticks: 3650
+  stratify_cohorts: true
+
+politics:
+  house_election_interval_ticks: 30
+  executive_election_interval_ticks: 60
 
 firms:
   pay_interval_ticks: 15
+  sector_output_per_worker:
+    food: 8
 
 exchange:
   order_ttl_ticks: 6

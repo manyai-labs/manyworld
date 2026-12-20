@@ -301,7 +301,8 @@ export function WorkspaceShell() {
     ));
   };
 
-  return <div className="world-os-shell city-shell min-h-screen text-slate-200">
+  const isCivilization = activeSegment === "civilization";
+  return <div className={`world-os-shell city-shell ${isCivilization ? "city-shell--civilization" : ""} min-h-screen text-slate-200`}>
     <a href="#workspace-main" className="world-os-skip">Skip to workspace</a>
 
 
@@ -309,24 +310,32 @@ export function WorkspaceShell() {
       <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" && activeSegment !== "civilization" ? true : undefined}>
         <div className="world-os-context city-brand">
           <img src={worldOsEmblem} alt="" />
-          <div><p className="world-os-kicker">Manyworld</p><h1>City</h1><small>{runId ? 'Run '+runId : 'Identifying run…'}</small></div>
+          <div>
+            <p className="world-os-kicker">Manyworld</p>
+            {isCivilization
+              ? <span className="city-brand-name">Foundersburg</span>
+              : <h1>City</h1>}
+            {!isCivilization && <small>{runId ? 'Run '+runId : 'Identifying run…'}</small>}
+          </div>
         </div>
         <details className="city-tools-menu"><summary>Tools</summary><nav aria-label="City tools">
           {(hosted ? ['commons'] : ['operations','experiments','commons','investigations']).map(path => {const to=workspaceUrl(path);return to?<Link key={path} to={to} onClick={e=>e.currentTarget.closest('details')?.removeAttribute('open')}>{path==='operations'?'Oracle & diagnostics':path==='experiments'?'Research & experiments':path==='commons'?'Public commons':'Evidence search'}</Link>:null;})}
         </nav></details>
-        {!hosted && <CitizenMenu
+        {!hosted && !isCivilization && <CitizenMenu
           runId={runId ?? ""}
           navigation={modeQuery.data?.navigation ?? null}
           variant="connections"
         />}
         <div className="world-os-top-actions">
-          <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
-            <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
-            <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
-            <button type="submit" aria-label="Go to tick">Go</button>
-          </form>
-          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Open command menu" aria-haspopup="dialog">
-            <Glyph name="search" /><span>Search</span><kbd>Ctrl K</kbd>
+          {!isCivilization && (
+            <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
+              <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
+              <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
+              <button type="submit" aria-label="Go to tick">Go</button>
+            </form>
+          )}
+          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Search — open command menu" aria-haspopup="dialog">
+            <Glyph name="search" /><span>Search</span>{!isCivilization && <kbd>Ctrl K</kbd>}
           </button>
           {/*
             * One condition, one place. The shell used to say "stale" three times in
@@ -351,13 +360,15 @@ export function WorkspaceShell() {
             * The duplication it was fixing was specific to `stale`, and that is
             * now handled by the assertive line below, which no workspace repeats.
             */}
-          <FreshnessBadge
-            transport={transport}
-            tick={tick}
-            placement="global"
-          />
+          {!isCivilization && (
+            <FreshnessBadge
+              transport={transport}
+              tick={tick}
+              placement="global"
+            />
+          )}
         </div>
-        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} />}
+        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} compact={isCivilization} />}
       </header>
       {/*
         * The one thing the disclosure above cannot do: interrupt.

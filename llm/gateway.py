@@ -2102,6 +2102,63 @@ class Gateway:
             parsed_transform, parsed_validator, alternate_keys,
             allowed_models=allowed_models)
 
+    def clear_failed_active_tick_calls(self, active_tick: int) -> int:
+        """Delete ONLY failed/unparseable llm_calls rows on an uncommitted active_tick.
+
+        Preserves valid cached calls on the same tick and refuses to touch any
+        committed historical tick (active_tick must be strictly > store.tick).
+        """
+        if active_tick is None or int(active_tick) <= int(self.store.tick):
+            raise ValueError(
+                "can only clear failed calls on an uncommitted active_tick > committed tick"
+            )
+        target_tick = int(active_tick)
+        rows = self.store.query(
+            "SELECT id, cache_key, response_json FROM llm_calls WHERE tick=? ORDER BY id",
+            (target_tick,),
+        )
+        invalid_attempt_call_ids: set[int] = set()
+        try:
+            for arow in self.store.query(
+                "SELECT llm_call_id FROM llm_attempts "
+                "WHERE tick=? AND llm_call_id IS NOT NULL "
+                "AND (outcome='invalid_json' OR error_type='ContractError')",
+                (target_tick,),
+            ):
+                invalid_attempt_call_ids.add(int(arow["llm_call_id"]))
+        except Exception:
+            pass
+
+        ids_to_delete: list[int] = []
+        for row in rows:
+            call_id = int(row["id"])
+            raw = row["response_json"]
+            try:
+                resp = json.loads(raw) if raw else {}
+            except (TypeError, ValueError):
+                ids_to_delete.append(call_id)
+                continue
+            text = resp.get("text", "{}") if isinstance(resp, dict) else "{}"
+            _, ok = self._parse(text)
+            if not ok or call_id in invalid_attempt_call_ids:
+                ids_to_delete.append(call_id)
+
+        if ids_to_delete:
+            placeholders = ",".join("?" for _ in ids_to_delete)
+            self.store.execute(
+                f"DELETE FROM llm_calls WHERE id IN ({placeholders})",
+                tuple(ids_to_delete),
+            )
+        self._tick_durable_keys.pop(target_tick, None)
+        self.store.log_event(
+            int(self.store.tick),
+            "llm_retry_cleared",
+            {"active_tick": target_tick, "cleared_count": len(ids_to_delete)},
+            importance=2.0,
+        )
+        self.store.commit()
+        return len(ids_to_delete)
+
     def _durable_lookup(
             self, cache_key: str, schema_hint: str = "",
             parsed_validator: Optional[Callable[[Any], Optional[str]]] = None,
