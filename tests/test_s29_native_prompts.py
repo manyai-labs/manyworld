@@ -101,10 +101,9 @@ def test_s29_native_prompt_context_preserves_exact_offline_replay(tmp_path: Path
     finally:
         src_world.close()
 
-    rep_cfg = dict(cfg)
-    rep_cfg["replay_source_path"] = str(src_db)
-    rep_cfg["replay_source_closed"] = True
-    _, rep_world, rep_run_id = open_run(rep_cfg, None, None, data_dir=rep_dir)
+    _, rep_world, rep_run_id = open_run(
+        cfg, None, run_id, data_dir=rep_dir, replay_source_dir=src_dir
+    )
     rep_db = rep_dir / f"{rep_run_id}.db"
     try:
         for _ in range(2):

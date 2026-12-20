@@ -306,7 +306,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
     from server.v2_api import install_v2_routes
     install_v2_routes(app, world, controller, operator_workspace=operator_workspace)
     from server.living_civ_api import install_living_civ_routes
-    install_living_civ_routes(app, world)
+    install_living_civ_routes(app, world, hosted_safe=hosted_safe)
     from server.external_api import install_external_routes
     install_external_routes(app, world, hosted_safe=hosted_safe,
                             passport_repository=passport_repository)

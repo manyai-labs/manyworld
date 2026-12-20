@@ -7,6 +7,7 @@ TABLES = frozenset({
     "city_charters",
     "city_corridors",
     "education_scholarships",
+    "education_scholarship_awards",
     "external_invite_codes",
 })
 
@@ -66,6 +67,23 @@ CREATE TABLE education_scholarships (
     UNIQUE(actor_agent_id, request_key)
 );
 CREATE INDEX ix_education_scholarships_program ON education_scholarships(program_id, status, id);
+
+CREATE TABLE education_scholarship_awards (
+    id                      INTEGER PRIMARY KEY,
+    scholarship_id          INTEGER NOT NULL REFERENCES education_scholarships(id),
+    enrollment_id           INTEGER NOT NULL REFERENCES education_enrollments(id),
+    student_id              INTEGER NOT NULL REFERENCES agents(id),
+    granted_cents           INTEGER NOT NULL CHECK(granted_cents > 0),
+    returned_cents          INTEGER NOT NULL DEFAULT 0 CHECK(returned_cents >= 0 AND returned_cents <= granted_cents),
+    grant_transaction_id    INTEGER NOT NULL REFERENCES transactions(id),
+    return_transaction_id   INTEGER REFERENCES transactions(id),
+    awarded_tick            INTEGER NOT NULL CHECK(awarded_tick >= 0),
+    returned_tick           INTEGER CHECK(returned_tick >= 0),
+    CHECK((returned_cents > 0) = (return_transaction_id IS NOT NULL)),
+    UNIQUE(scholarship_id, enrollment_id)
+);
+CREATE INDEX ix_education_scholarship_awards_enrollment ON education_scholarship_awards(enrollment_id, id);
+CREATE INDEX ix_education_scholarship_awards_student ON education_scholarship_awards(scholarship_id, student_id, id);
 
 CREATE TABLE external_invite_codes (
     id              INTEGER PRIMARY KEY,

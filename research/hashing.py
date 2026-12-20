@@ -35,9 +35,13 @@ POPULATION_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v8.json")
 EDUCATION_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v12.json")
 PRODUCTION_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v13.json")
 HOUSING_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v14.json")
-LIVING_CIV_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v15.json")
 LIVING_INST_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v16.json")
-LIVING_CIV_AUTHORITATIVE_TABLES = frozenset({"city_charters", "city_corridors", "education_scholarships"}) | LIVING_INST_TABLES
+LIVING_CIV_AUTHORITATIVE_TABLES = frozenset({
+    "city_charters",
+    "city_corridors",
+    "education_scholarships",
+    "education_scholarship_awards",
+}) | LIVING_INST_TABLES
 FTS5_MEMORY_INDEX_TABLES = frozenset({
     "memories_fts",
     "memories_fts_config",
@@ -176,8 +180,6 @@ def _contract_inventory(connection: sqlite3.Connection, contract: dict) -> list[
 def _compatible_extensions(contract: dict) -> tuple[set[str], dict[str, set[str]]]:
     if contract.get("id") == "hash-contract-v16":
         return set(FTS5_MEMORY_INDEX_TABLES), {}
-    if contract.get("id") == "hash-contract-v15":
-        return set(FTS5_MEMORY_INDEX_TABLES) | LIVING_INST_TABLES, {}
     if contract.get("id") == "hash-contract-v14":
         return set(FTS5_MEMORY_INDEX_TABLES) | LIVING_CIV_TABLES | LIVING_INST_TABLES, {}
     if contract.get("id") == "hash-contract-v13":
@@ -255,8 +257,6 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
     required = _contract_for_database(connection)["id"]
     if required == "hash-contract-v16" and contract != load_hash_contract(LIVING_INST_CONTRACT_PATH):
         raise HashContractError("Semantics 29 requires hash-contract-v16; living institutions history cannot be omitted")
-    if required == "hash-contract-v15" and contract != load_hash_contract(LIVING_CIV_CONTRACT_PATH):
-        raise HashContractError("Semantics 29 requires hash-contract-v15; living civilization history cannot be omitted")
     if required == "hash-contract-v14" and contract != load_hash_contract(HOUSING_CONTRACT_PATH):
         raise HashContractError("Semantics 24 requires hash-contract-v14; housing history cannot be omitted")
     if required == "hash-contract-v13" and contract != load_hash_contract(PRODUCTION_CONTRACT_PATH):
@@ -294,7 +294,7 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
     for table in sorted((discovered - declared) & CONSTITUTIONAL_TABLES):
         if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
             raise HashContractError("populated constitutional rule_revisions requires hash-contract-v11")
-    if contract.get("id") not in {"hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v15", "hash-contract-v16"} and "created_tick" in {r[1] for r in connection.execute("PRAGMA table_info(regions)")}:
+    if contract.get("id") not in {"hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v16"} and "created_tick" in {r[1] for r in connection.execute("PRAGMA table_info(regions)")}:
         if connection.execute("SELECT 1 FROM regions WHERE created_tick<>0 LIMIT 1").fetchone():
             raise HashContractError("prospective region history requires hash-contract-v10")
     household_tables = set(load_hash_contract(V3_CONTRACT_PATH)["household_tables"])
@@ -327,18 +327,14 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
     for table in sorted((discovered - declared) & PRODUCTION_TABLES):
         if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
             raise HashContractError("populated physical production history requires hash-contract-v13")
-    if contract.get("id") not in {"hash-contract-v14", "hash-contract-v15", "hash-contract-v16"}:
+    if contract.get("id") not in {"hash-contract-v14", "hash-contract-v16"}:
         for table in sorted(discovered & HOUSING_TABLES):
             if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
                 raise HashContractError("populated housing history requires hash-contract-v14")
-    if contract.get("id") not in {"hash-contract-v15", "hash-contract-v16"}:
-        for table in sorted(discovered & {"city_charters", "city_corridors", "education_scholarships"}):
-            if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
-                raise HashContractError("populated living civilization history requires hash-contract-v15")
     if contract.get("id") != "hash-contract-v16":
-        for table in sorted(discovered & LIVING_INST_TABLES):
+        for table in sorted(discovered & LIVING_CIV_AUTHORITATIVE_TABLES):
             if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
-                raise HashContractError("populated living institutions history requires hash-contract-v16")
+                raise HashContractError("populated living civilization history requires hash-contract-v16")
     missing = sorted(discovered - declared - allowed_extensions)
     stale = sorted(declared - discovered)
     if missing:
@@ -456,8 +452,6 @@ def contract_row_filter(table: str, contract: dict) -> str:
         cid = contract.get("id")
         if cid == "hash-contract-v16":
             return ""
-        if cid == "hash-contract-v15":
-            return " WHERE version NOT IN (35)"
         if cid == "hash-contract-v14":
             return " WHERE version NOT IN (34,35)"
         if cid == "hash-contract-v13":

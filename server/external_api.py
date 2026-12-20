@@ -802,6 +802,11 @@ def install_external_routes(app: FastAPI, world, *, hosted_safe: bool = False,
         identity = await auth(request, SCOPE_WORLD_ACT)
         if identity.get("actor_id") is None:
             raise HTTPException(status_code=409, detail={"code": "actor_pending"})
+        if getattr(world.store, "active_tick", None) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "tick_in_progress", "message": "LifePlan edits must occur at a deterministic tick boundary"},
+            )
         res = world.economy.life_plans.upsert(
             world.store.tick, int(identity["actor_id"]), body.model_dump(), phase="CONTROL"
         )
@@ -947,6 +952,10 @@ def install_external_routes(app: FastAPI, world, *, hosted_safe: bool = False,
                 elif name == "ae_life_plan_set":
                     if identity.get("actor_id") is None:
                         raise ExternalAgentError(409, "dedicated actor is pending", "actor_pending")
+                    if getattr(world.store, "active_tick", None) is not None:
+                        raise ExternalAgentError(
+                            409, "LifePlan edits must occur at a deterministic tick boundary", "tick_in_progress"
+                        )
                     body = LifePlanBody.model_validate(arguments)
                     value = world.economy.life_plans.upsert(
                         world.store.tick, int(identity["actor_id"]), body.model_dump(), phase="CONTROL"

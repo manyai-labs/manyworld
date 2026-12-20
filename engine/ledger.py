@@ -244,10 +244,25 @@ class Ledger:
                 raise LedgerError(f"account {aid} does not exist (txn '{kind}')")
             delta = int(leg.delta_cents)
             if balances[aid][3] == "education_enrollment":
-                allowed_kind = (kind == "education_prepaid_tuition" if delta > 0
-                                else kind in ("education_earned_tuition", "education_tuition_refund"))
+                allowed_kind = (
+                    kind in ("education_prepaid_tuition", "education_scholarship_grant")
+                    if delta > 0
+                    else kind in (
+                        "education_earned_tuition",
+                        "education_tuition_refund",
+                        "education_scholarship_return",
+                    )
+                )
                 if not allowed_kind:
                     raise LedgerError("education escrow may settle recorded tuition only")
+            elif balances[aid][3] == "education_scholarship":
+                allowed_kind = (
+                    kind in ("education_scholarship_endowment", "education_scholarship_return")
+                    if delta > 0
+                    else kind in ("education_scholarship_grant", "education_scholarship_settlement")
+                )
+                if not allowed_kind:
+                    raise LedgerError("education scholarship escrow may settle recorded grants only")
             totals[currency] = totals.get(currency, 0) + delta
             net_deltas[aid] = net_deltas.get(aid, 0) + delta
         unbalanced = {currency: total for currency, total in totals.items() if total != 0}
@@ -319,7 +334,7 @@ class Ledger:
     def _touches_education_escrow(self, account_ids):
         # The common batch fast path must not bypass per-leg restrictions.
         escrows = {int(row[0]) for row in self.store.query_tuples(
-            "SELECT id FROM accounts WHERE owner_type='education_enrollment'")}
+            "SELECT id FROM accounts WHERE owner_type IN ('education_enrollment', 'education_scholarship')")}
         return bool(escrows) and any(int(account_id) in escrows for account_id in account_ids)
 
     def post_batch(

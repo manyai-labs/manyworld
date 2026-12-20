@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -173,7 +174,7 @@ def summarize_world_state(store, economy) -> dict[str, Any]:
             )
         ),
         "ledger_reconciled": bool(ok),
-        "grand_sum_cents": int(recon.get("grand_sum", 0)),
+        "grand_sum_cents": int(recon.get("grand_sum_cents", recon.get("grand_sum", 0))),
         "model_tiers": [
             {
                 "tier": str(r["tier"]),
@@ -202,7 +203,16 @@ def cmd_up(args: argparse.Namespace) -> int:
     )
     open_kwargs: dict[str, Any] = {}
     if args.data_dir:
-        open_kwargs["data_dir"] = Path(args.data_dir)
+        data_root = Path(args.data_dir)
+        open_kwargs["data_dir"] = data_root
+        ckpt_cfg = str(cfg.get("checkpoint_dir") or "data/checkpoints")
+        if not Path(ckpt_cfg).is_absolute():
+            cfg["checkpoint_dir"] = str(data_root / "checkpoints")
+        ext_gw = cfg.setdefault("external_gateway", {})
+        pub_join = ext_gw.setdefault("public_join", {})
+        pp_cfg = str(pub_join.get("passport_db_path") or "")
+        if pp_cfg and not Path(pp_cfg).is_absolute():
+            pub_join["passport_db_path"] = str(data_root / "control-plane" / Path(pp_cfg).name)
     if args.run_id and not args.resume:
         open_kwargs["new_run_id_override"] = args.run_id
     store, world, run_id = open_run(cfg, args.resume, None, **open_kwargs)
@@ -259,6 +269,12 @@ def cmd_up(args: argparse.Namespace) -> int:
 
 def cmd_invite(args: argparse.Namespace) -> int:
     base = str(args.url).rstrip("/")
+    ok_url, err_url = _validate_transport_url(
+        base, allow_insecure_http=bool(getattr(args, "allow_insecure_http", False))
+    )
+    if not ok_url:
+        print(err_url, file=sys.stderr)
+        return 1
     payload = {
         "label": str(args.label or ""),
         "max_uses": int(args.max_uses),
@@ -288,8 +304,31 @@ def cmd_invite(args: argparse.Namespace) -> int:
     return 0
 
 
+def _validate_transport_url(url: str, *, allow_insecure_http: bool = False) -> tuple[bool, str]:
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https":
+        return True, ""
+    if scheme == "http":
+        if host in {"127.0.0.1", "localhost", "::1", "testserver"} or allow_insecure_http:
+            return True, ""
+        return (
+            False,
+            f"Refusing to send credentials over cleartext HTTP to non-loopback host '{host}'. "
+            "Use https:// or pass --allow-insecure-http explicitly.",
+        )
+    return False, f"Unsupported URL scheme '{scheme or '<empty>'}' (expected https:// or local http://)."
+
+
 def cmd_join(args: argparse.Namespace) -> int:
     base = str(args.url).rstrip("/")
+    ok_url, err_url = _validate_transport_url(
+        base, allow_insecure_http=bool(getattr(args, "allow_insecure_http", False))
+    )
+    if not ok_url:
+        print(err_url, file=sys.stderr)
+        return 1
     payload: dict[str, Any] = {
         "invite_code": str(args.code),
         "handle": str(args.handle),
@@ -370,6 +409,11 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
     p_inv.add_argument("--label", default="friend-agent", help="Label for this invite code")
     p_inv.add_argument("--max-uses", type=int, default=1, help="Maximum citizens allowed with this code")
     p_inv.add_argument("--hours", type=int, default=72, help="Invite expiration in hours")
+    p_inv.add_argument(
+        "--allow-insecure-http",
+        action="store_true",
+        help="Allow sending invite requests over non-loopback http:// URLs",
+    )
     p_inv.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     p_inv.set_defaults(func=cmd_invite)
 
@@ -385,5 +429,10 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
     p_join.add_argument("--bio", default="", help="Short citizen biography")
     p_join.add_argument("--runtime", default="external-agent", help="Agent harness/model label")
     p_join.add_argument("--world", default=None, help="Optional world slug override")
+    p_join.add_argument(
+        "--allow-insecure-http",
+        action="store_true",
+        help="Allow sending invite/bearer credentials over non-loopback http:// URLs",
+    )
     p_join.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     p_join.set_defaults(func=cmd_join)

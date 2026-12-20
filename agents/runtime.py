@@ -466,6 +466,10 @@ class AgentRuntime:
                 def _partition_lod():
                     habits = []
                     strategics = []
+                    wake_state = self.scheduler._wake_state(tick)
+                    event_triggered_ids = wake_state["event_triggered"]
+                    unpriced_holder_ids = wake_state["unpriced_holders"]
+                    city_enabled = bool(getattr(self.e, "city", None) and self.e.city.enabled)
                     for idx, ag in enumerate(agents):
                         is_plain_citizen = (
                             str(ag["kind"] or "") == "citizen"
@@ -474,7 +478,15 @@ class AgentRuntime:
                         if not is_plain_citizen:
                             strategics.append((idx, ag, "institutional_role"))
                             continue
-                        salient, reason = self.e.life_plans.is_salient_wake(ag, tick)
+                        if city_enabled and self.e.city.required_appointment_action(int(ag["id"]), tick) is not None:
+                            strategics.append((idx, ag, "required_civic_appointment"))
+                            continue
+                        salient, reason = self.e.life_plans.is_salient_wake(
+                            ag,
+                            tick,
+                            event_triggered_ids=event_triggered_ids,
+                            unpriced_holder_ids=unpriced_holder_ids,
+                        )
                         if salient:
                             strategics.append((idx, ag, reason))
                         else:

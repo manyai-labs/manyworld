@@ -115,6 +115,24 @@ def _account_balances_by_agent(store) -> tuple[dict[int, int], dict[int, int]]:
     return checking, savings
 
 
+def _cached_reconcile(world) -> tuple[bool, int]:
+    """Cache ledger reconciliation per (tick, max_event_id) to avoid repeated full scans on 4s UI polls."""
+    store = world.store
+    tick = int(store.tick)
+    max_ev = int(store.scalar("SELECT COALESCE(MAX(id), 0) FROM events", default=0))
+    cache_key = (tick, max_ev)
+    cached = getattr(world, "_living_civ_reconcile_cache", None)
+    if isinstance(cached, tuple) and len(cached) == 3 and cached[0] == cache_key:
+        return bool(cached[1]), int(cached[2])
+    reconciled_ok, rec_report = world.economy.ledger.reconcile()
+    grand_sum_cents = int(rec_report.get("grand_sum_cents", 0))
+    try:
+        world._living_civ_reconcile_cache = (cache_key, bool(reconciled_ok), grand_sum_cents)
+    except AttributeError:
+        pass
+    return bool(reconciled_ok), grand_sum_cents
+
+
 def build_civilization_overview(world) -> dict[str, Any]:
     store = world.store
     e = world.economy
@@ -122,8 +140,7 @@ def build_civilization_overview(world) -> dict[str, Any]:
     meta_row = store.get_meta()
     run_id = str(meta_row["run_id"] if meta_row else "")
 
-    reconciled_ok, rec_report = e.ledger.reconcile()
-    grand_sum_cents = int(rec_report.get("grand_sum_cents", 0))
+    reconciled_ok, grand_sum_cents = _cached_reconcile(world)
 
     # 1. Regions / Cities
     regions_rows = [dict(r) for r in store.query("SELECT * FROM regions ORDER BY id")]
@@ -499,6 +516,8 @@ def build_civilization_overview(world) -> dict[str, Any]:
 
 def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
     store = world.store
+    if agent_id < 1 or agent_id > 9_223_372_036_854_775_807:
+        raise HTTPException(status_code=404, detail=f"Citizen #{agent_id} not found")
     agent = store.query_one("SELECT * FROM agents WHERE id=?", (int(agent_id),))
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Citizen #{agent_id} not found")
@@ -668,12 +687,14 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
     news_mentions: list[dict[str, Any]] = []
     agent_name = str(agent["name"])
     if _has_table(store, "news_articles"):
+        escaped_name = agent_name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like_pat = f"%{escaped_name}%"
         news_mentions = [
             dict(r)
             for r in store.query(
                 "SELECT id, tick, outlet_name, headline FROM news_articles "
-                "WHERE headline LIKE ? OR body LIKE ? ORDER BY id DESC LIMIT 8",
-                (f"%{agent_name}%", f"%{agent_name}%"),
+                "WHERE headline LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 8",
+                (like_pat, like_pat),
             )
         ]
 
@@ -825,7 +846,15 @@ def build_civilization_pulse(world) -> dict[str, Any]:
     }
 
 
-def install_living_civ_routes(app, world) -> None:
+def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
+    """Install local Living Civilization observatory endpoints.
+
+    Fails closed in hosted_safe mode because overview and citizen biography
+    projections expose private account balances, portfolios, and LifePlans.
+    """
+    if hosted_safe:
+        return
+
     router = APIRouter(prefix="/api/v2/civilization", tags=["living-civilization"])
 
     @router.get("/overview")

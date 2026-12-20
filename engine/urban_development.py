@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from .semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
 
@@ -412,17 +413,19 @@ class UrbanDevelopment:
             txn = self.ledger.transfer(
                 tick, firm["account_id"], escrow, cost_cents, kind="construction_escrow", memo=f"project {pid}"
             )
+            started_payload: dict[str, Any] = {
+                "project_id": pid,
+                "firm_id": firm_id,
+                "parcel_id": parcel["id"],
+                "cost_cents": cost_cents,
+                "completion_tick": tick + int(quote["duration_ticks"]),
+            }
+            if self.living_civ:
+                started_payload["template_key"] = quote["template_key"]
             event = self.store.log_event(
                 tick,
                 "construction_started",
-                {
-                    "project_id": pid,
-                    "firm_id": firm_id,
-                    "parcel_id": parcel["id"],
-                    "template_key": quote["template_key"],
-                    "cost_cents": cost_cents,
-                    "completion_tick": tick + int(quote["duration_ticks"]),
-                },
+                started_payload,
                 subject_type="firm",
                 subject_id=firm_id,
             )
@@ -439,12 +442,13 @@ class UrbanDevelopment:
             result = {
                 "ok": True,
                 "project_id": pid,
-                "template_key": quote["template_key"],
-                "cost_cents": cost_cents,
                 "status": "building",
                 "completion_tick": tick + int(quote["duration_ticks"]),
                 "event_id": event,
             }
+            if self.living_civ:
+                result["template_key"] = quote["template_key"]
+                result["cost_cents"] = cost_cents
         else:
             required = "building" if kind == "cancel_urban_construction" else "completed"
             if project["status"] != required:
@@ -552,9 +556,14 @@ class UrbanDevelopment:
                         "UPDATE occupancy_leases SET status='cancelled',ended_tick=? WHERE place_id=? AND status='active'",
                         (tick, place["id"]),
                     )
+            place_meta: dict[str, Any] = {"construction_project_id": p["id"]}
+            if self.living_civ:
+                place_meta["template_key"] = template_key
+                place_meta["building_type"] = building_type
+            place_key = f"construction:{p['id']}:{template_key}" if self.living_civ else f"construction:{p['id']}"
             place_id = self.store.insert(
                 "places",
-                place_key=f"construction:{p['id']}:{template_key}",
+                place_key=place_key,
                 region_id=parcel["region_id"],
                 name=f"{firm['name']} {place_suffix}",
                 kind=place_kind,
@@ -565,25 +574,21 @@ class UrbanDevelopment:
                 capacity=p["capacity"],
                 active=1,
                 created_tick=tick,
-                metadata_json=canonical(
-                    {
-                        "construction_project_id": p["id"],
-                        "template_key": template_key,
-                        "building_type": building_type,
-                    }
-                ),
+                metadata_json=canonical(place_meta),
             )
+            completed_payload: dict[str, Any] = {
+                "project_id": p["id"],
+                "place_id": place_id,
+                "firm_id": p["firm_id"],
+            }
+            if self.living_civ:
+                completed_payload["template_key"] = template_key
+                completed_payload["place_kind"] = place_kind
+                completed_payload["building_type"] = building_type
             event = self.store.log_event(
                 tick,
                 "construction_completed",
-                {
-                    "project_id": p["id"],
-                    "place_id": place_id,
-                    "firm_id": p["firm_id"],
-                    "template_key": template_key,
-                    "place_kind": place_kind,
-                    "building_type": building_type,
-                },
+                completed_payload,
                 subject_type="firm",
                 subject_id=p["firm_id"],
             )

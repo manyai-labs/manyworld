@@ -1,8 +1,8 @@
 {
   "id": "hash-contract-v16",
   "schema_version": 35,
-  "extends_contract": "hash-contract-v15",
-  "schema_inventory_sha256": "e31c5ab22f216567d45bd57d5fe258ab9298892a12e5a3c8724bccb628981ee9",
+  "extends_contract": "hash-contract-v14",
+  "schema_inventory_sha256": "36fce39ff8ea58a28735c43461cd482f599c97bd1f2f1bef85e70bdf76ee4c9a",
   "extension_tables": [
     "agency_staff",
     "agent_life_plans",
@@ -40,6 +40,7 @@
     "education_curricula",
     "education_enrollments",
     "education_programs",
+    "education_scholarship_awards",
     "education_scholarships",
     "education_schools",
     "education_sessions",
@@ -237,6 +238,7 @@
     "education_curricula",
     "education_enrollments",
     "education_programs",
+    "education_scholarship_awards",
     "education_scholarships",
     "education_schools",
     "education_sessions",

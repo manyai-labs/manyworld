@@ -161,7 +161,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   return <section className="world-os-world-workspace city-home">
     <div inert={panel?true:undefined} aria-hidden={panel?true:undefined}>
     <nav className="city-context-actions" aria-label="Explore City details">
-      {PANELS.map(([path,label])=><Link key={path} to={href(path)}>{label}</Link>)}
+      {PANELS.filter(([path]) => !hosted || path !== "civilization").map(([path,label])=><Link key={path} to={href(path)}>{label}</Link>)}
       {vaultSummary.enabled&&<Link className="city-vault-pill" to={href('news-communications')+'#unsealing-vault'} title={vaultSummary.countdownText}>
         <span className="city-vault-pill__dot" aria-hidden="true"/>
         Vault: {vaultSummary.sealedCount} sealed · {vaultSummary.unsealedCount} unsealed

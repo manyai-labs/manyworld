@@ -104,6 +104,8 @@ class RegionalEconomy:
         value = self.store.scalar("SELECT id FROM regions WHERE region_key='northstar' LIMIT 1")
         if value is not None:
             return int(value)
+        if self.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return None
         first = self.store.scalar("SELECT id FROM regions ORDER BY id LIMIT 1")
         return int(first) if first is not None else None
 

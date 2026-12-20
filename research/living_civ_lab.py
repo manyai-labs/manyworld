@@ -193,6 +193,7 @@ def _apply_child_healthcare_intervention(
         meta = store.get_meta()
         child_cfg = json.loads(str(meta["config_json"])) if meta and meta["config_json"] else {}
         world = World(store, child_cfg)
+        world.restore_prng_state()
         tick = int(store.tick)
         updated_policies = 0
         enrolled_policies = 0
@@ -211,9 +212,10 @@ def _apply_child_healthcare_intervention(
             updated_policies += 1
 
         if arm == "public_health_treatment":
-            # 2. Enroll any uninsured living citizens into universal public coverage.
+            # 2. Enroll any uninsured living citizens into universal public coverage backed by the insurer firm.
             insurer = store.query_one(
-                "SELECT id FROM firms WHERE sector='health' AND status<>'bankrupt' ORDER BY id LIMIT 1"
+                "SELECT id FROM firms WHERE sector IN ('insurance', 'health') AND status<>'bankrupt' "
+                "ORDER BY CASE WHEN sector='insurance' THEN 0 ELSE 1 END, id LIMIT 1"
             )
             if insurer is not None:
                 insurer_id = int(insurer["id"])
@@ -658,7 +660,10 @@ def run_lab_study(
     n_ticks = max(4, int(ticks if ticks is not None else spec.default_ticks))
     n_citizens = max(30, int(citizens))
 
-    capsule_dir = Path(output_dir).resolve()
+    raw_output = Path(output_dir)
+    if raw_output.is_symlink():
+        raise ValueError(f"output_dir must not be a symlink: {raw_output}")
+    capsule_dir = raw_output.resolve()
     if capsule_dir.exists():
         if not overwrite:
             raise FileExistsError(f"output directory already exists: {capsule_dir} (pass overwrite=True)")
@@ -1027,11 +1032,17 @@ def verify_lab_capsule(capsule_dir: str | Path) -> dict[str, Any]:
     if manifest.get("schema") != LAB_CAPSULE_SCHEMA:
         errors.append(f"unexpected capsule schema: {manifest.get('schema')}")
 
-    # 1. Verify every sealed artifact SHA-256 digest (fail closed on missing/tampered file).
-    artifacts = manifest.get("artifacts_sha256") or {}
+    # 1. Verify required inventory + every sealed artifact SHA-256 digest (fail closed on missing/tampered file).
+    artifacts = manifest.get("artifacts_sha256")
+    if not isinstance(artifacts, dict) or not artifacts:
+        errors.append("missing or empty artifacts_sha256 inventory")
+        artifacts = {}
+    for req_artifact in ("report.json", "report.md", "lab.duckdb"):
+        if req_artifact not in artifacts:
+            errors.append(f"missing required artifact entry in manifest: {req_artifact}")
     verified_files = 0
     for rel_path, expected_sha in sorted(artifacts.items()):
-        target = (root / rel_path).resolve()
+        target = (root / str(rel_path)).resolve()
         try:
             target.relative_to(root)
         except ValueError:
@@ -1042,38 +1053,75 @@ def verify_lab_capsule(capsule_dir: str | Path) -> dict[str, Any]:
             continue
         actual_sha = _sha256_file(target)
         if actual_sha != str(expected_sha):
-            errors.append(f"sha256 mismatch for {rel_path}: expected {expected_sha[:12]}, got {actual_sha[:12]}")
+            errors.append(f"sha256 mismatch for {rel_path}: expected {str(expected_sha)[:12]}, got {actual_sha[:12]}")
             continue
         verified_files += 1
 
     # 2. Verify every archived SQLite database against hash-contract-v16 + ledger conservation.
+    runs_manifest = manifest.get("runs")
+    if not isinstance(runs_manifest, list) or not runs_manifest:
+        errors.append("missing or empty runs inventory")
+        runs_manifest = []
+    if manifest.get("hash_contract_id") != "hash-contract-v16":
+        errors.append(f"unexpected manifest hash_contract_id: {manifest.get('hash_contract_id')}")
     verified_dbs = 0
-    for run in manifest.get("runs") or []:
-        db_file = root / str(run["db_path"])
+    for run in runs_manifest:
+        rel_db = str((run or {}).get("db_path") or "")
+        if not rel_db:
+            errors.append("run entry missing db_path")
+            continue
+        if rel_db not in artifacts:
+            errors.append(f"run db_path missing from artifacts_sha256: {rel_db}")
+        db_file = (root / rel_db).resolve()
+        try:
+            db_file.relative_to(root)
+        except ValueError:
+            errors.append(f"path escape in run db_path: {rel_db}")
+            continue
         if not db_file.is_file():
+            errors.append(f"missing run database: {rel_db}")
             continue
         try:
             conn = open_read_only_connection(str(db_file), require_closed=True)
             try:
                 contract = verify_hash_contract(conn)
-                if contract["contract_id"] != str(manifest.get("hash_contract_id", "hash-contract-v16")):
-                    errors.append(f"{run['db_path']}: contract mismatch ({contract['contract_id']})")
+                if contract["contract_id"] != "hash-contract-v16":
+                    errors.append(f"{rel_db}: contract mismatch ({contract['contract_id']})")
                 grand_sum = int(conn.execute("SELECT COALESCE(SUM(balance_cents), 0) FROM accounts").fetchone()[0])
                 if grand_sum != 0:
-                    errors.append(f"{run['db_path']}: ledger not conserved (grand_sum={grand_sum})")
+                    errors.append(f"{rel_db}: ledger not conserved (grand_sum={grand_sum})")
                 verified_dbs += 1
             finally:
                 conn.close()
         except Exception as exc:
-            errors.append(f"{run['db_path']}: sqlite verification error: {exc}")
+            errors.append(f"{rel_db}: sqlite verification error: {exc}")
 
     # 3. Verify every Apache Parquet panel is readable via DuckDB with matching row count.
+    panels_manifest = manifest.get("panels")
+    if not isinstance(panels_manifest, dict):
+        errors.append("missing panels inventory")
+        panels_manifest = {}
+    for expected_panel in PANEL_NAMES:
+        if expected_panel not in panels_manifest:
+            errors.append(f"missing required panel in manifest: {expected_panel}")
     verified_panels = 0
     con = duckdb.connect(":memory:")
     try:
-        for panel_name, info in (manifest.get("panels") or {}).items():
-            pq_file = root / str(info["path"])
+        for panel_name, info in sorted(panels_manifest.items()):
+            rel_pq = str((info or {}).get("path") or "")
+            if not rel_pq:
+                errors.append(f"panel {panel_name}: missing path")
+                continue
+            if rel_pq not in artifacts:
+                errors.append(f"panel {panel_name}: path missing from artifacts_sha256: {rel_pq}")
+            pq_file = (root / rel_pq).resolve()
+            try:
+                pq_file.relative_to(root)
+            except ValueError:
+                errors.append(f"panel {panel_name}: path escape: {rel_pq}")
+                continue
             if not pq_file.is_file():
+                errors.append(f"panel {panel_name}: missing parquet file: {rel_pq}")
                 continue
             try:
                 escaped = str(pq_file).replace("'", "''")

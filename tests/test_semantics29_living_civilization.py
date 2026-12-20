@@ -1,7 +1,7 @@
 """End-to-end Milestone 1 tests for Semantics 29 (Living Civilization v1).
 
 Covers:
-- Semantics 29 boundary & frozen Semantics 1-28 replay metadata + hash-contract-v15
+- Semantics 29 boundary & frozen Semantics 1-28 replay metadata + hash-contract-v16
 - 8 typed urban building templates + automatic concentric street-grid ring expansion
 - Hospital + medical-credential staffing causal coupling to illness/mortality hazard
 - Dynamic post-genesis university founding (`found_university`) & scholarships (`fund_scholarship`)

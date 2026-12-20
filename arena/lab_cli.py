@@ -6,11 +6,23 @@ import json
 from pathlib import Path
 import sys
 
-from research.living_civ_lab import list_studies, run_lab_study, verify_lab_capsule
+
+def _import_lab_module():
+    try:
+        from research import living_civ_lab
+    except ImportError as exc:
+        print(
+            f"Research lab dependencies are missing ({exc}). "
+            "Install optional research extras with: pip install -e '.[research]'",
+            file=sys.stderr,
+        )
+        raise SystemExit(1) from exc
+    return living_civ_lab
 
 
 def _cmd_lab_list(args: argparse.Namespace) -> int:
-    studies = list_studies()
+    lab = _import_lab_module()
+    studies = lab.list_studies()
     if args.json:
         print(json.dumps([s.to_dict() for s in studies], indent=2, sort_keys=True))
         return 0
@@ -21,8 +33,9 @@ def _cmd_lab_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_lab_run(args: argparse.Namespace) -> int:
+    lab = _import_lab_module()
     output = Path(args.output) if args.output else Path.cwd() / f"lab_{args.study}.world-lab"
-    res = run_lab_study(
+    res = lab.run_lab_study(
         args.study,
         seeds=args.seeds,
         base_seed=args.base_seed,
@@ -50,7 +63,8 @@ def _cmd_lab_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_lab_verify(args: argparse.Namespace) -> int:
-    ver = verify_lab_capsule(args.capsule)
+    lab = _import_lab_module()
+    ver = lab.verify_lab_capsule(args.capsule)
     if args.json:
         print(json.dumps(ver, indent=2, sort_keys=True))
     else:

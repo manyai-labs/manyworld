@@ -152,11 +152,15 @@ export function WorkspaceShell() {
   const commandTrigger = useRef<HTMLButtonElement>(null);
   const commandReturnFocus = useRef<HTMLElement | null>(null);
   const activeSegment = workspaceRouteSegment(location.pathname);
-  const activeRoute = routes.find(route => route.path === activeSegment) || routes[0];
+  const availableRoutes = useMemo(
+    () => (hosted ? routes.filter(route => route.path !== "civilization") : routes),
+    [hosted],
+  );
+  const activeRoute = routes.find(route => route.path === activeSegment) || availableRoutes[0];
   const normalizedCommandQuery = commandQuery.trim().toLowerCase();
-  const filteredRoutes = useMemo(() => routes.filter(route =>
+  const filteredRoutes = useMemo(() => availableRoutes.filter(route =>
     (route.label + " " + route.caption).toLowerCase().includes(normalizedCommandQuery),
-  ), [normalizedCommandQuery]);
+  ), [availableRoutes, normalizedCommandQuery]);
 
   useEffect(() => {
     if (normalizedCommandQuery.length < 2) {

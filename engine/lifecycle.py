@@ -304,14 +304,15 @@ class Lifecycle:
         elif health == "sick":
             self._charge_medical(tick, agent_id)
             roll = self._draw(tick, agent_id, "sick_transition")
-            care = (
-                self._regional_healthcare_protection(a["region_id"])
-                if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION and local
-                else 0.0
-            )
-            sick_to_crit = float(self.p["sick_to_critical_per_tick"]) * (1.0 - 0.60 * care)
-            sick_rec = min(0.95 - sick_to_crit, float(self.p["sick_recovery_per_tick"]) * (1.0 + 0.50 * care))
-            care_payload = {"healthcare_coverage": round(care, 4)} if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION else {}
+            if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+                care = self._regional_healthcare_protection(a["region_id"]) if local else 0.0
+                sick_to_crit = float(self.p["sick_to_critical_per_tick"]) * (1.0 - 0.60 * care)
+                sick_rec = min(0.95 - sick_to_crit, float(self.p["sick_recovery_per_tick"]) * (1.0 + 0.50 * care))
+                care_payload = {"healthcare_coverage": round(care, 4)}
+            else:
+                sick_to_crit = float(self.p["sick_to_critical_per_tick"])
+                sick_rec = float(self.p["sick_recovery_per_tick"])
+                care_payload = {}
             if roll < sick_to_crit:
                 self.store.update("agents", agent_id, health="critical")
                 self.store.log_event(tick, "illness_critical", {"agent_id": agent_id, **evidence, **care_payload},
@@ -324,14 +325,15 @@ class Lifecycle:
         elif health == "critical":
             self._charge_medical(tick, agent_id, multiplier=3)
             roll = self._draw(tick, agent_id, "critical_transition")
-            care = (
-                self._regional_healthcare_protection(a["region_id"])
-                if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION and local
-                else 0.0
-            )
-            crit_death = float(self.p["critical_death_per_tick"]) * (1.0 - 0.65 * care)
-            crit_rec = min(0.95 - crit_death, float(self.p["critical_recovery_per_tick"]) * (1.0 + 0.40 * care))
-            care_payload = {"healthcare_coverage": round(care, 4)} if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION else {}
+            if self.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+                care = self._regional_healthcare_protection(a["region_id"]) if local else 0.0
+                crit_death = float(self.p["critical_death_per_tick"]) * (1.0 - 0.65 * care)
+                crit_rec = min(0.95 - crit_death, float(self.p["critical_recovery_per_tick"]) * (1.0 + 0.40 * care))
+                care_payload = {"healthcare_coverage": round(care, 4)}
+            else:
+                crit_death = float(self.p["critical_death_per_tick"])
+                crit_rec = float(self.p["critical_recovery_per_tick"])
+                care_payload = {}
             if roll < crit_death:
                 self.settle_death(tick, agent_id, cause="illness")
             elif roll < crit_death + crit_rec:

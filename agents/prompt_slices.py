@@ -160,11 +160,11 @@ Semantics 29 Living Civilization actions (all monetary effects settle through th
   review_interval_ticks?,notes?}.
 - Urban construction: construct_building{firm_id,parcel_id,template_key,request_key}
   supports templates workplace|retail|housing|hospital|university|courthouse|media_house|transit_hub.
-- Universities & scholarships: found_university{firm_id,major,school_key,seats?,
+- Universities & scholarships: found_university{firm_id,major,school_key,request_key,seats?,
   fee_per_session_cents?,session_minutes?,required_minutes?,duration_ticks?}
   (major: medicine|law|engineering|finance|journalism|governance);
   fund_scholarship{program_id,grant_per_student_cents,total_endowment_cents,request_key,firm_id?}.
-- Multi-city growth: charter_city{region_key,name,x,y,request_key,currency_code?,specialization?,firm_id?};
+- Multi-city growth: charter_city{region_key,name,x,y,specialization,request_key,currency_code?,firm_id?};
   build_corridor{origin_region_id,destination_region_id,request_key,firm_id?}.
 - Courts: conduct_trial{matter_id,evidence_event_ids?,outcome?,remedy?,plaintiff_argument?,
   defense_argument?,judge_opinion?}.

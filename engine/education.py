@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from .cognition import SKILL_KEYS
+from .ledger import SYS_EXTERNAL
 from .semantics import EDUCATION_SEMANTICS_VERSION, LIVING_CIVILIZATION_SEMANTICS_VERSION
 
 
@@ -275,7 +276,14 @@ class Education:
                 ):
                     if remaining_need <= 0:
                         break
-                    grant = min(remaining_need, int(sch["grant_per_student_cents"]), int(sch["remaining_cents"]))
+                    prior_net = int(self.store.scalar(
+                        "SELECT COALESCE(SUM(granted_cents - returned_cents), 0) "
+                        "FROM education_scholarship_awards WHERE scholarship_id=? AND student_id=?",
+                        (int(sch["id"]), student_id),
+                        default=0,
+                    ))
+                    student_allowance = max(0, int(sch["grant_per_student_cents"]) - prior_net)
+                    grant = min(remaining_need, student_allowance, int(sch["remaining_cents"]))
                     if grant > 0:
                         scholarship_plan.append((int(sch["id"]), int(sch["endowment_account_id"]), grant))
                         total_scholarship += grant
@@ -289,9 +297,12 @@ class Education:
                                        program_id=program_id, request_key=request_key, tick=tick,
                                        status="refused" if reason else "accepted", reason=reason)
             if reason is None:
+                escrow = self.ledger.create_account("education_enrollment", app_id, "escrow",
+                                                   label=f"education:{app_id}", currency_code=program["currency_code"])
+                award_records: list[tuple[int, int, int]] = []
                 for sch_id, endow_acct, grant in scholarship_plan:
-                    self.ledger.transfer(
-                        tick, endow_acct, payer["id"], grant,
+                    grant_tx = self.ledger.transfer(
+                        tick, endow_acct, escrow, grant,
                         kind="education_scholarship_grant",
                         memo=f"scholarship {sch_id} student {student_id}",
                     )
@@ -309,13 +320,30 @@ class Education:
                          "grant_cents": grant, "remaining_cents": max(0, new_rem)},
                         phase="EXECUTION", subject_type="agent", subject_id=student_id, importance=1.2,
                     )
-                escrow = self.ledger.create_account("education_enrollment", app_id, "escrow",
-                                                   label=f"education:{app_id}", currency_code=program["currency_code"])
-                funding = (self.ledger.transfer(tick, payer["id"], escrow, amount, kind="education_prepaid_tuition")
-                           if amount else None)
-                self.store.insert("education_enrollments", application_id=app_id, student_id=student_id,
-                                  program_id=program_id, payer_account_id=payer["id"], escrow_account_id=escrow,
-                                  prepaid_cents=amount, funding_transaction_id=funding, started_tick=start)
+                    award_records.append((sch_id, grant, int(grant_tx)))
+                payer_share = amount - total_scholarship
+                if payer_share > 0:
+                    funding = self.ledger.transfer(tick, payer["id"], escrow, payer_share, kind="education_prepaid_tuition")
+                elif award_records:
+                    funding = award_records[0][2]
+                else:
+                    funding = None
+                enrollment_id = self.store.insert(
+                    "education_enrollments", application_id=app_id, student_id=student_id,
+                    program_id=program_id, payer_account_id=payer["id"], escrow_account_id=escrow,
+                    prepaid_cents=amount, funding_transaction_id=funding, started_tick=start,
+                )
+                for sch_id, grant, grant_tx in award_records:
+                    self.store.insert(
+                        "education_scholarship_awards",
+                        scholarship_id=sch_id,
+                        enrollment_id=enrollment_id,
+                        student_id=student_id,
+                        granted_cents=grant,
+                        returned_cents=0,
+                        grant_transaction_id=grant_tx,
+                        awarded_tick=tick,
+                    )
             self.store.log_event(tick, "education_application", {"application_id": app_id, "student_id": student_id,
                                  "program_id": program_id, "status": "refused" if reason else "accepted", "reason": reason,
                                  **({"scholarship_cents": total_scholarship} if total_scholarship > 0 else {})},
@@ -539,6 +567,79 @@ class Education:
             "remaining_cents": endowment,
         }
 
+    def _scholarship_settlement_account(self, sch: dict) -> int:
+        currency = str(sch["currency_code"])
+        if sch["donor_type"] == "firm":
+            row = self.store.query_one("SELECT account_id, status FROM firms WHERE id=?", (int(sch["donor_id"]),))
+            if row and row["account_id"] and row["status"] != "bankrupt":
+                acct = self.store.query_one("SELECT id, currency_code FROM accounts WHERE id=?", (int(row["account_id"]),))
+                if acct and str(acct["currency_code"]) == currency:
+                    return int(acct["id"])
+        elif sch["donor_type"] == "agent":
+            row = self.store.query_one("SELECT checking_account_id, alive FROM agents WHERE id=?", (int(sch["donor_id"]),))
+            if row and row["checking_account_id"] and int(row["alive"] or 0) == 1:
+                acct = self.store.query_one("SELECT id, currency_code FROM accounts WHERE id=?", (int(row["checking_account_id"]),))
+                if acct and str(acct["currency_code"]) == currency:
+                    return int(acct["id"])
+        gov = self.store.query_one(
+            "SELECT id FROM accounts WHERE owner_type='government' AND currency_code=? ORDER BY id LIMIT 1",
+            (currency,),
+        )
+        if gov:
+            return int(gov["id"])
+        return int(self.ledger.ensure_system_account(SYS_EXTERNAL, currency_code=currency))
+
+    def _settle_unavailable_scholarships(self, tick: int, *, end_of_day: bool = False) -> None:
+        if self.e.engine_semantics_version < LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            return
+        for sch in self.store.query(
+            "SELECT * FROM education_scholarships WHERE status<>'closed' ORDER BY id"
+        ):
+            program = self._program(int(sch["program_id"]))
+            unavailable = (
+                program is None
+                or not self._open(program, tick)
+                or (end_of_day and tick >= int(program["last_tick"]))
+            )
+            if not unavailable:
+                continue
+            active_enr = self.store.scalar(
+                "SELECT COUNT(*) FROM education_enrollments WHERE program_id=? AND status='active'",
+                (int(sch["program_id"]),),
+                default=0,
+            )
+            if active_enr > 0:
+                continue
+            endow_acct = int(sch["endowment_account_id"])
+            bal = int(self.ledger.balance(endow_acct))
+            tx_id = None
+            if bal > 0:
+                dest = self._scholarship_settlement_account(dict(sch))
+                tx_id = self.ledger.transfer(
+                    tick, endow_acct, dest, bal,
+                    kind="education_scholarship_settlement",
+                    memo=f"close unused scholarship {sch['id']} program {sch['program_id']}",
+                )
+            self.store.update(
+                "education_scholarships",
+                int(sch["id"]),
+                remaining_cents=0,
+                status="closed",
+            )
+            self.store.log_event(
+                tick,
+                "education_scholarship_closed",
+                {
+                    "scholarship_id": int(sch["id"]),
+                    "program_id": int(sch["program_id"]),
+                    "returned_cents": bal,
+                    "transaction_id": tx_id,
+                },
+                phase="NIGHT_CLOSE",
+                subject_type=str(sch["donor_type"]),
+                subject_id=int(sch["donor_id"]),
+            )
+
     def _end(self, tick, row, reason, *, completed=False):
         if row["status"] != "active":
             return
@@ -547,12 +648,93 @@ class Education:
             raise EducationError("education escrow does not reconcile")
         if completed and outstanding:
             raise EducationError("completed tuition must be fully earned")
-        refund = (self.ledger.transfer(tick, row["escrow_account_id"], row["payer_account_id"], outstanding,
-                                       kind="education_tuition_refund") if outstanding else None)
+        scholarship_returned = 0
+        last_sch_return_tx = None
+        remaining_outstanding = outstanding
+        if outstanding > 0 and self.e.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            awards = self.store.query(
+                "SELECT a.*, s.endowment_account_id, s.remaining_cents AS sch_remaining, s.status AS sch_status "
+                "FROM education_scholarship_awards a "
+                "JOIN education_scholarships s ON s.id=a.scholarship_id "
+                "WHERE a.enrollment_id=? AND a.granted_cents>a.returned_cents ORDER BY a.id",
+                (row["id"],),
+            )
+            for aw in awards:
+                if remaining_outstanding <= 0:
+                    break
+                unreturned = int(aw["granted_cents"]) - int(aw["returned_cents"])
+                ret = min(remaining_outstanding, unreturned)
+                if ret <= 0:
+                    continue
+                ret_tx = self.ledger.transfer(
+                    tick,
+                    row["escrow_account_id"],
+                    int(aw["endowment_account_id"]),
+                    ret,
+                    kind="education_scholarship_return",
+                    memo=f"return unearned scholarship {aw['scholarship_id']} enrollment {row['id']}",
+                )
+                self.store.update(
+                    "education_scholarship_awards",
+                    int(aw["id"]),
+                    returned_cents=int(aw["returned_cents"]) + ret,
+                    return_transaction_id=int(ret_tx),
+                    returned_tick=tick,
+                )
+                cur_rem = int(self.store.scalar(
+                    "SELECT remaining_cents FROM education_scholarships WHERE id=?",
+                    (int(aw["scholarship_id"]),),
+                    default=0,
+                ))
+                cur_status = str(self.store.scalar(
+                    "SELECT status FROM education_scholarships WHERE id=?",
+                    (int(aw["scholarship_id"]),),
+                    default="active",
+                ))
+                self.store.update(
+                    "education_scholarships",
+                    int(aw["scholarship_id"]),
+                    remaining_cents=cur_rem + ret,
+                    status="active" if cur_status != "closed" else "closed",
+                )
+                self.store.log_event(
+                    tick,
+                    "education_scholarship_returned",
+                    {
+                        "scholarship_id": int(aw["scholarship_id"]),
+                        "enrollment_id": int(row["id"]),
+                        "student_id": int(row["student_id"]),
+                        "returned_cents": ret,
+                        "reason": reason,
+                    },
+                    phase="NIGHT_CLOSE",
+                    subject_type="agent",
+                    subject_id=int(row["student_id"]),
+                )
+                scholarship_returned += ret
+                last_sch_return_tx = int(ret_tx)
+                remaining_outstanding -= ret
+        payer_refund_tx = (
+            self.ledger.transfer(
+                tick, row["escrow_account_id"], row["payer_account_id"], remaining_outstanding,
+                kind="education_tuition_refund",
+            )
+            if remaining_outstanding > 0
+            else None
+        )
+        refund = payer_refund_tx if payer_refund_tx is not None else last_sch_return_tx
         self.store.update("education_enrollments", row["id"], status="completed" if completed else "cancelled",
                           ended_tick=tick, end_reason=reason, refunded_cents=outstanding, refund_transaction_id=refund)
-        self.store.log_event(tick, "education_enrollment_ended", {"enrollment_id": row["id"], "student_id": row["student_id"],
-                             "reason": reason, "refunded_cents": outstanding}, phase="NIGHT_CLOSE")
+        payload = {
+            "enrollment_id": row["id"],
+            "student_id": row["student_id"],
+            "reason": reason,
+            "refunded_cents": outstanding,
+        }
+        if scholarship_returned > 0:
+            payload["scholarship_returned_cents"] = scholarship_returned
+            payload["payer_refunded_cents"] = remaining_outstanding
+        self.store.log_event(tick, "education_enrollment_ended", payload, phase="NIGHT_CLOSE")
 
     def withdraw(self, tick, actor_id, enrollment_id):
         if not self.enabled:
@@ -615,6 +797,7 @@ class Education:
                           "school_closed" if not self._open(program, tick) else None)
                 if reason:
                     self._end(tick, row, reason)
+            self._settle_unavailable_scholarships(tick, end_of_day=end_of_day)
 
     def _teachers(self, tick, program):
         return self.store.query("SELECT a.id AS allocation_id,a.agent_id FROM time_allocations a "
@@ -903,8 +1086,49 @@ class Education:
                     or (credential and (row["delivered_minutes"] != program["required_minutes"]
                                         or credential["student_id"] != row["student_id"] or credential["curriculum_id"] != program["curriculum_id"]))):
                 raise EducationError("education enrollment, funding, credential or skill totals do not reconcile")
-            self._verify_transfer(row["funding_transaction_id"], "education_prepaid_tuition", row["payer_account_id"], row["escrow_account_id"], row["prepaid_cents"])
-            self._verify_transfer(row["refund_transaction_id"], "education_tuition_refund", row["escrow_account_id"], row["payer_account_id"], row["refunded_cents"])
+            awards = (
+                self.store.query(
+                    "SELECT a.*, s.endowment_account_id FROM education_scholarship_awards a "
+                    "JOIN education_scholarships s ON s.id=a.scholarship_id "
+                    "WHERE a.enrollment_id=? ORDER BY a.id",
+                    (row["id"],),
+                )
+                if self.e.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+                else []
+            )
+            if not awards:
+                self._verify_transfer(row["funding_transaction_id"], "education_prepaid_tuition", row["payer_account_id"], row["escrow_account_id"], row["prepaid_cents"])
+                self._verify_transfer(row["refund_transaction_id"], "education_tuition_refund", row["escrow_account_id"], row["payer_account_id"], row["refunded_cents"])
+            else:
+                total_granted = 0
+                total_returned = 0
+                return_tx_ids: set[int] = set()
+                for aw in awards:
+                    self._verify_transfer(aw["grant_transaction_id"], "education_scholarship_grant", aw["endowment_account_id"], row["escrow_account_id"], aw["granted_cents"])
+                    total_granted += int(aw["granted_cents"])
+                    if int(aw["returned_cents"]) > 0:
+                        self._verify_transfer(aw["return_transaction_id"], "education_scholarship_return", row["escrow_account_id"], aw["endowment_account_id"], aw["returned_cents"])
+                        total_returned += int(aw["returned_cents"])
+                        return_tx_ids.add(int(aw["return_transaction_id"]))
+                if total_granted > int(row["prepaid_cents"]) or total_returned > int(row["refunded_cents"]):
+                    raise EducationError("education scholarship totals exceed enrollment bounds")
+                payer_share = int(row["prepaid_cents"]) - total_granted
+                if payer_share > 0:
+                    self._verify_transfer(row["funding_transaction_id"], "education_prepaid_tuition", row["payer_account_id"], row["escrow_account_id"], payer_share)
+                elif row["funding_transaction_id"] != awards[0]["grant_transaction_id"]:
+                    raise EducationError("fully scholarship-funded enrollment funding tx does not match grant")
+                payer_refund = int(row["refunded_cents"]) - total_returned
+                if payer_refund > 0:
+                    self._verify_transfer(row["refund_transaction_id"], "education_tuition_refund", row["escrow_account_id"], row["payer_account_id"], payer_refund)
+                elif int(row["refunded_cents"]) > 0 and int(row["refund_transaction_id"] or 0) not in return_tx_ids:
+                    raise EducationError("scholarship-only refund tx does not match scholarship return")
+        if self.e.engine_semantics_version >= LIVING_CIVILIZATION_SEMANTICS_VERSION:
+            for sch in self.store.query("SELECT * FROM education_scholarships ORDER BY id"):
+                bal = int(self.ledger.balance(int(sch["endowment_account_id"])))
+                if bal != int(sch["remaining_cents"]):
+                    raise EducationError("education scholarship endowment escrow does not reconcile")
+                if sch["status"] in ("closed", "exhausted") and bal != 0:
+                    raise EducationError("closed or exhausted scholarship must have zero escrow balance")
         session_scope = "" if tick is None else " WHERE tick=?"
         session_params = () if tick is None else (tick,)
         for session in self.store.query("SELECT * FROM education_sessions" + session_scope + " ORDER BY id", session_params):

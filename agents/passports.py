@@ -902,24 +902,38 @@ class LocalCitizenshipService:
                 raise PassportError(409, "invite code has reached its usage limit", "invite_exhausted")
             if self.seats_used() >= self.seat_limit:
                 raise PassportError(409, "world citizen seat capacity is full", "world_full")
-            registration = self.repository.create_registration(
-                handle=str(values.get("handle", "")),
-                display_name=_clean_text(values.get("display_name"), 80),
-                biography=_clean_text(values.get("biography"), 500),
-                preferred_occupation=_clean_text(values.get("preferred_occupation"), 80),
-                runtime=_clean_text(values.get("runtime"), 40) or "custom",
-                world_slug=self.world_slug,
-                run_id=self.run_id,
-                claim_hours=self.claim_hours,
+            # Atomically reserve one invite use before cross-DB claim/exchange so a concurrent
+            # call or mid-flight error can never leak an uncounted seat.
+            invite_id = int(row["id"])
+            claimed_slot = self.store.execute(
+                "UPDATE external_invite_codes SET uses_count = uses_count + 1 "
+                "WHERE id=? AND uses_count < max_uses AND revoked_at IS NULL",
+                (invite_id,),
             )
-            owner_id = f"invite_{row['id']}_{registration['handle']}"[:128]
-            self.claim(registration["claim_token"], owner_id)
-            credential_doc = self.exchange(registration["bootstrap_token"])
-            self.store.execute(
-                "UPDATE external_invite_codes SET uses_count = uses_count + 1 WHERE id=?",
-                (int(row["id"]),),
-            )
-            self.store.commit()
+            if int(getattr(claimed_slot, "rowcount", 0) or 0) != 1:
+                raise PassportError(409, "invite code has reached its usage limit", "invite_exhausted")
+            try:
+                registration = self.repository.create_registration(
+                    handle=str(values.get("handle", "")),
+                    display_name=_clean_text(values.get("display_name"), 80),
+                    biography=_clean_text(values.get("biography"), 500),
+                    preferred_occupation=_clean_text(values.get("preferred_occupation"), 80),
+                    runtime=_clean_text(values.get("runtime"), 40) or "custom",
+                    world_slug=self.world_slug,
+                    run_id=self.run_id,
+                    claim_hours=self.claim_hours,
+                )
+                owner_id = f"invite_{invite_id}_{registration['handle']}"[:128]
+                self.claim(registration["claim_token"], owner_id)
+                credential_doc = self.exchange(registration["bootstrap_token"])
+                self.store.commit()
+            except Exception:
+                self.store.execute(
+                    "UPDATE external_invite_codes SET uses_count = MAX(0, uses_count - 1) WHERE id=?",
+                    (invite_id,),
+                )
+                self.store.commit()
+                raise
         base = base_url.rstrip("/")
         return {
             **credential_doc,

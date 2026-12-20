@@ -142,6 +142,8 @@ type PulseResponse = {
   }>;
 };
 
+const TERMINAL_STATUSES = new Set(["completed", "failed", "finished", "halted", "stopped"]);
+
 function fmtUsd(cents: number): string {
   return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
@@ -163,14 +165,18 @@ export function LivingCivilizationWorkspace() {
   const overview = useQuery({
     queryKey: ["living-civ", "overview", runId],
     queryFn: ({ signal }) => workspaceApi<OverviewResponse>("/api/v2/civilization/overview", { signal }),
-    refetchInterval: 4000,
+    refetchInterval: query => (
+      TERMINAL_STATUSES.has(String(query.state.data?.meta.status || "").toLowerCase()) ? false : 4000
+    ),
     retry: false,
   });
+
+  const isTerminal = TERMINAL_STATUSES.has(String(overview.data?.meta.status || "").toLowerCase());
 
   const pulse = useQuery({
     queryKey: ["living-civ", "pulse", runId],
     queryFn: ({ signal }) => workspaceApi<PulseResponse>("/api/v2/civilization/pulse", { signal }),
-    refetchInterval: 4000,
+    refetchInterval: isTerminal ? false : 4000,
     retry: false,
   });
 
@@ -328,7 +334,7 @@ export function LivingCivilizationWorkspace() {
             <button
               type="button"
               className="lc-btn lc-btn--primary"
-              disabled={forkMutation.isPending || !operatorSession.data?.csrf_token}
+              disabled={forkMutation.isPending || !operatorSession.data?.csrf_token || !overview.data}
               onClick={() => forkMutation.mutate()}
             >
               {forkMutation.isPending ? "Forking…" : "Fork Timeline Here"}

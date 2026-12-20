@@ -304,6 +304,7 @@ class ActionExecutor:
                 and not (atype in EDUCATION_ACTION_TYPES and self.engine_semantics_version < 22)
                 and not (atype in PRODUCTION_ACTION_TYPES and self.engine_semantics_version < 23)
                 and not (atype in HOUSING_ACTION_TYPES and self.engine_semantics_version < 24)
+                and not (atype in LIVING_CIV_ACTION_TYPES and self.engine_semantics_version < 29)
                 and not (atype in ESTATE_BID_TYPES
                          and (self.engine_semantics_version < 20
                               or not self.e.packs.is_enabled("estates")))):
@@ -363,6 +364,7 @@ class ActionExecutor:
                 or (atype in EDUCATION_ACTION_TYPES and self.engine_semantics_version < 22)
                 or (atype in PRODUCTION_ACTION_TYPES and self.engine_semantics_version < 23)
                 or (atype in HOUSING_ACTION_TYPES and self.engine_semantics_version < 24)
+                or (atype in LIVING_CIV_ACTION_TYPES and self.engine_semantics_version < 29)
                 or (atype in ESTATE_BID_TYPES
                     and (self.engine_semantics_version < 20
                          or not self.e.packs.is_enabled("estates")))
@@ -734,7 +736,9 @@ class ActionExecutor:
             "SELECT id, owner_type, owner_id FROM accounts WHERE id=?", (to_acct,))
         if not dest:
             return {"ok": False, "reason": "destination account missing"}
-        if self.engine_semantics_version >= 22 and dest["owner_type"] == "education_enrollment":
+        if (self.engine_semantics_version >= 22 and dest["owner_type"] == "education_enrollment") or (
+            self.engine_semantics_version >= 29 and dest["owner_type"] == "education_scholarship"
+        ):
             return {"ok": False, "reason": "education escrow only accepts recorded tuition"}
         if dest["owner_type"] == "agent" and not self._alive(int(dest["owner_id"] or 0)):
             return {"ok": False, "reason": "destination agent not alive"}

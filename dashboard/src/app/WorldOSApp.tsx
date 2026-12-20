@@ -54,7 +54,7 @@ export function WorldOSApp({ hostedSession = null }: { hostedSession?: HostedSes
         <Route path="investigations/:investigationId" element={<WorldWorkspace panel="Evidence"><InvestigationsWorkspace /></WorldWorkspace>} />
         <Route path="commons" element={<WorldWorkspace panel="Public commons"><CommonsWorkspace /></WorldWorkspace>} />
         <Route path="world" element={<WorldWorkspace />} />
-        <Route path="civilization" element={<LivingCivilizationWorkspace />} />
+        {!hostedSession && <Route path="civilization" element={<LivingCivilizationWorkspace />} />}
         <Route path="economy" element={<WorldWorkspace panel="Economy"><CityOperationsWorkspace kind="economy" /></WorldWorkspace>} />
         <Route path="operations" element={<WorldWorkspace panel="Operator tools"><CityOperationsWorkspace /></WorldWorkspace>} />
         <Route path="people" element={<WorldWorkspace panel="People"><PeopleWorkspace /></WorldWorkspace>} />

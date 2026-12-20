@@ -434,6 +434,8 @@ const KIND_CODES: Record<string, string> = {
   university_founded: "UNVF",
   education_scholarship_funded: "SCHF",
   education_scholarship_awarded: "SCHA",
+  education_scholarship_returned: "SCHR",
+  education_scholarship_closed: "SCHC",
   city_chartered: "CTYC",
   city_corridor_built: "CORR",
   life_plan_updated: "LPLN",

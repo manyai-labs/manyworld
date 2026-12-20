@@ -256,11 +256,17 @@ class LifePlanService:
                 job = self.store.query_one(
                     "SELECT j.id FROM jobs j JOIN firms f ON f.id=j.firm_id "
                     "WHERE j.status='open' AND f.status IN ('private','listed') "
+                    "AND f.currency_code=? "
                     "AND (? IS NULL OR f.region_id=?) "
                     "AND NOT EXISTS(SELECT 1 FROM applications a WHERE a.job_id=j.id AND a.agent_id=? "
                     " AND a.state IN ('pending','negotiating')) "
+                    "AND NOT EXISTS("
+                    "  SELECT 1 FROM job_education_requirements q WHERE q.job_id=j.id "
+                    "  AND NOT EXISTS(SELECT 1 FROM education_credentials ec "
+                    "    WHERE ec.student_id=? AND ec.curriculum_id=q.curriculum_id)"
+                    ") "
                     "ORDER BY j.wage_cents DESC, j.id LIMIT 1",
-                    (region_id, region_id, int(agent_id)),
+                    (currency, region_id, region_id, int(agent_id), int(agent_id)),
                 )
                 if job is not None:
                     actions.append({"type": "apply_job", "job_id": int(job["id"])})
@@ -295,9 +301,15 @@ class LifePlanService:
                     tuition = (int(prog["required_minutes"]) // int(prog["session_minutes"])) * int(prog["fee_per_session_cents"])
                     sch_avail = int(
                         self.store.scalar(
-                            "SELECT COALESCE(SUM(MIN(grant_per_student_cents, remaining_cents)), 0) "
-                            "FROM education_scholarships WHERE program_id=? AND status='active' AND remaining_cents>0",
-                            (int(prog["id"]),),
+                            "SELECT COALESCE(SUM(MIN("
+                            "MAX(0, s.grant_per_student_cents - COALESCE(("
+                            "SELECT SUM(a.granted_cents - a.returned_cents) "
+                            "FROM education_scholarship_awards a "
+                            "WHERE a.scholarship_id=s.id AND a.student_id=?), 0)), "
+                            "s.remaining_cents)), 0) "
+                            "FROM education_scholarships s "
+                            "WHERE s.program_id=? AND s.status='active' AND s.remaining_cents>0 AND s.currency_code=?",
+                            (int(agent_id), int(prog["id"]), currency),
                             default=0,
                         )
                     )
@@ -324,41 +336,48 @@ class LifePlanService:
                 if insurer is not None and cash >= 15_000:
                     actions.append({"type": "buy_insurance", "insurer_firm_id": int(insurer["id"])})
 
-        # 4. Routine essential shopping within budget.
+        # 4. Routine essential shopping within budget (check up to 5 local sellers).
+        planned_spend = 0
         budget = int(plan.get("shopping_budget_cents", 1500))
         if len(actions) < max_actions and budget > 0 and cash >= 500:
-            firm = self.store.query_one(
+            sellers = self.store.query(
                 "SELECT id, product_json FROM firms WHERE status IN ('private','listed') "
                 "AND inventory > 0 AND sector NOT IN ('health','insurance') "
                 "AND currency_code=? AND (? IS NULL OR region_id=?) "
                 "ORDER BY id LIMIT 5",
                 (currency, region_id, region_id),
             )
-            if firm is not None:
+            max_price = min(budget, cash // 2)
+            for firm in sellers:
                 try:
                     prod = json.loads(str(firm["product_json"] or "{}"))
                 except (TypeError, ValueError):
                     prod = {}
                 price = int(prod.get("unit_price_cents", 500))
-                if 0 < price <= min(budget, cash // 2):
+                if 0 < price <= max_price:
                     actions.append({"type": "buy_goods", "firm_id": int(firm["id"]), "qty": 1})
+                    planned_spend += price
+                    break
 
-        # 5. Stock investing if risk-tolerant and cash exceeds savings cushion.
-        if len(actions) < max_actions and float(plan.get("invest_risk_tolerance", 0.35)) >= 0.45 and cash >= 50_000:
+        # 5. Stock investing only when an observed market price exists and cash exceeds savings cushion.
+        remaining_cash = cash - planned_spend
+        if len(actions) < max_actions and float(plan.get("invest_risk_tolerance", 0.35)) >= 0.45 and remaining_cash >= 50_000:
             listed = self.store.query_one(
                 "SELECT id FROM firms WHERE status='listed' AND currency_code=? ORDER BY id LIMIT 1",
                 (currency,),
             )
             if listed is not None:
-                price = self.e.exchange.last_price(int(listed["id"])) or 1_000
-                savings_floor = cash * int(plan.get("savings_target_bps", 3000)) // 10_000
-                if cash - price >= savings_floor and price > 0:
-                    actions.append({
-                        "type": "place_order",
-                        "firm_id": int(listed["id"]),
-                        "side": "buy",
-                        "qty": 1,
-                        "limit_price": int(price),
-                    })
+                observed_price = self.e.exchange.last_price(int(listed["id"]))
+                if observed_price is not None and int(observed_price) > 0:
+                    price = int(observed_price)
+                    savings_floor = cash * int(plan.get("savings_target_bps", 3000)) // 10_000
+                    if remaining_cash - price >= savings_floor:
+                        actions.append({
+                            "type": "place_order",
+                            "firm_id": int(listed["id"]),
+                            "side": "buy",
+                            "qty": 1,
+                            "limit_price": price,
+                        })
 
         return actions if actions else [{"type": "do_nothing"}]

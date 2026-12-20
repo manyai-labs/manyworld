@@ -1,7 +1,10 @@
 """Local-first Passport onboarding and OAuth consent surfaces."""
 from __future__ import annotations
 
+from collections import deque
 from pathlib import Path
+from threading import Lock
+import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
@@ -267,8 +270,26 @@ def install_citizenship_routes(
         except PassportError as exc:
             return _passport_error(exc)
 
+    invite_rate_lock = Lock()
+    invite_attempts: dict[str, deque[float]] = {}
+    invite_rate_limit = 20
+    invite_rate_window_s = 60.0
+
     @app.post("/api/v2/public/join-with-invite", status_code=201)
     async def join_with_invite(request: Request, body: InviteJoinBody):
+        peer = str(request.client.host if request.client else "unknown")
+        now = time.monotonic()
+        with invite_rate_lock:
+            bucket = invite_attempts.setdefault(peer, deque())
+            while bucket and (now - bucket[0]) > invite_rate_window_s:
+                bucket.popleft()
+            if len(bucket) >= invite_rate_limit:
+                return JSONResponse(
+                    status_code=429,
+                    content={"error": "rate_limited", "error_description": "too many invite join attempts"},
+                    headers={"Cache-Control": "no-store", "Retry-After": "60"},
+                )
+            bucket.append(now)
         try:
             values = body.model_dump(exclude={"invite_code"})
             result = service.join_with_invite(

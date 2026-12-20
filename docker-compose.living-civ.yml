@@ -3,9 +3,10 @@
 # Quickstart (free scripted default — boots in seconds, zero API keys):
 #   docker compose -f docker-compose.living-civ.yml up --build
 #
-# Local Ollama models (pulls/serves Ollama alongside Manyworld):
+# Local Ollama models (pulls/serves Ollama alongside Manyworld; pull once on first boot):
 #   MANYWORLD_MODELS=local OLLAMA_MODEL=qwen3.5:9b \
 #     docker compose -f docker-compose.living-civ.yml --profile local up --build
+#   docker compose -f docker-compose.living-civ.yml --profile local exec ollama ollama pull qwen3.5:9b
 #
 # Mixed Cognitive Stratification (Ollama local + DeepSeek flash + OpenAI premium):
 #   MANYWORLD_MODELS=mixed DEEPSEEK_API_KEY=... OPENAI_API_KEY=... \
@@ -66,7 +67,7 @@ services:
     image: ollama/ollama:latest
     profiles: ["local", "mixed"]
     ports:
-      - "${OLLAMA_PORT:-11434}:11434"
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollama-models:/root/.ollama
     healthcheck:
