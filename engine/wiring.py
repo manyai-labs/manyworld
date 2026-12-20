@@ -77,12 +77,15 @@ def wire_core_institutions(
         enforce_non_negative_balances=enforce_non_negative,
         allow_negative_equity=allow_negative_equity,
     )
-    cb = config.get("exchange", {}).get("circuit_breaker_drop")
+    exchange_cfg = config.get("exchange", {}) or {}
+    cb = exchange_cfg.get("circuit_breaker_drop")
+    order_ttl_ticks = max(1, int(exchange_cfg.get("order_ttl_ticks", 1)))
     economy.exchange = Exchange(
         store,
         economy.ledger,
         circuit_breaker_drop=float(cb) if cb else None,
         engine_semantics_version=semantics,
+        order_ttl_ticks=order_ttl_ticks,
     )
     economy.bank = Bank(
         store,

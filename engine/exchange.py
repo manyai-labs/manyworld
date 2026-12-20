@@ -28,7 +28,9 @@ class Fill:
 
 class Exchange:
     def __init__(self, store: Store, ledger: Ledger,
-                 circuit_breaker_drop: Optional[float] = None, *, engine_semantics_version: int = 2):
+                 circuit_breaker_drop: Optional[float] = None, *,
+                 engine_semantics_version: int = 2,
+                 order_ttl_ticks: int = 1):
         self.store = store
         self.ledger = ledger
         self.estate_securities = None
@@ -36,6 +38,9 @@ class Exchange:
         # Optional circuit breaker (TECH-SPEC §9): halt a symbol for the rest of
         # the session once it falls this fraction below the previous close.
         self.circuit_breaker_drop = circuit_breaker_drop
+        # Default 1-tick session expiration preserves exact historical v1/v2 replay.
+        # Configs may opt into multi-tick resting limit orders via exchange.order_ttl_ticks.
+        self.order_ttl_ticks = max(1, int(order_ttl_ticks))
 
     # ── cap table helpers ────────────────────────────────────────────────────
     def shares_held(self, firm_id: int, holder_type: str, holder_id: int) -> int:
@@ -157,6 +162,12 @@ class Exchange:
             seller_acct = (self.estate_securities.sale_account(best_sell)
                 if self.estate_securities is not None and self.estate_securities.enabled
                 else self.ledger.agent_checking_id(seller_id))
+            if seller_acct is None:
+                self._cancel_order(best_sell["id"]); continue
+            if buyer_id == seller_id or buyer_acct == seller_acct:
+                # Self-trade prevention (STP): cancel the aggressor (newer) order
+                # so an agent cannot wash-trade against their own resting order.
+                self._cancel_order(aggressor["id"]); continue
             buyer_currency = str(self.store.scalar(
                 "SELECT currency_code FROM accounts WHERE id=?", (buyer_acct,),
                 default="") or "")
@@ -244,9 +255,17 @@ class Exchange:
         self.store.execute("UPDATE orders SET status='expired' WHERE id=?", (order_id,))
 
     def expire_session(self, tick: int) -> None:
-        """Orders live for one session (TECH-SPEC §9)."""
-        self.store.execute(
-            "UPDATE orders SET status='expired' WHERE status IN ('open','partial')")
+        """Expire session-scoped market orders and resting limit orders past ``order_ttl_ticks``."""
+        if self.order_ttl_ticks <= 1:
+            self.store.execute(
+                "UPDATE orders SET status='expired' WHERE status IN ('open','partial')")
+        else:
+            cutoff_tick = int(tick) - (self.order_ttl_ticks - 1)
+            self.store.execute(
+                "UPDATE orders SET status='expired' "
+                "WHERE status IN ('open','partial') "
+                "AND (order_type='market' OR limit_price_cents IS NULL OR tick <= ?)",
+                (cutoff_tick,))
 
     # ── index (float-weighted) ───────────────────────────────────────────────
     def compute_index(self, tick: int, base_divisor: Optional[float] = None) -> Optional[float]:

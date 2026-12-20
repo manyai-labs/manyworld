@@ -617,3 +617,284 @@ def test_cli_model_presets_and_founding_town_exact_replay(tmp_path: Path):
         assert report["exact"] is True, report["differences"]
     finally:
         r_world.close()
+
+
+def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
+    from llm.readiness import ProviderConfigurationError, validate_llm_config
+    from run_config import load_config
+
+    monkeypatch.delenv("VENICE_API_KEY", raising=False)
+    venice_cfg = build_founding_town_config(models="venice", citizens=60)
+    assert venice_cfg["population"]["size"] == 60
+    provider = venice_cfg["llm"]["providers"]["venice"]
+    assert provider["kind"] == "openai_compat"
+    assert provider["base_url"] == "https://api.venice.ai/api/v1"
+    assert provider["api_key_env"] == "VENICE_API_KEY"
+    assert provider["request_defaults"]["venice_parameters"] == {
+        "include_venice_system_prompt": False
+    }
+    assert venice_cfg["llm"]["default_route"] == {
+        "provider": "venice",
+        "model": "deepseek-v4-1-flash-uncensored",
+    }
+    for tier in ("local", "flash", "premium"):
+        assert venice_cfg["llm"]["tier_routes"][tier] == {
+            "provider": "venice",
+            "model": "deepseek-v4-1-flash-uncensored",
+        }
+    assert venice_cfg["llm"]["conversation_max_tokens"] >= 600
+
+    # Missing VENICE_API_KEY must fail closed during live readiness validation.
+    with pytest.raises(ProviderConfigurationError, match="VENICE_API_KEY"):
+        validate_llm_config(venice_cfg, require_secrets=True)
+
+    # With VENICE_API_KEY set, both CLI preset and YAML profile pass readiness.
+    monkeypatch.setenv("VENICE_API_KEY", "test-venice-key")
+    report_cli = validate_llm_config(venice_cfg, require_secrets=True)
+    assert report_cli["ready"] is True
+    assert report_cli["mode"] == "network"
+    assert report_cli["routed_providers"] == ["venice"]
+
+    yaml_cfg = load_config("runs/venice-deepseek-uncensored.yaml")
+    assert yaml_cfg["llm"]["default_route"] == {
+        "provider": "venice",
+        "model": "deepseek-v4-1-flash-uncensored",
+    }
+    report_yaml = validate_llm_config(yaml_cfg, require_secrets=True)
+    assert report_yaml["ready"] is True
+    assert report_yaml["mode"] == "network"
+    assert report_yaml["routed_providers"] == ["venice"]
+
+    with pytest.raises(ValueError, match="unsupported models preset"):
+        build_founding_town_config(models="invalid_preset")
+
+    # Single-model Venice overrides omit reasoning_effort on models that do not support it.
+    qwen_cfg = build_founding_town_config(models="venice", venice_model="qwen-4-35b-a3b")
+    assert "reasoning_effort" not in qwen_cfg["llm"]["providers"]["venice"]["request_defaults"]
+    assert (
+        qwen_cfg["llm"]["providers"]["venice"]["request_defaults"]["venice_parameters"][
+            "disable_thinking"
+        ]
+        is True
+    )
+    assert qwen_cfg["llm"]["default_route"]["model"] == "qwen-4-35b-a3b"
+    assert validate_llm_config(qwen_cfg, require_secrets=True)["ready"] is True
+
+    minimax_cfg = build_founding_town_config(models="venice", venice_model="minimax-m3-1-flash")
+    assert "reasoning_effort" not in minimax_cfg["llm"]["providers"]["venice"]["request_defaults"]
+    assert minimax_cfg["llm"]["providers"]["venice"]["send_response_format"] is False
+    assert (
+        minimax_cfg["llm"]["providers"]["venice"]["request_defaults"]["venice_parameters"][
+            "disable_thinking"
+        ]
+        is True
+    )
+    assert validate_llm_config(minimax_cfg, require_secrets=True)["ready"] is True
+
+    ds1214_cfg = build_founding_town_config(models="venice", venice_model="deepseek-v4-1-flash-1214")
+    assert ds1214_cfg["llm"]["providers"]["venice"]["request_defaults"]["reasoning_effort"] == "low"
+    assert validate_llm_config(ds1214_cfg, require_secrets=True)["ready"] is True
+
+    # Multi-model Venice tournament preset & YAML profile wire all three models across tiers.
+    multi_cfg = build_founding_town_config(models="venice-multi", citizens=75)
+    assert multi_cfg["llm"]["tier_routes"]["local"] == {"provider": "venice", "model": "qwen-4-35b-a3b"}
+    assert multi_cfg["llm"]["tier_routes"]["flash"] == {
+        "primary": {"provider": "venice_plain", "model": "minimax-m3-1-flash"},
+        "fallback": {"provider": "venice_reasoning", "model": "deepseek-v4-1-flash-1214"},
+    }
+    assert multi_cfg["llm"]["tier_routes"]["premium"] == {
+        "provider": "venice_reasoning",
+        "model": "deepseek-v4-1-flash-1214",
+    }
+    assert validate_llm_config(multi_cfg, require_secrets=True)["ready"] is True
+
+    multi_yaml = load_config("runs/venice-multi-model.yaml")
+    assert multi_yaml["cognition"]["duration_ticks"] >= 3650
+    assert multi_yaml["llm"]["tier_routes"]["local"]["model"] == "qwen-4-35b-a3b"
+    assert multi_yaml["llm"]["tier_routes"]["flash"]["primary"]["model"] == "minimax-m3-1-flash"
+    assert multi_yaml["llm"]["tier_routes"]["flash"]["fallback"]["model"] == "deepseek-v4-1-flash-1214"
+    assert multi_yaml["llm"]["tier_routes"]["premium"]["model"] == "deepseek-v4-1-flash-1214"
+    # Primary must retain >= 60s window after gateway reserves fallback.timeout_s from logical_deadline_s.
+    for cfg_checked in (multi_cfg, multi_yaml):
+        deadline_s = float(cfg_checked["llm"].get("logical_deadline_s", 150))
+        fb_provider = cfg_checked["llm"]["tier_routes"]["flash"]["fallback"]["provider"]
+        fb_timeout = float(cfg_checked["llm"]["providers"][fb_provider]["timeout_s"])
+        assert deadline_s - fb_timeout >= 60.0
+    assert validate_llm_config(multi_yaml, require_secrets=True)["ready"] is True
+
+    # Model-IQ leaderboard labels reflect actual routed models, cohort overrides, and scripted defaults.
+    from server.living_civ_api import _tier_display_label
+
+    assert _tier_display_label(multi_yaml, "local", "Local (Ollama)") == "Local (qwen-4-35b-a3b)"
+    assert _tier_display_label(multi_yaml, "flash", "Flash (DeepSeek)") == "Flash (minimax-m3-1-flash)"
+    assert (
+        _tier_display_label(multi_yaml, "premium", "Premium (OpenAI / Frontier)")
+        == "Premium (deepseek-v4-1-flash-1214)"
+    )
+    assert (
+        _tier_display_label(
+            {"llm": {"citizen_model_cohorts": [{"name": "a", "count": 5}], "tier_routes": multi_yaml["llm"]["tier_routes"]}},
+            "local",
+            "Local (Ollama)",
+        )
+        == "Local (mixed cohorts)"
+    )
+    assert _tier_display_label({"llm": {}}, "local", "Local (Ollama)") == "Local (Ollama)"
+
+    # Verify OpenAICompatAdapter respects send_response_format=False (required for MiniMax on Venice).
+    import httpx
+    from llm.adapters import OpenAICompatAdapter
+
+    captured_bodies: list[dict] = []
+
+    class _FakeResp:
+        status_code = 200
+        text = "{}"
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [{"message": {"content": '{"ok": true}'}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured_bodies.append(dict(json or {}))
+            return _FakeResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    adapter_plain = OpenAICompatAdapter(
+        {
+            "base_url": "https://api.venice.ai/api/v1",
+            "api_key_env": "VENICE_API_KEY",
+            "send_response_format": False,
+        }
+    )
+    asyncio.run(
+        adapter_plain.complete("minimax-m3-1-flash", [{"role": "user", "content": "hi"}])
+    )
+    assert "response_format" not in captured_bodies[-1]
+
+    adapter_json = OpenAICompatAdapter(
+        {
+            "base_url": "https://api.venice.ai/api/v1",
+            "api_key_env": "VENICE_API_KEY",
+        }
+    )
+    asyncio.run(
+        adapter_json.complete("qwen-4-35b-a3b", [{"role": "user", "content": "hi"}])
+    )
+    assert captured_bodies[-1]["response_format"] == {"type": "json_object"}
+
+
+def test_exchange_order_ttl_and_venice_tournament_genesis(tmp_path: Path):
+    from run_config import load_config
+
+    # 1. Opt-in multi-tick limit orders rest across staggered wakes and cross on later ticks,
+    #    while default order_ttl_ticks=1 preserves single-session expiration.
+    cfg_rest = build_founding_town_config(models="scripted", citizens=24, seed=42)
+    cfg_rest["exchange"]["order_ttl_ticks"] = 5
+    cfg_rest["checkpoint_every"] = 0
+    cfg_rest["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "ttl-pp.db")
+    store, world, _ = open_run(cfg_rest, None, None, data_dir=tmp_path / "ttl_run")
+    try:
+        ex = world.economy.exchange
+        assert ex.order_ttl_ticks == 5
+        listed_firm = int(store.scalar("SELECT id FROM firms WHERE status='listed' ORDER BY id LIMIT 1"))
+        seller = int(
+            store.scalar(
+                "SELECT holder_id FROM shares WHERE firm_id=? AND holder_type='agent' AND qty >= 5 LIMIT 1",
+                (listed_firm,),
+            )
+        )
+        buyer = int(
+            store.scalar(
+                "SELECT id FROM agents WHERE kind='citizen' AND alive=1 AND id != ? LIMIT 1",
+                (seller,),
+            )
+        )
+        sell_id = ex.place_order(tick=1, agent_id=seller, firm_id=listed_firm, side="sell", qty=2, limit_price_cents=1000)
+        ex.expire_session(tick=1)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (sell_id,)) == "open"
+        # Buyer arrives on tick 3 and matches the resting tick-1 sell order!
+        buy_id = ex.place_order(tick=3, agent_id=buyer, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=1200)
+        fills = ex.match_firm(tick=3, firm_id=listed_firm)
+        assert len(fills) == 1
+        assert fills[0].qty == 2
+        assert fills[0].price_cents == 1000
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (sell_id,)) == "filled"
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (buy_id,)) == "filled"
+        # Market orders remain session-scoped even when order_ttl_ticks > 1.
+        mkt_id = ex.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=None, order_type="market")
+        ex.expire_session(tick=1)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (mkt_id,)) == "expired"
+        # An unmatched limit order placed on tick 1 expires on tick 5 (5 sessions inclusive).
+        stale_id = ex.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=100)
+        ex.expire_session(tick=4)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "open"
+        ex.expire_session(tick=5)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (stale_id,)) == "expired"
+        # Self-trade prevention: resting sell + later self-buy cancels aggressor cleanly
+        # without LedgerError, while allowing a third-party buyer to still fill the resting sell.
+        self_sell = ex.place_order(tick=3, agent_id=seller, firm_id=listed_firm, side="sell", qty=2, limit_price_cents=900)
+        self_buy = ex.place_order(tick=4, agent_id=seller, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=1100)
+        other_buy = ex.place_order(tick=4, agent_id=buyer, firm_id=listed_firm, side="buy", qty=2, limit_price_cents=950)
+        stp_fills = ex.match_firm(tick=4, firm_id=listed_firm)
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (self_buy,)) == "cancelled"
+        assert len(stp_fills) == 1
+        assert stp_fills[0].buyer_id == buyer
+        assert stp_fills[0].seller_id == seller
+        assert stp_fills[0].price_cents == 900
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (self_sell,)) == "filled"
+        assert store.scalar("SELECT status FROM orders WHERE id=?", (other_buy,)) == "filled"
+        ok, diag = world.economy.ledger.reconcile()
+        assert ok, diag
+    finally:
+        world.close()
+
+    # 2. Default order_ttl_ticks=1 still expires orders at the end of the same session.
+    cfg_def = build_founding_town_config(models="scripted", citizens=24, seed=42)
+    cfg_def["checkpoint_every"] = 0
+    cfg_def["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "def-pp.db")
+    s2, w2, _ = open_run(cfg_def, None, None, data_dir=tmp_path / "def_run")
+    try:
+        ex2 = w2.economy.exchange
+        assert ex2.order_ttl_ticks == 1
+        listed_firm = int(s2.scalar("SELECT id FROM firms WHERE status='listed' ORDER BY id LIMIT 1"))
+        buyer = int(s2.scalar("SELECT id FROM agents WHERE kind='citizen' AND alive=1 LIMIT 1"))
+        oid = ex2.place_order(tick=1, agent_id=buyer, firm_id=listed_firm, side="buy", qty=1, limit_price_cents=500)
+        ex2.expire_session(tick=1)
+        assert s2.scalar("SELECT status FROM orders WHERE id=?", (oid,)) == "expired"
+    finally:
+        w2.close()
+
+    # 3. Venice multi-model tournament profile boots cleanly with Foundersburg University open at genesis!
+    t_cfg = load_config("runs/venice-multi-model.yaml")
+    t_cfg["llm"]["providers"] = {}
+    t_cfg["llm"]["default_route"] = {"provider": "scripted", "model": "scripted"}
+    t_cfg["llm"]["tier_routes"] = {}
+    t_cfg["checkpoint_every"] = 0
+    t_cfg["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "uni-pp.db")
+    s3, w3, _ = open_run(t_cfg, None, None, data_dir=tmp_path / "uni_run")
+    try:
+        assert w3.economy.exchange.order_ttl_ticks == 6
+        assert s3.scalar("SELECT COUNT(*) FROM education_schools WHERE school_key='foundersburg-university'") == 1
+        assert s3.scalar("SELECT COUNT(*) FROM education_programs") == 1
+        ok, diag = w3.economy.ledger.reconcile()
+        assert ok, diag
+    finally:
+        w3.close()
+
+

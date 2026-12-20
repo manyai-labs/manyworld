@@ -32,6 +32,8 @@ services:
       - "${FLASH_MODEL:-deepseek-chat}"
       - --premium-model
       - "${PREMIUM_MODEL:-gpt-4o}"
+      - --venice-model
+      - "${VENICE_MODEL:-deepseek-v4-1-flash-uncensored}"
       - --ollama-url
       - "${OLLAMA_BASE_URL:-http://ollama:11434/v1}"
       - --data-dir
@@ -50,6 +52,7 @@ services:
       OLLAMA_API_KEY: "${OLLAMA_API_KEY:-ollama}"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      VENICE_API_KEY: "${VENICE_API_KEY:-}"
     volumes:
       - manyworld-runs:/var/lib/agent-economy/runs
     healthcheck:
