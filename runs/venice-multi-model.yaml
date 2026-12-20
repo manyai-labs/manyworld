@@ -68,12 +68,12 @@ llm:
   max_in_flight: 8
   provider_retries: 2
   institutional_role_purposes: true
-  decision_max_tokens: 2400
-  conversation_max_tokens: 1000
-  reporter_max_tokens: 1800
-  newsroom_max_tokens: 1600
-  persona_max_tokens: 1200
-  memory_max_tokens: 1000
+  decision_max_tokens: 6000
+  conversation_max_tokens: 1400
+  reporter_max_tokens: 2400
+  newsroom_max_tokens: 2000
+  persona_max_tokens: 1600
+  memory_max_tokens: 1400
   require_preflight_live: false
   providers:
     venice:
@@ -88,6 +88,7 @@ llm:
         temperature: 0.2
         venice_parameters:
           include_venice_system_prompt: false
+          disable_thinking: true
     venice_plain:
       kind: openai_compat
       base_url: https://api.venice.ai/api/v1
@@ -101,6 +102,7 @@ llm:
         temperature: 0.2
         venice_parameters:
           include_venice_system_prompt: false
+          disable_thinking: true
     venice_reasoning:
       kind: openai_compat
       base_url: https://api.venice.ai/api/v1

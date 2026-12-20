@@ -51,11 +51,15 @@ def _venice_provider_spec(
     *,
     reasoning_effort: str | None = None,
     send_response_format: bool = True,
+    disable_thinking: bool = False,
 ) -> dict[str, Any]:
+    venice_params: dict[str, Any] = {"include_venice_system_prompt": False}
+    if disable_thinking:
+        venice_params["disable_thinking"] = True
     defaults: dict[str, Any] = {
         "stream": False,
         "temperature": 0.2,
-        "venice_parameters": {"include_venice_system_prompt": False},
+        "venice_parameters": venice_params,
     }
     if reasoning_effort:
         defaults["reasoning_effort"] = reasoning_effort
@@ -76,12 +80,12 @@ def _venice_provider_spec(
 def _apply_venice_llm_defaults(llm: dict[str, Any]) -> None:
     llm["concurrency"] = max(1, int(llm.get("concurrency", 8)))
     llm["institutional_role_purposes"] = True
-    llm["decision_max_tokens"] = max(int(llm.get("decision_max_tokens", 2400)), 2400)
-    llm["conversation_max_tokens"] = max(int(llm.get("conversation_max_tokens", 1000)), 1000)
-    llm["reporter_max_tokens"] = max(int(llm.get("reporter_max_tokens", 1800)), 1800)
-    llm["newsroom_max_tokens"] = max(int(llm.get("newsroom_max_tokens", 1600)), 1600)
-    llm["persona_max_tokens"] = max(int(llm.get("persona_max_tokens", 1200)), 1200)
-    llm["memory_max_tokens"] = max(int(llm.get("memory_max_tokens", 1000)), 1000)
+    llm["decision_max_tokens"] = max(int(llm.get("decision_max_tokens", 6000)), 6000)
+    llm["conversation_max_tokens"] = max(int(llm.get("conversation_max_tokens", 1400)), 1400)
+    llm["reporter_max_tokens"] = max(int(llm.get("reporter_max_tokens", 2400)), 2400)
+    llm["newsroom_max_tokens"] = max(int(llm.get("newsroom_max_tokens", 2000)), 2000)
+    llm["persona_max_tokens"] = max(int(llm.get("persona_max_tokens", 1600)), 1600)
+    llm["memory_max_tokens"] = max(int(llm.get("memory_max_tokens", 1400)), 1400)
     pricing = llm.setdefault("pricing", {})
     for model_id, meta in VENICE_MODEL_CATALOG.items():
         pricing.setdefault(model_id, dict(meta["pricing"]))
@@ -169,6 +173,7 @@ def build_founding_town_config(
                 venice_url,
                 reasoning_effort="low" if supports_effort else None,
                 send_response_format=supports_rf,
+                disable_thinking=not supports_effort,
             )
         }
         route = {"provider": "venice", "model": venice_model}
@@ -185,8 +190,10 @@ def build_founding_town_config(
         mid_m = flash_model if flash_model in VENICE_MODEL_CATALOG else "minimax-m3-1-flash"
         top_m = premium_model if premium_model in VENICE_MODEL_CATALOG else "deepseek-v4-1-flash-1214"
         llm["providers"] = {
-            "venice": _venice_provider_spec(venice_url),
-            "venice_plain": _venice_provider_spec(venice_url, send_response_format=False),
+            "venice": _venice_provider_spec(venice_url, disable_thinking=True),
+            "venice_plain": _venice_provider_spec(
+                venice_url, send_response_format=False, disable_thinking=True
+            ),
             "venice_reasoning": _venice_provider_spec(venice_url, reasoning_effort="low"),
         }
 

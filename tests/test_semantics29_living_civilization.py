@@ -671,12 +671,24 @@ def test_venice_deepseek_uncensored_preset_and_profile(monkeypatch):
     # Single-model Venice overrides omit reasoning_effort on models that do not support it.
     qwen_cfg = build_founding_town_config(models="venice", venice_model="qwen-4-35b-a3b")
     assert "reasoning_effort" not in qwen_cfg["llm"]["providers"]["venice"]["request_defaults"]
+    assert (
+        qwen_cfg["llm"]["providers"]["venice"]["request_defaults"]["venice_parameters"][
+            "disable_thinking"
+        ]
+        is True
+    )
     assert qwen_cfg["llm"]["default_route"]["model"] == "qwen-4-35b-a3b"
     assert validate_llm_config(qwen_cfg, require_secrets=True)["ready"] is True
 
     minimax_cfg = build_founding_town_config(models="venice", venice_model="minimax-m3-1-flash")
     assert "reasoning_effort" not in minimax_cfg["llm"]["providers"]["venice"]["request_defaults"]
     assert minimax_cfg["llm"]["providers"]["venice"]["send_response_format"] is False
+    assert (
+        minimax_cfg["llm"]["providers"]["venice"]["request_defaults"]["venice_parameters"][
+            "disable_thinking"
+        ]
+        is True
+    )
     assert validate_llm_config(minimax_cfg, require_secrets=True)["ready"] is True
 
     ds1214_cfg = build_founding_town_config(models="venice", venice_model="deepseek-v4-1-flash-1214")
