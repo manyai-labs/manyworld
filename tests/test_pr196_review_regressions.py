@@ -687,9 +687,18 @@ def test_politics_prunes_unconsumed_rules_and_defers_seat_handoff_during_open_ba
             "wealth_tax_bps",
         ):
             bad_prom = ex.execute_action(
-                1, cid, {"type": "make_campaign_promise", "target_rule": bad_rule, "direction": "increase"}
+                1,
+                cid,
+                {
+                    "type": "make_campaign_promise",
+                    "target_rule": bad_rule,
+                    "direction": "increase",
+                    "summary": f"Test unsupported rule {bad_rule}",
+                },
             )
-            assert not bad_prom["ok"], f"{bad_rule} should be rejected"
+            assert not bad_prom["ok"] and "unsupported target_rule" in str(bad_prom.get("reason", "")), (
+                f"{bad_rule} should fail with unsupported target_rule, got {bad_prom}"
+            )
             bad_bill = ex.execute_action(
                 1,
                 cid,
@@ -702,6 +711,65 @@ def test_politics_prunes_unconsumed_rules_and_defers_seat_handoff_during_open_ba
                 },
             )
             assert not bad_bill["ok"], f"bill with {bad_rule} should be rejected"
+
+        # First-policy baseline evaluation (PRRT_kwDOTUPgv87GnReO):
+        # 1) Coverage configured at 8000 -> bill reducing to 7000 is NOT an increase (yes vote breaks increase promise).
+        e.lifecycle.h["coverage_bps"] = 8000
+        p_inc = ex.execute_action(
+            1,
+            cid,
+            {
+                "type": "make_campaign_promise",
+                "target_rule": "healthcare_coverage_bps",
+                "direction": "increase",
+                "summary": "Increase healthcare coverage above baseline.",
+            },
+        )
+        assert p_inc["ok"], p_inc
+        b_cut_cov = ex.execute_action(
+            1,
+            cid,
+            {
+                "type": "sponsor_bill",
+                "title": "Cut Healthcare Coverage Act",
+                "topic": "health",
+                "summary": "Reduce coverage from 8000 to 7000 bps.",
+                "policy_changes": {"healthcare_coverage_bps": 7000},
+            },
+        )
+        assert b_cut_cov["ok"], b_cut_cov
+        store.update("bills", int(b_cut_cov["bill_id"]), status="floor_house")
+        assert ex.execute_action(1, cid, {"type": "cast_legislative_vote", "bill_id": int(b_cut_cov["bill_id"]), "vote": "yes"})["ok"]
+        assert store.scalar("SELECT status FROM political_promises WHERE id=?", (int(p_inc["promise_id"]),)) == "broken"
+
+        # 2) Charter cost configured at 250000 -> decrease promise without target_value; yes vote on 180000 is kept!
+        e.regions.city_charter_cost_cents = 250_000
+        p_dec = ex.execute_action(
+            1,
+            cid,
+            {
+                "type": "make_campaign_promise",
+                "target_rule": "city_charter_cost_cents",
+                "direction": "decrease",
+                "summary": "Lower city charter cost below baseline.",
+            },
+        )
+        assert p_dec["ok"], p_dec
+        b_cut_charter = ex.execute_action(
+            1,
+            cid,
+            {
+                "type": "sponsor_bill",
+                "title": "Lower Charter Fee Act",
+                "topic": "civic",
+                "summary": "Lower charter fee to 180000 cents.",
+                "policy_changes": {"city_charter_cost_cents": 180_000},
+            },
+        )
+        assert b_cut_charter["ok"], b_cut_charter
+        store.update("bills", int(b_cut_charter["bill_id"]), status="floor_house")
+        assert ex.execute_action(1, cid, {"type": "cast_legislative_vote", "bill_id": int(b_cut_charter["bill_id"]), "vote": "yes"})["ok"]
+        assert store.scalar("SELECT status FROM political_promises WHERE id=?", (int(p_dec["promise_id"]),)) == "kept"
 
         # Simulate an active recorded House ballot on tick 2 -> seat handoff in House must be deferred!
         citizen2 = store.query_one(
@@ -840,6 +908,82 @@ def test_lab_uncapped_panels_matched_multicity_endowment_and_fixed_itt_cohort(tm
     assert endow_by_arm == {"single_city_control": 700_000, "multi_city_corridor": 700_000}
 
     # 3. Verify cognitive-stratification records fixed-cohort ITT & survivors-only separately with in_initial_cohort.
+    from research.living_civ_lab import _extract_run_rows
+    import statistics as _stats
+
+    itt_store, itt_world, _itt_cfg, _ = _make_small_founding_world(tmp_path / "itt_ctrl", seed=7131)
+    try:
+        # Build explicit genesis roster: 2 premium + 2 local initial citizens, plus 1 post-genesis rich arrival.
+        cits = itt_store.query(
+            "SELECT id, checking_account_id, savings_account_id, region_id FROM agents "
+            "WHERE kind='citizen' AND alive=1 ORDER BY id LIMIT 4"
+        )
+        assert len(cits) == 4
+        p1, p2, l1, l2 = [int(r["id"]) for r in cits]
+        assigned = {p1: "premium", p2: "premium", l1: "local", l2: "local"}
+        # Zero out all 4 citizens' balances first, then set controlled balances:
+        # p1 (alive)=200_000, p2 (deceased)=0 (after death), l1 (alive)=100_000, l2 (alive)=100_000.
+        ext = itt_world.economy.ledger.ensure_system_account(SYS_EXTERNAL, currency_code="NSD")
+        itt_store.execute("DELETE FROM shares WHERE holder_type='agent'")
+        for row, target_cash in zip(cits, (200_000, 0, 100_000, 100_000)):
+            for col in ("checking_account_id", "savings_account_id"):
+                acct_id = int(row[col])
+                bal = itt_world.economy.ledger.balance(acct_id)
+                if bal > 0:
+                    itt_world.economy.ledger.transfer(1, acct_id, ext, bal, kind="test_zero")
+            if target_cash > 0:
+                _grant_cash(itt_world.economy, 1, int(row["checking_account_id"]), target_cash)
+        itt_store.update("agents", p2, alive=0, died_tick=2)
+
+        # Insert a post-genesis arrival (arrived_tick=2) with huge wealth; MUST be excluded from initial cohort!
+        arr_chk = itt_world.economy.ledger.create_account("agent", None, "checking", label="arr-chk", currency_code="NSD")
+        arr_sav = itt_world.economy.ledger.create_account("agent", None, "savings", label="arr-sav", currency_code="NSD")
+        arr_id = itt_store.insert(
+            "agents",
+            name="Post Genesis Tycoon",
+            kind="citizen",
+            occupation="investor",
+            role="citizen",
+            age=30,
+            health="healthy",
+            alive=1,
+            region_id=int(cits[0]["region_id"]),
+            checking_account_id=arr_chk,
+            savings_account_id=arr_sav,
+            model_tier="premium",
+            arrived_tick=2,
+        )
+        itt_store.execute("UPDATE accounts SET owner_id=? WHERE id IN (?,?)", (arr_id, arr_chk, arr_sav))
+        _grant_cash(itt_world.economy, 2, arr_chk, 9_999_900)
+
+        rows_explicit, _ = _extract_run_rows(
+            itt_world, study="cognitive-stratification", arm="cohort", seed=7131, run_id="r1",
+            assigned_tiers=assigned,
+        )
+        by_id = {int(r["agent_id"]): r for r in rows_explicit["person_day"]}
+        assert by_id[p2]["alive"] == 0 and by_id[p2]["in_initial_cohort"] == 1 and by_id[p2]["assigned_model_tier"] == "premium"
+        assert by_id[arr_id]["in_initial_cohort"] == 0 and by_id[arr_id]["assigned_model_tier"] == "post_genesis"
+
+        # ITT mean(premium)=mean(200_000, 0)=100_000 vs mean(local)=100_000 -> diff == 0.0
+        # Survivors-only mean(premium)=mean(200_000)=200_000 vs mean(local)=100_000 -> diff == +100_000.0
+        prem_itt = [float(r["net_worth_cents"]) if r["alive"] == 1 else 0.0 for r in rows_explicit["person_day"] if r["in_initial_cohort"] == 1 and r["assigned_model_tier"] == "premium"]
+        loc_itt = [float(r["net_worth_cents"]) if r["alive"] == 1 else 0.0 for r in rows_explicit["person_day"] if r["in_initial_cohort"] == 1 and r["assigned_model_tier"] == "local"]
+        prem_surv = [float(r["net_worth_cents"]) for r in rows_explicit["person_day"] if r["in_initial_cohort"] == 1 and r["alive"] == 1 and r["assigned_model_tier"] == "premium"]
+        loc_surv = [float(r["net_worth_cents"]) for r in rows_explicit["person_day"] if r["in_initial_cohort"] == 1 and r["alive"] == 1 and r["assigned_model_tier"] == "local"]
+        assert _stats.mean(prem_itt) - _stats.mean(loc_itt) == 0.0
+        assert _stats.mean(prem_surv) - _stats.mean(loc_surv) == 100_000.0
+
+        # Also verify non-cognitive studies (assigned_tiers=None) exclude arrived_tick>0 from in_initial_cohort!
+        rows_fallback, _ = _extract_run_rows(
+            itt_world, study="multi-city-emergence", arm="single_city_control", seed=7131, run_id="r2",
+            assigned_tiers=None,
+        )
+        fb_by_id = {int(r["agent_id"]): r for r in rows_fallback["person_day"]}
+        assert fb_by_id[p1]["in_initial_cohort"] == 1
+        assert fb_by_id[arr_id]["in_initial_cohort"] == 0 and fb_by_id[arr_id]["assigned_model_tier"] == "post_genesis"
+    finally:
+        itt_world.close()
+
     cs_cap = tmp_path / "cs.world-lab"
     cs_res = run_lab_study(
         "cognitive-stratification",
@@ -861,7 +1005,7 @@ def test_lab_uncapped_panels_matched_multicity_endowment_and_fixed_itt_cohort(tm
         cols = {r[0] for r in con.execute("DESCRIBE person_day").fetchall()}
         assert "in_initial_cohort" in cols
         cohort_rows = con.execute("SELECT COUNT(*) FROM person_day WHERE in_initial_cohort=1").fetchone()[0]
-        assert cohort_rows >= 60  # >=30 initial citizens across both arms
+        assert cohort_rows >= 60
     finally:
         con.close()
 

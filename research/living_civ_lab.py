@@ -337,11 +337,12 @@ def _extract_run_rows(
     for c in overview["citizens"]:
         aid = int(c["id"])
         cur_tier = str(c["model_tier"])
-        in_initial_cohort = 1 if (assigned_tiers is None or aid in assigned_tiers) else 0
         if assigned_tiers is not None:
+            in_initial_cohort = 1 if aid in assigned_tiers else 0
             assigned_tier = str(assigned_tiers[aid]) if aid in assigned_tiers else "post_genesis"
         else:
-            assigned_tier = cur_tier
+            in_initial_cohort = 1 if int(c.get("arrived_tick", 0)) == 0 else 0
+            assigned_tier = cur_tier if in_initial_cohort else "post_genesis"
         person_rows.append({
             "study": study,
             "arm": arm,

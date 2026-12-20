@@ -699,6 +699,22 @@ class PoliticalEconomy:
         )
         return {"ok": True, "promise_id": promise_id, "target_rule": target_rule, "direction": direction}
 
+    def _effective_policy_baseline(self, rule: str) -> Any:
+        current = self.active_policy(rule)
+        if current is not None or self.economy is None:
+            return current
+        if rule == "healthcare_coverage_bps":
+            return int(self.economy.lifecycle.h.get("coverage_bps", 0))
+        if rule == "city_charter_cost_cents":
+            return int(self.economy.regions.city_charter_cost_cents)
+        if rule == "corridor_cost_cents":
+            return int(self.economy.regions.corridor_cost_cents)
+        if rule == "tax_rate_bps":
+            return int(self.economy.gov.tax_rate_bps())
+        if rule == "unemployment_benefit_cents":
+            return int(self.economy.gov.benefit_cents())
+        return None
+
     def _evaluate_promises_for_vote(self, bill: Any, legislator: Any, vote: str, tick: int) -> None:
         if int(self.engine_semantics_version) < LIVING_CIVILIZATION_SEMANTICS_VERSION:
             return
@@ -718,7 +734,7 @@ class PoliticalEconomy:
                 continue
             direction = str(prom["direction"])
             proposed = changes[rule]
-            current = self.active_policy(rule)
+            current = self._effective_policy_baseline(rule)
             if direction == "enact":
                 kept = vote == "yes"
             elif direction == "oppose":

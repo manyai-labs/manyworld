@@ -331,6 +331,7 @@ def build_civilization_overview(
             "health": str(row["health"] or "healthy"),
             "retired": bool(row["retired"]),
             "alive": bool(row["alive"]),
+            "arrived_tick": int(row["arrived_tick"] or 0),
             "region_id": rid,
             "city_name": region_names.get(rid, f"City #{rid}"),
             "model_tier": tier,
