@@ -10,9 +10,11 @@ export function normalizeSeasonBroadcast(raw) {
     season: data.season,
     macro_weather: data.macro_weather || {},
     dossier: data.dossier || { stories: [], authority_labels: [] },
+    press_dispatches: Array.isArray(data.press_dispatches) ? data.press_dispatches : [],
     leaderboard: Array.isArray(data.leaderboard) ? data.leaderboard : [],
     leaderboard_scope: data.leaderboard_scope || "current_full_balance_sheet",
     leaderboard_omitted_reason: data.leaderboard_omitted_reason || null,
+    citizen_standings: Array.isArray(data.citizen_standings) ? data.citizen_standings : [],
   };
 }
 
@@ -47,12 +49,90 @@ export function formatCents(cents, { signed = false } = {}) {
   return `$${formatted}`;
 }
 
+/**
+ * Format integer cents in a specific world currency (USD uses "$", others suffix the ISO/world code).
+ * When `currencyCode` is explicitly `null` or `""` (ambiguous/multi-currency), renders a neutral
+ * decimal amount without inventing a "$" prefix.
+ * @param {number | null | undefined} cents
+ * @param {string | null | undefined} [currencyCode]
+ * @param {{ signed?: boolean }} [options]
+ */
+export function formatCurrencyCents(cents, currencyCode = "USD", { signed = false } = {}) {
+  const code = currencyCode === undefined
+    ? "USD"
+    : currencyCode === null
+      ? ""
+      : String(currencyCode).trim().toUpperCase();
+  if (code === "USD") return formatCents(cents, { signed });
+  const num = Number(cents || 0);
+  const suffix = code ? ` ${code}` : "";
+  if (!Number.isFinite(num)) return `0.00${suffix}`;
+  const formatted = (Math.abs(num) / 100).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (num < 0) return `-${formatted}${suffix}`;
+  if (signed && num > 0) return `+${formatted}${suffix}`;
+  return `${formatted}${suffix}`;
+}
+
+/**
+ * Format scalar macro money supply (major units) without fabricating "$" on multi-currency worlds.
+ * @param {number} moneySupply
+ * @param {string | null | undefined} [currencyCode]
+ * @param {{ multiCurrency?: boolean }} [options]
+ */
+export function formatMoneySupply(moneySupply, currencyCode = null, { multiCurrency = false } = {}) {
+  const ms = Number(moneySupply);
+  if (!Number.isFinite(ms)) return "—";
+  const scaled = Math.abs(ms) >= 1_000_000
+    ? `${(ms / 1_000_000).toFixed(2)}M`
+    : ms.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  const code = currencyCode ? String(currencyCode).trim().toUpperCase() : "";
+  if (code === "USD") return `$${scaled}`;
+  if (code) return `${scaled} ${code}`;
+  return multiCurrency ? `${scaled} (multi-currency)` : scaled;
+}
+
+/**
+ * Format per-currency ledger totals without mixing distinct currencies,
+ * falling back to `fallbackCents` in `fallbackCurrency` when no breakdown exists.
+ * @param {Record<string, number> | null | undefined} totalsByCurrency
+ * @param {number | null | undefined} [fallbackCents]
+ * @param {string | null | undefined} [fallbackCurrency]
+ */
+export function formatCurrencyTotals(totalsByCurrency, fallbackCents = 0, fallbackCurrency = "USD") {
+  if (totalsByCurrency && typeof totalsByCurrency === "object") {
+    const entries = Object.entries(totalsByCurrency)
+      .filter(([, value]) => Number.isFinite(Number(value)) && Math.trunc(Number(value)) !== 0)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length > 0) {
+      return entries.map(([code, cents]) => formatCurrencyCents(Number(cents), code)).join(" · ");
+    }
+  }
+  return formatCurrencyCents(fallbackCents, fallbackCurrency);
+}
+
 export function formatBpsPercent(bps, { signed = false } = {}) {
   const num = Number(bps || 0);
   if (!Number.isFinite(num)) return "0.0%";
   const pct = num / 100;
   const prefix = signed && pct > 0 ? "+" : "";
   return `${prefix}${pct.toFixed(1)}%`;
+}
+
+/**
+ * Render a bank's reserve ratio, matching OrganizationsWorkspace's zero-deposit handling.
+ * @param {{ reserve_ratio_bps?: number | null; deposits_cents?: number | null } | null | undefined} bank
+ */
+export function formatBankReserveRatio(bank) {
+  if (typeof bank?.deposits_cents === "number" && Number.isFinite(bank.deposits_cents) && bank.deposits_cents <= 0) {
+    return "No deposits";
+  }
+  if (typeof bank?.reserve_ratio_bps === "number" && Number.isFinite(bank.reserve_ratio_bps)) {
+    return formatBpsPercent(bank.reserve_ratio_bps);
+  }
+  return "—";
 }
 
 export function formatUnsealingCountdown(season) {
@@ -100,10 +180,9 @@ export function bankStressTone(stressLevel) {
   }
 }
 
-export function formatStoryCitations(story, runId) {
+export function formatStoryCitations(story) {
   const citations = story?.citations || {};
   const list = [];
-  const encodedRun = runId ? encodeURIComponent(String(runId)) : null;
   if (citations.message_id !== null && citations.message_id !== undefined) {
     const id = Number(citations.message_id);
     list.push({
@@ -111,7 +190,7 @@ export function formatStoryCitations(story, runId) {
       kind: "message",
       id,
       label: `MSG #${id}`,
-      href: encodedRun ? `/runs/${encodedRun}/investigations?kind=message&id=${id}` : null,
+      href: null,
     });
   }
   for (const rawEventId of (citations.event_ids || []).slice(0, 5)) {
@@ -121,7 +200,7 @@ export function formatStoryCitations(story, runId) {
       kind: "event",
       id,
       label: `EVT #${id}`,
-      href: encodedRun ? `/runs/${encodedRun}/investigations?kind=event&id=${id}` : null,
+      href: null,
     });
   }
   for (const rawTxnId of (citations.txn_ids || []).slice(0, 5)) {
@@ -131,9 +210,7 @@ export function formatStoryCitations(story, runId) {
       kind: "ledger_transaction",
       id,
       label: `TXN #${id}`,
-      href: encodedRun
-        ? `/runs/${encodedRun}/investigations?kind=ledger_transaction&id=${id}`
-        : null,
+      href: null,
     });
   }
   return list;

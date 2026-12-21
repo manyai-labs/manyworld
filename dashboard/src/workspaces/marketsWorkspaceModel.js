@@ -1,5 +1,5 @@
 const ORDER_FIELDS = [
-  "id", "tick", "agent_id", "actor_id", "firm_id", "side", "order_type", "qty",
+  "id", "tick", "agent_id", "actor_id", "firm_id", "firm_name", "side", "order_type", "qty",
   "qty_remaining", "limit_price_cents", "pair", "base_currency", "quote_currency",
   "limit_rate_ppm", "status",
 ];

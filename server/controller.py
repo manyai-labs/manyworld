@@ -374,7 +374,6 @@ class RunController:
             cleared = 0
             if active_tick is not None and int(active_tick) > int(self.store.tick):
                 cleared = self.world.gateway.clear_failed_active_tick_calls(int(active_tick))
-            self.world.last_pause_reason = None
             result = self._start_locked(max_ticks)
             return {
                 **result,

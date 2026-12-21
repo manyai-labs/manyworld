@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { workspaceApi } from "../app/api";
 import { useHostedSession } from "../app/hostedContext";
 import { useTheme } from "../ui/useTheme";
 import { useModalFocus } from "../components/useModalFocus";
+import { useWorkspaceOutletContext } from "../components/FreshnessBadge";
 import {
   CivilizationMap,
   type CivBuilding,
@@ -14,6 +15,7 @@ import {
   type CivCorridor,
 } from "../components/CivilizationMap";
 import { CitizenBiographyDrawer } from "../components/CitizenBiographyDrawer";
+import "../city/city-workspace.css";
 import "./living-civilization.css";
 
 type ModelTierRow = {
@@ -196,19 +198,67 @@ function normalizeTickCopy(text: string): string {
   return text.replace(/\bTick\s+(\d+)\b/g, "Day $1");
 }
 
-export function LivingCivilizationWorkspace() {
+function CityDetailPanel({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const ref = useModalFocus({ onEscape: onClose });
+  return (
+    <div className="city-panel-backdrop" onMouseDown={e => { if (e.currentTarget === e.target) onClose(); }}>
+      <section className="city-detail-panel" role="dialog" aria-modal="true" aria-label={title + " in City"} ref={ref} tabIndex={-1}>
+        <header className="city-panel-heading">
+          <div><p className="world-os-kicker">City details</p><h2>{title}</h2></div>
+          <button type="button" onClick={onClose}>Back to City · Esc</button>
+        </header>
+        {children}
+      </section>
+    </div>
+  );
+}
+
+export function LivingCivilizationWorkspace({
+  panel,
+  children,
+}: {
+  panel?: string;
+  children?: ReactNode;
+} = {}) {
   const { runId = "" } = useParams();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const hosted = Boolean(useHostedSession());
+  const { forkId } = useWorkspaceOutletContext();
   const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
 
   const [selectedCityId, setSelectedCityId] = useState<number>(1);
-  const [selectedCitizenId, setSelectedCitizenId] = useState<number | null>(null);
+  const [selectedCitizenId, setSelectedCitizenId] = useState<number | null>(() => {
+    const raw = searchParams.get("agent");
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  });
+
+  useEffect(() => {
+    const raw = searchParams.get("agent");
+    if (!raw) return;
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      setSelectedCitizenId(parsed);
+    }
+  }, [searchParams]);
+
+  const closeCitizenDrawer = () => {
+    setSelectedCitizenId(null);
+    if (searchParams.has("agent")) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("agent");
+      setSearchParams(next, { replace: true });
+    }
+  };
   const [activeTab, setActiveTab] = useState<TabKey>("comms");
   const [pulseFilter, setPulseFilter] = useState<"all" | "news" | "courts" | "laws">("all");
   const [commFilter, setCommFilter] = useState<"all" | "conversation" | "direct_message">("all");
   const [commQuery, setCommQuery] = useState("");
   const [spotlightConvId, setSpotlightConvId] = useState<string | null>(null);
+  const [locateCitizenId, setLocateCitizenId] = useState<number | null>(null);
   const [locateCitizenNonce, setLocateCitizenNonce] = useState(0);
   const [locateConvNonce, setLocateConvNonce] = useState(0);
   const [scrollToConvNonce, setScrollToConvNonce] = useState(0);
@@ -224,6 +274,7 @@ export function LivingCivilizationWorkspace() {
   const [forkNotice, setForkNotice] = useState<string | null>(null);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const [copiedPreset, setCopiedPreset] = useState<string | null>(null);
+  const [copyErrorPreset, setCopyErrorPreset] = useState<string | null>(null);
 
   const tabRefs = useRef<Record<TabKey, HTMLButtonElement | null>>({
     comms: null,
@@ -333,6 +384,13 @@ export function LivingCivilizationWorkspace() {
   const syncedTick = runStatus.data?.tick ?? data?.meta.tick ?? 0;
   const activePauseText = fmtPauseReason(runStatus.data?.pause_reason ?? data?.meta.pause_reason);
   const routedModels = data?.meta.routed_models || { local: "local", flash: "flash", premium: "premium" };
+  const duplicateTierModels = new Set([routedModels.local, routedModels.flash, routedModels.premium]).size < 3;
+  const tierDisplayName = (tier: string, fallback?: string) => {
+    const model = routedModels[tier] || fallback || tier;
+    if (!duplicateTierModels) return model;
+    const cap = tier.charAt(0).toUpperCase() + tier.slice(1);
+    return `${cap} · ${model}`;
+  };
 
   const effectiveCityId = useMemo(() => {
     if (!data?.cities.length) return 1;
@@ -345,9 +403,15 @@ export function LivingCivilizationWorkspace() {
   }, [pulseData?.communications, data?.active_conversations]);
 
   const mapConversations = useMemo<CivConversation[]>(() => {
-    if (data?.active_conversations?.length) return data.active_conversations;
-    return allComms.slice(0, 12);
-  }, [data?.active_conversations, allComms]);
+    const base = data?.active_conversations?.length
+      ? data.active_conversations
+      : allComms.slice(0, 12);
+    if (spotlightConvId && !base.some(c => c.id === spotlightConvId)) {
+      const selected = allComms.find(c => c.id === spotlightConvId);
+      if (selected) return [selected, ...base];
+    }
+    return base;
+  }, [data?.active_conversations, allComms, spotlightConvId]);
 
   const filteredComms = useMemo(() => {
     const q = commQuery.trim().toLowerCase();
@@ -391,11 +455,21 @@ export function LivingCivilizationWorkspace() {
   );
 
   const handleLocateCitizen = (agentId: number) => {
-    setSelectedCitizenId(agentId);
+    const citizen = data?.citizens.find(c => c.id === agentId);
+    if (citizen?.region_id != null && citizen.region_id !== selectedCityId) {
+      setSelectedCityId(citizen.region_id);
+    }
+    setLocateCitizenId(agentId);
     setLocateCitizenNonce(n => n + 1);
   };
 
   const handleLocateConversation = (conv: CivConversation) => {
+    const participantCityId = conv.participants
+      .map(p => data?.citizens.find(c => c.id === p.id)?.region_id)
+      .find((cid): cid is number => cid != null);
+    if (participantCityId != null && participantCityId !== selectedCityId) {
+      setSelectedCityId(participantCityId);
+    }
     setSpotlightConvId(conv.id);
     setLocateConvNonce(n => n + 1);
   };
@@ -425,9 +499,11 @@ export function LivingCivilizationWorkspace() {
   const effectiveRunId = runId || data?.meta.run_id || "run";
   const totalCommsCount = (data?.meta.total_conversations ?? 0) + (data?.meta.total_direct_messages ?? 0);
   const listedCount = data?.stock_market.filter(s => s.status === "listed").length ?? 0;
+  const closePanel = () => navigate(`/runs/${encodeURIComponent(effectiveRunId)}/civilization`, { flushSync: true });
 
   return (
     <div className="lc-workspace" role="region" aria-label="Living Civilization Observatory">
+      <div inert={panel ? true : undefined} aria-hidden={panel ? true : undefined}>
       {/* Slim Unified Vitals & Actions Strip (replaces bulky double header + 5 tall KPI cards!) */}
       <header className="lc-slim-bar">
         <div className="lc-slim-left">
@@ -452,7 +528,7 @@ export function LivingCivilizationWorkspace() {
               <strong>{data?.meta.firms_count ?? "—"}</strong> firms ({listedCount} IPO)
             </button>
             <button type="button" className="lc-vital-pill" onClick={() => { setActiveTab("pulse"); setPulseFilter("courts"); }}>
-              <strong>{data ? `${data.meta.open_court_cases}` : "—"}</strong> cases · <strong>{data?.meta.enacted_bills ?? "—"}</strong> bill
+              <strong>{data ? `${data.meta.open_court_cases}` : "—"}</strong> cases · <strong>{data?.meta.enacted_bills ?? "—"}</strong> enacted
             </button>
             <span className="lc-vital-pill lc-vital-pill--static">
               <strong>{data?.meta.total_spend_usd != null ? `$${data.meta.total_spend_usd.toFixed(2)}` : "—"}</strong> · {syncedTick}d
@@ -479,9 +555,6 @@ export function LivingCivilizationWorkspace() {
           >
             {theme === "dark" ? "Light Mode" : "Dark Mode"}
           </button>
-          <Link className="lc-chip-btn" to={`/runs/${encodeURIComponent(effectiveRunId)}/world`}>
-            Explore 3D <span aria-hidden="true">→</span>
-          </Link>
         </div>
       </header>
 
@@ -523,6 +596,7 @@ export function LivingCivilizationWorkspace() {
           selectedCityId={effectiveCityId}
           onSelectCity={setSelectedCityId}
           selectedCitizenId={selectedCitizenId}
+          locateCitizenId={locateCitizenId}
           onSelectCitizen={setSelectedCitizenId}
           spotlightConvId={spotlightConvId}
           onSpotlightConv={setSpotlightConvId}
@@ -827,7 +901,7 @@ export function LivingCivilizationWorkspace() {
                           <div className="lc-card-head">
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, color: "var(--ae-text-hi)" }}>
                               <span className="lc-swatch lc-swatch--circle" style={{ background: barCol }} aria-hidden="true" />
-                              {routedModels[row.tier] || row.label}
+                              {tierDisplayName(row.tier, row.label)}
                             </span>
                             <span className="lc-pill">{row.citizens_living} citizens</span>
                           </div>
@@ -836,7 +910,7 @@ export function LivingCivilizationWorkspace() {
                               <span>Avg Net Worth</span>
                               <strong className="lc-num">{fmtUsd(row.avg_net_worth_cents)}</strong>
                             </div>
-                            <div className="lc-meter" role="progressbar" aria-label={`${routedModels[row.tier] || row.tier} average net worth`} aria-valuenow={wealthPct} aria-valuemin={0} aria-valuemax={100}>
+                            <div className="lc-meter" role="progressbar" aria-label={`${tierDisplayName(row.tier)} average net worth`} aria-valuenow={wealthPct} aria-valuemin={0} aria-valuemax={100}>
                               <div className="lc-meter-fill" style={{ width: `${Math.max(4, wealthPct)}%`, background: barCol }} />
                             </div>
                           </div>
@@ -845,7 +919,7 @@ export function LivingCivilizationWorkspace() {
                               <span>Degrees Earned</span>
                               <strong className="lc-num">{row.degrees_earned} · {row.firms_founded} firms</strong>
                             </div>
-                            <div className="lc-meter" role="progressbar" aria-label={`${routedModels[row.tier] || row.tier} degrees earned`} aria-valuenow={degPct} aria-valuemin={0} aria-valuemax={100}>
+                            <div className="lc-meter" role="progressbar" aria-label={`${tierDisplayName(row.tier)} degrees earned`} aria-valuenow={degPct} aria-valuemin={0} aria-valuemax={100}>
                               <div className="lc-meter-fill" style={{ width: `${Math.max(4, degPct)}%`, background: barCol }} />
                             </div>
                           </div>
@@ -941,9 +1015,9 @@ export function LivingCivilizationWorkspace() {
                     onChange={e => setTierFilter(e.target.value as "all" | "local" | "flash" | "premium")}
                   >
                     <option value="all">All Models</option>
-                    <option value="local">{routedModels.local}</option>
-                    <option value="flash">{routedModels.flash}</option>
-                    <option value="premium">{routedModels.premium}</option>
+                    <option value="local">{tierDisplayName("local")}</option>
+                    <option value="flash">{tierDisplayName("flash")}</option>
+                    <option value="premium">{tierDisplayName("premium")}</option>
                   </select>
                   <select
                     className="lc-select"
@@ -1099,15 +1173,33 @@ export function LivingCivilizationWorkspace() {
                     <button
                       type="button"
                       className="lc-chip-btn"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(preset.cli_command).catch(() => undefined);
-                        setCopiedPreset(preset.id);
-                        window.setTimeout(() => setCopiedPreset(null), 2000);
+                      onClick={async () => {
+                        setCopyErrorPreset(null);
+                        try {
+                          if (!navigator.clipboard?.writeText) {
+                            throw new Error("Clipboard unavailable");
+                          }
+                          await navigator.clipboard.writeText(preset.cli_command);
+                          setCopiedPreset(preset.id);
+                          window.setTimeout(() => setCopiedPreset(cur => (cur === preset.id ? null : cur)), 2000);
+                        } catch {
+                          setCopiedPreset(null);
+                          setCopyErrorPreset(preset.id);
+                        }
                       }}
                     >
-                      {copiedPreset === preset.id ? "Copied CLI!" : "Copy Run Command"}
+                      {copiedPreset === preset.id
+                        ? "Copied CLI!"
+                        : copyErrorPreset === preset.id
+                          ? "Copy failed"
+                          : "Copy Run Command"}
                     </button>
                   </div>
+                  {copyErrorPreset === preset.id && (
+                    <p className="lc-card-meta" role="alert" style={{ marginTop: 4 }}>
+                      Clipboard unavailable — copy manually: <code className="lc-code-inline">{preset.cli_command}</code>
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -1121,11 +1213,16 @@ export function LivingCivilizationWorkspace() {
       {/* Slide-Over Citizen Biography Drawer */}
       <CitizenBiographyDrawer
         agentId={selectedCitizenId}
-        onClose={() => setSelectedCitizenId(null)}
+        onClose={closeCitizenDrawer}
         onLocateCitizen={handleLocateCitizen}
         onSelectCitizen={setSelectedCitizenId}
         routedModels={routedModels}
+        runId={effectiveRunId}
+        asOfTick={syncedTick}
+        fork={forkId ?? null}
       />
+      </div>
+      {panel && <CityDetailPanel title={panel} onClose={closePanel}>{children}</CityDetailPanel>}
     </div>
   );
 }

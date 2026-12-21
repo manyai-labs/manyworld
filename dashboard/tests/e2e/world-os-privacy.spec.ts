@@ -258,7 +258,7 @@ test("unauthorized private message requests stay 404 and never leak canaries", a
   const responsePromise = page.waitForResponse(response => (
     new URL(response.url()).pathname === "/api/v2/search"
   ));
-  await command.getByPlaceholder("Search routes, people, firms, events…").fill("Classified merger");
+  await command.getByPlaceholder("Search routes, people, businesses…").fill("Classified merger");
   const searchResponse = await responsePromise;
   expect(await searchResponse.text()).not.toContain(CANARY);
   await expect(command.getByText(/No route or authorized entity matches/)).toBeVisible();

@@ -40,7 +40,7 @@ cognition:
   duration_ticks: 3650
   stratify_cohorts: true
 
-politics:
+political_model:
   house_election_interval_ticks: 30
   executive_election_interval_ticks: 60
 
@@ -71,17 +71,18 @@ education:
       last_tick: 90
 
 llm:
-  concurrency: 8
-  max_in_flight: 8
+  concurrency: 20
+  max_in_flight: 20
   logical_deadline_s: 180
   provider_retries: 2
   institutional_role_purposes: true
-  decision_max_tokens: 6000
-  conversation_max_tokens: 1400
-  reporter_max_tokens: 2400
-  newsroom_max_tokens: 2000
-  persona_max_tokens: 1600
-  memory_max_tokens: 1400
+  background_flash_purposes: []
+  decision_max_tokens: 2400
+  conversation_max_tokens: 1000
+  reporter_max_tokens: 1800
+  newsroom_max_tokens: 1600
+  persona_max_tokens: 1200
+  memory_max_tokens: 1000
   require_preflight_live: false
   providers:
     venice:
@@ -89,6 +90,7 @@ llm:
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
+      concurrency: 10
       timeout_s: 60
       healthcheck_path: /models
       request_defaults:
@@ -102,20 +104,22 @@ llm:
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
+      concurrency: 10
       timeout_s: 60
       healthcheck_path: /models
       send_response_format: false
       request_defaults:
         stream: false
         temperature: 0.2
+        reasoning_effort: low
         venice_parameters:
           include_venice_system_prompt: false
-          disable_thinking: true
     venice_reasoning:
       kind: openai_compat
       base_url: https://api.venice.ai/api/v1
       api_key_env: VENICE_API_KEY
       prompt_cache_mode: provider_automatic
+      concurrency: 10
       timeout_s: 60
       healthcheck_path: /models
       request_defaults:

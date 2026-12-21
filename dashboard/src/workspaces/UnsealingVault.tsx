@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import { projectionApi } from "../app/api";
 import { projectionScopeParams, useObserverViewState } from "../app/observerViewState";
 import {
   accessBasisLabel,
-  causalReceiptHref,
   formatLedgerTotalsByCurrency,
   receiptStepKindLabel,
   unsealingVaultSummary,
@@ -120,7 +119,15 @@ export function UnsealingVault() {
       {query.isPending && <p role="status" className="unsealing-vault__notice">Inspecting sealed and unsealed communications…</p>}
       {query.isError && <p role="alert" className="world-os-error">{query.error.message}</p>}
 
-      {data && (
+      {data && !summary.enabled && (
+        <div className="unsealing-vault__notice">
+          <strong>Delayed unsealing is off for this run</strong> ({summary.sealedCount} private {summary.sealedCount === 1 ? "message" : "messages"} sealed).{" "}
+          Private messages remain strictly sealed to their sender, delivered recipients, and explicit legal disclosures.
+          Run <code>runs/flagship-unsealing.yaml</code> or set <code>communications.unseal_lag_ticks</code> to observe delayed unsealing.
+        </div>
+      )}
+
+      {data && summary.enabled && (
         <>
           <dl className="unsealing-vault__strip" aria-label="Unsealing Vault counts">
             <div className="unsealing-vault__metric unsealing-vault__metric--sealed">
@@ -141,13 +148,7 @@ export function UnsealingVault() {
             </div>
           </dl>
 
-          {!summary.enabled ? (
-            <div className="unsealing-vault__notice">
-              <strong>Delayed unsealing is off for this run.</strong>{" "}
-              Private messages remain strictly sealed to their sender, delivered recipients, and explicit legal disclosures.
-              Run <code>runs/flagship-unsealing.yaml</code> or set <code>communications.unseal_lag_ticks</code> to observe delayed unsealing.
-            </div>
-          ) : data.items.length === 0 ? (
+          {data.items.length === 0 ? (
             <div className="unsealing-vault__notice">
               <strong>{summary.countdownText}.</strong>{" "}
               {summary.sealedCount > 0
@@ -169,7 +170,6 @@ export function UnsealingVault() {
                   const recipientNames = dossier.recipients.length
                     ? dossier.recipients.map(r => `${r.name} (delivered Day ${r.delivery_tick}${r.read_tick !== null ? `, read Day ${r.read_tick}` : ""})`).join(", ")
                     : "Recorded delivery";
-                  const graphHref = causalReceiptHref(runId, dossier.id, observerState);
                   const ledgerSummary = formatLedgerTotalsByCurrency(
                     dossier.receipt.ledger_totals_by_currency,
                     dossier.receipt.ledger_total_cents,
@@ -229,13 +229,9 @@ export function UnsealingVault() {
                                 ? "Policy-filtered provenance chain (authority shown per link)"
                                 : "Delivered record; no downstream causal edges yet"}
                             </span>
-                            <Link
-                              className="unsealing-receipt__link"
-                              to={graphHref}
-                              aria-label={`Open causal graph for message #${dossier.id}`}
-                            >
-                              Open causal graph →
-                            </Link>
+                            <span className="unsealing-dossier__provenance">
+                              Causal receipt · MSG #{dossier.id}
+                            </span>
                           </footer>
                         </div>
                       </div>

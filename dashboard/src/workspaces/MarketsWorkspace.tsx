@@ -59,7 +59,9 @@ export function MarketsWorkspace() {
   const organizationUrl = (id: number) => organizationWorkspaceUrl(
     projection.runId, "firm", id, projection.observerState,
   ) || workspaceUrl(projection.runId, "organizations", projection.observerState);
-  const investigationUrl = (id: number) => workspaceUrl(projection.runId, "investigations", projection.observerState, { event: id });
+  const singleCurrency = (model.currencies as Array<{ code?: string }>).length === 1
+    ? String((model.currencies as Array<{ code?: string }>)[0]?.code || "")
+    : "";
   const orders = filterMarketRows(model.orders, filters) as MarketRow[];
   const fxOrders = filterMarketRows(model.fxOrders, filters) as MarketRow[];
   const filtering = Boolean(filters.side || filters.status);
@@ -120,6 +122,11 @@ export function MarketsWorkspace() {
       </article>}
 
       {view === "fx" && <div className="world-os-market-stack">
+        {singleCurrency && !fxOrders.length && !model.fxTrades.length && (
+          <p className="world-os-policy-note">
+            This world uses a single currency ({singleCurrency}). Foreign exchange order books activate in multi-currency runs.
+          </p>
+        )}
         <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">FX order book</p><h3>FX orders</h3></div></header>
           <WorkspaceTable caption="FX orders" rows={fxOrders}
             empty={filtering && model.fxOrders.length
@@ -151,7 +158,7 @@ export function MarketsWorkspace() {
         <WorkspaceTable caption="Circuit breaker events" rows={model.circuitBreakers as MarketRow[]} empty="No circuit-breaker event is committed at this tick."
           columns={[
             { key: "tick", label: "Tick", render: row => text(row.tick) },
-            { key: "kind", label: "Event", render: row => <Link to={investigationUrl(row.id)}>{text(row.kind, `Event ${row.id}`)}</Link> },
+            { key: "kind", label: "Event", render: row => text(row.kind, `Event ${row.id}`) },
             { key: "importance", label: "Importance", render: row => text(row.importance) },
           ]} />
       </article>}

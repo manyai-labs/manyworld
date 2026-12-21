@@ -263,7 +263,7 @@ export function PeopleWorkspace() {
   const { runId = "run", agentId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const [observerState] = useObserverViewState();
-  const { transport } = useWorkspaceOutletContext();
+  const { transport, isLivingCiv } = useWorkspaceOutletContext();
   const filter = searchParams.get("q") || "";
   const requestedProjectKind = searchParams.get("project_kind") || "all";
   const projectKind = PROJECT_KINDS.some(([value]) => value === requestedProjectKind)
@@ -437,6 +437,9 @@ export function PeopleWorkspace() {
     project?: string | null;
     organization?: string | null;
   }) => {
+    if (isLivingCiv) {
+      return `/runs/${encodeURIComponent(runId)}/civilization${agent != null ? `?agent=${encodeURIComponent(String(agent))}` : ""}`;
+    }
     const params = commonObserverParamsFromState(observerState);
     params.set("view", "atlas");
     if (project) {

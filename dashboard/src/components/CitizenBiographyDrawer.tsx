@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { workspaceApi } from "../app/api";
 import { useModalFocus } from "./useModalFocus";
+import { HouseholdFinances } from "../workspaces/HouseholdFinances";
 
 type CitizenBioResponse = {
   profile: {
@@ -74,12 +75,18 @@ export function CitizenBiographyDrawer({
   onLocateCitizen,
   onSelectCitizen,
   routedModels,
+  runId,
+  asOfTick,
+  fork,
 }: {
   agentId: number | null;
   onClose: () => void;
   onLocateCitizen?: (agentId: number) => void;
   onSelectCitizen?: (agentId: number) => void;
   routedModels?: Record<string, string>;
+  runId?: string;
+  asOfTick?: number;
+  fork?: string | null;
 }) {
   const headingRef = useRef<HTMLHeadingElement>(null);
   const dialogRef = useModalFocus({
@@ -184,6 +191,17 @@ export function CitizenBiographyDrawer({
                   </div>
                 </div>
               </div>
+
+              {/* Household Finances (local operator projection) */}
+              {runId && asOfTick !== undefined && (
+                <HouseholdFinances
+                  key={agentId}
+                  runId={runId}
+                  fork={fork ?? null}
+                  agentId={agentId}
+                  asOfTick={asOfTick}
+                />
+              )}
 
               {/* Persistent LifePlan (LOD Mind) */}
               <div>

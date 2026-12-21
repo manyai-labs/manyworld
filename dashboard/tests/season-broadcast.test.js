@@ -5,8 +5,12 @@ import test from "node:test";
 import {
   bankStressTone,
   buildDossierHtmlHref,
+  formatBankReserveRatio,
   formatBpsPercent,
   formatCents,
+  formatCurrencyCents,
+  formatCurrencyTotals,
+  formatMoneySupply,
   formatStoryCitations,
   formatUnsealingCountdown,
   normalizeSeasonBroadcast,
@@ -65,8 +69,28 @@ test("seasonBroadcastModel formats currency, bps, stress tones, weather, and cit
   assert.equal(formatCents(125050), "$1,250.50");
   assert.equal(formatCents(-500, { signed: true }), "-$5.00");
   assert.equal(formatCents(500, { signed: true }), "+$5.00");
+  assert.equal(formatCurrencyCents(125050), "$1,250.50");
+  assert.equal(formatCurrencyCents(125050, "NSD"), "1,250.50 NSD");
+  assert.equal(formatCurrencyCents(-500, "NSD", { signed: true }), "-5.00 NSD");
+  assert.equal(formatCurrencyCents(500, "NSD", { signed: true }), "+5.00 NSD");
+  assert.equal(formatCurrencyCents(125050, "USD"), "$1,250.50");
+  assert.equal(formatCurrencyCents(125050, null), "1,250.50");
+  assert.equal(formatCurrencyCents(-500, null, { signed: true }), "-5.00");
+  assert.equal(formatCurrencyCents(500, null, { signed: true }), "+5.00");
+  assert.equal(formatCurrencyTotals({ NSD: 18338821 }, 18338821, "USD"), "183,388.21 NSD");
+  assert.equal(formatCurrencyTotals({ USD: 5000, NSD: 12500 }, 17500, "USD"), "125.00 NSD · $50.00");
+  assert.equal(formatCurrencyTotals({}, 0, "NSD"), "0.00 NSD");
+  assert.equal(formatCurrencyTotals({}, 0, null), "0.00");
+  assert.equal(formatMoneySupply(9149124.52, "NSD"), "9.15M NSD");
+  assert.equal(formatMoneySupply(9149124.52, "USD"), "$9.15M");
+  assert.equal(formatMoneySupply(9149124.52, null, { multiCurrency: true }), "9.15M (multi-currency)");
+  assert.equal(formatMoneySupply(9149124.52, null), "9.15M");
   assert.equal(formatBpsPercent(2850), "28.5%");
   assert.equal(formatBpsPercent(1200, { signed: true }), "+12.0%");
+  assert.equal(formatBankReserveRatio({ reserve_ratio_bps: 5717, deposits_cents: 1000 }), "57.2%");
+  assert.equal(formatBankReserveRatio({ reserve_ratio_bps: null, deposits_cents: 0 }), "No deposits");
+  assert.equal(formatBankReserveRatio({ reserve_ratio_bps: 10000, deposits_cents: 0 }), "No deposits");
+  assert.equal(formatBankReserveRatio({ reserve_ratio_bps: null, deposits_cents: 500 }), "—");
   assert.equal(bankStressTone("healthy"), "pos");
   assert.equal(bankStressTone("strained"), "caution");
   assert.equal(bankStressTone("critical"), "neg");
@@ -83,19 +107,12 @@ test("seasonBroadcastModel formats currency, bps, stress tones, weather, and cit
 
   const cites = formatStoryCitations(
     { citations: { message_id: 7, event_ids: [14], txn_ids: [99] } },
-    "run-42",
   );
   assert.deepEqual(
     cites.map((c) => c.label),
     ["MSG #7", "EVT #14", "TXN #99"],
   );
-  assert.equal(cites[0].href, "/runs/run-42/investigations?kind=message&id=7");
-
-  const publicCites = formatStoryCitations(
-    { citations: { message_id: 7, event_ids: [14], txn_ids: [] } },
-    null,
-  );
-  assert.equal(publicCites[0].href, null);
+  assert.ok(cites.every((c) => c.href === null));
 });
 
 test("SeasonBroadcastView and HostedShell preserve cookie-free read-only spectator isolation", () => {

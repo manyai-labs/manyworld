@@ -3781,6 +3781,7 @@ def test_local_mode_probe_reports_non_hosted_v2_api(tmp_path):
         "hosted": False,
         "api_base": "/api/v2",
         "navigation": None,
+        "semantics_version": int(world.economy.engine_semantics_version),
     }
 
 

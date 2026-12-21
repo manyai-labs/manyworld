@@ -235,3 +235,171 @@ def test_overview_exposes_construction_progress_fields(tmp_path):
         assert proj["construction_progress"] == pytest.approx(0.5)
     finally:
         world.close()
+
+
+def test_clear_failed_calls_detaches_attempts_and_preserves_repaired_calls(tmp_path):
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9106)
+    try:
+        active_tick = int(store.tick) + 1
+        # 1) Repaired call: initial invalid_json attempt followed by a successful repair attempt.
+        repaired_id = store.insert(
+            "llm_calls", tick=active_tick, agent_id=1, role="citizen",
+            provider="venice", model="qwen-4-35b-a3b", purpose="decision",
+            cache_key="k-repaired", request_json="{}",
+            response_json=json.dumps({"text": '{"reasoning":"repaired","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        store.insert(
+            "llm_attempts", llm_call_id=repaired_id, tick=active_tick, agent_id=1,
+            role="citizen", purpose="decision", assigned_tier="local",
+            route_reason="tier", route_index=0, provider="venice", model="qwen-4-35b-a3b",
+            outcome="invalid_json", error_type="ContractError",
+        )
+        store.insert(
+            "llm_attempts", llm_call_id=repaired_id, tick=active_tick, agent_id=1,
+            role="citizen", purpose="decision", assigned_tier="local",
+            route_reason="tier", route_index=0, provider="venice", model="qwen-4-35b-a3b",
+            outcome="success",
+        )
+        # 2) Truly failed call with a linked invalid_json attempt (FK reference to llm_calls).
+        failed_id = store.insert(
+            "llm_calls", tick=active_tick, agent_id=2, role="citizen",
+            provider="venice", model="qwen-4-35b-a3b", purpose="decision",
+            cache_key="k-failed-fk", request_json="{}",
+            response_json=json.dumps({"text": "truncated {{{ not json"}),
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            created_at="2026-12-20T00:00:01+00:00",
+        )
+        failed_attempt_id = store.insert(
+            "llm_attempts", llm_call_id=failed_id, tick=active_tick, agent_id=2,
+            role="citizen", purpose="decision", assigned_tier="local",
+            route_reason="tier", route_index=0, provider="venice", model="qwen-4-35b-a3b",
+            outcome="invalid_json", error_type="ContractError",
+        )
+        store.commit()
+
+        cleared = world.gateway.clear_failed_active_tick_calls(active_tick)
+        assert cleared == 1
+        remaining_ids = [int(r["id"]) for r in store.query("SELECT id FROM llm_calls WHERE tick=?", (active_tick,))]
+        assert remaining_ids == [repaired_id]
+        # Attempt audit row is preserved with llm_call_id detached to NULL (no FK error).
+        detached = store.query_one("SELECT llm_call_id, outcome FROM llm_attempts WHERE id=?", (failed_attempt_id,))
+        assert detached is not None
+        assert detached["llm_call_id"] is None
+        assert detached["outcome"] == "invalid_json"
+    finally:
+        world.close()
+
+
+def test_sector_output_per_worker_clamps_zero_and_negative_to_one(tmp_path):
+    import copy
+    from run_config import load_config
+    from world.bootstrap import open_run
+
+    for raw_val in (0, -5):
+        sub = tmp_path / f"clamp_{raw_val}"
+        sub.mkdir()
+        cfg = copy.deepcopy(load_config("runs/founding-town.yaml"))
+        cfg["seed"] = 9107
+        cfg["population"]["size"] = 32
+        cfg["checkpoint_every"] = 0
+        cfg["external_gateway"]["public_join"]["passport_db_path"] = str(sub / "passports.db")
+        cfg.setdefault("firms", {})["sector_output_per_worker"] = {"food": raw_val}
+        store, world, _run_id = open_run(cfg, None, None, data_dir=sub)
+        try:
+            food_firms = store.query("SELECT product_json FROM firms WHERE sector='food'")
+            assert food_firms
+            for ff in food_firms:
+                assert int(json.loads(ff["product_json"])["output_per_worker"]) == 1
+        finally:
+            world.close()
+
+
+def test_citizen_bio_exact_participant_filter_and_bankrupt_firm_region(tmp_path):
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9108)
+    try:
+        # Citizen 1 has an older message; citizens 10 & 12 have 12 newer messages.
+        # Substring LIKE '%1%' would fill LIMIT 10 with collisions and hide citizen 1's message.
+        old_conv = store.insert(
+            "conversations", tick=1, participant_ids=json.dumps([1, 2]),
+            topic="Early Citizen 1 Exchange",
+        )
+        store.insert(
+            "messages", conv_id=old_conv, tick=1, agent_id=2, seq=0,
+            text="Hello Citizen 1, checking in.",
+        )
+        noise_conv = store.insert(
+            "conversations", tick=5, participant_ids=json.dumps([10, 12]),
+            topic="Unrelated 10-12 Chatter",
+        )
+        for seq in range(12):
+            store.insert(
+                "messages", conv_id=noise_conv, tick=5 + seq, agent_id=10, seq=seq,
+                text=f"Noise message {seq}",
+            )
+
+        # Add a second region and a bankrupt firm located in that second region.
+        second_region_id = store.insert(
+            "regions", region_key="eastport", name="Eastport", currency_code="NSD",
+            population_target=20, specialization_json="[]",
+            x=0.7, y=0.5, legal_ruleset="northstar-us-inspired-1.0", created_tick=0,
+        )
+        bankrupt_fid = store.scalar("SELECT id FROM firms ORDER BY id DESC LIMIT 1")
+        assert bankrupt_fid is not None
+        store.execute(
+            "UPDATE firms SET status='bankrupt', region_id=? WHERE id=?",
+            (int(second_region_id), int(bankrupt_fid)),
+        )
+        store.execute(
+            "UPDATE places SET active=0 WHERE owner_type='firm' AND owner_id=?",
+            (int(bankrupt_fid),),
+        )
+        store.commit()
+
+        client = TestClient(create_app(world, hosted_safe=False))
+        bio_resp = client.get("/api/v2/civilization/citizen/1")
+        assert bio_resp.status_code == 200, bio_resp.text
+        topics = [c["topic"] for c in bio_resp.json()["recent_conversations"]]
+        assert "Early Citizen 1 Exchange" in topics
+        assert "Unrelated 10-12 Chatter" not in topics
+
+        ov_resp = client.get("/api/v2/civilization/overview")
+        assert ov_resp.status_code == 200, ov_resp.text
+        bk_buildings = [b for b in ov_resp.json()["buildings"] if b["id"] == f"bankrupt:{int(bankrupt_fid)}"]
+        assert len(bk_buildings) == 1
+        assert bk_buildings[0]["region_id"] == int(second_region_id)
+    finally:
+        world.close()
+
+
+def test_retry_failed_preserves_pause_reason_when_start_admission_fails(tmp_path):
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9109)
+    try:
+        world.config.setdefault("participant_mode", {})["enabled"] = True
+        world.runtime.participant.enabled = True
+        world.last_pause_reason = "budget_exhausted"
+        client = TestClient(create_app(world, hosted_safe=False))
+        citizen_id = int(store.scalar("SELECT id FROM agents WHERE kind='citizen' AND alive=1 ORDER BY id LIMIT 1"))
+        # Take participant control of a living citizen so continuous _start_locked raises HTTP 409.
+        take_resp = client.post(
+            "/api/participant/control",
+            json={"agent_id": citizen_id, "expected_tick": int(store.tick)},
+        )
+        assert take_resp.status_code in (200, 201), take_resp.text
+
+        retry_resp = client.post("/api/run/retry-failed")
+        assert retry_resp.status_code == 409
+        assert world.last_pause_reason == "budget_exhausted"
+    finally:
+        world.close()
+
+
+def test_venice_profiles_override_political_model_election_intervals():
+    from run_config import load_config
+
+    for profile in ("runs/venice-multi-model.yaml", "runs/venice-deepseek-uncensored.yaml"):
+        cfg = load_config(profile)
+        assert cfg["political_model"]["house_election_interval_ticks"] == 30
+        assert cfg["political_model"]["executive_election_interval_ticks"] == 60
+        assert "politics" not in cfg

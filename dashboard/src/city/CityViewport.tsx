@@ -71,7 +71,6 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
     if(item.entityType==='place')scope.set('place',String(item.entityId));
     return `/runs/${encodeURIComponent(runId)}/${path}?${scope}`;
   };
-  const eventUrl=(id:number)=>{const q=new URLSearchParams();q.set('event',String(id));if(historical)q.set('tick',tick);if(params.get('fork'))q.set('fork',params.get('fork')!);return `/runs/${encodeURIComponent(runId)}/investigations?${q}`;};
   const failure=error||parsed.error||graphicsError;
   useEffect(()=>{scene.current?.allowPlayback(!failure&&!stale&&!loading);},[failure,stale,loading]);
   const persistCamera=()=>{const value=scene.current?.cameraState();if(value)cameraChangeRef.current(value);};
@@ -139,7 +138,7 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
           {historical&&<p className="city3d-note">Name, category and region metadata may reflect current records; this is not a complete historical reconstruction.</p>}
           <button onClick={focusSelection}>Focus camera</button>
           <Link className="city3d-evidence" to={evidenceUrl(selected)}>Open {selected.entityType==='agent'?'agent':selected.entityType==='firm'?'business':selected.entityType==='bank'?'bank':'place'} evidence ↗</Link>
-          {!!events.filter(e=>e.targets.includes(selected.key)).length&&<div className="city3d-outcomes"><h4>Committed outcomes at this tick</h4>{events.filter(e=>e.targets.includes(selected.key)).map(e=><Link key={e.id} to={eventUrl(e.id)}>{e.kind.replaceAll('_',' ')} · #{e.id}</Link>)}</div>}
+          {!!events.filter(e=>e.targets.includes(selected.key)).length&&<div className="city3d-outcomes"><h4>Committed outcomes at this tick</h4>{events.filter(e=>e.targets.includes(selected.key)).map(e=><span key={e.id}>{e.kind.replaceAll('_',' ')} · #{e.id}</span>)}</div>}
         </>:<><h3>Follow a citizen.<br/>Inspect a business.</h3><p>Select a building or choose an entity below. Every selection leads back to the simulation’s records.</p></>}
         <label className="city3d-list-label" htmlFor="city-entity-select">Entities · {visible.length}</label>
         <select id="city-entity-select" size={7} value={selected?.key||''} onChange={e=>pickRef.current(e.target.value)}>

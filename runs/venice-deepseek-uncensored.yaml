@@ -36,7 +36,7 @@ lod_minds:
 cognition:
   duration_ticks: 3650
 
-politics:
+political_model:
   house_election_interval_ticks: 30
   executive_election_interval_ticks: 60
 

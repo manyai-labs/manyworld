@@ -47,6 +47,11 @@ SALIENT_EVENT_KINDS: frozenset[str] = frozenset({
     "compute_plan_purchased",
     "legislation_enacted",
     "bill_enacted",
+    "bill_introduced",
+    "policy_rule_effective",
+    "circuit_breaker",
+    "legal_decision_enforced",
+    "legal_precedent_established",
     "election_result",
     "policy_rate_changed",
     "shock",
@@ -614,14 +619,42 @@ def _story_impact_score(
     )
 
 
+def _format_currency_totals_text(
+    totals_by_currency: dict[str, int] | None,
+    fallback_cents: int = 0,
+) -> str:
+    if isinstance(totals_by_currency, dict):
+        parts: list[str] = []
+        for raw_code in sorted(totals_by_currency):
+            cents = int(totals_by_currency[raw_code] or 0)
+            if cents == 0:
+                continue
+            code = str(raw_code or "").upper()
+            amt = f"{abs(cents) / 100:,.2f}"
+            sign = "-" if cents < 0 else ""
+            if code == "USD":
+                parts.append(f"{sign}${amt}")
+            elif code:
+                parts.append(f"{sign}{amt} {code}")
+            else:
+                parts.append(f"{sign}{amt}")
+        if parts:
+            return " · ".join(parts)
+    cents = int(fallback_cents or 0)
+    sign = "-" if cents < 0 else ""
+    return f"{sign}{abs(cents) / 100:,.2f}"
+
+
 def _agent_primary_currency(store: _ReadOnlyStore, actor_id: int) -> str:
+    if "currency_code" not in _table_columns(store, "accounts"):
+        return "USD"
     cur = store.scalar(
         "SELECT currency_code FROM accounts "
         "WHERE owner_type='agent' AND owner_id=? AND kind='checking' ORDER BY id LIMIT 1",
         (int(actor_id),),
         default=None,
     )
-    return str(cur or "USD")
+    return str(cur or "USD").upper()
 
 
 def _agent_cash_at_tick(
@@ -682,6 +715,8 @@ def _build_external_leaderboard(
         "ORDER BY c.id",
         (int(as_of_tick),),
     )
+    acct_cols = _table_columns(store, "accounts")
+    has_acct_currency = "currency_code" in acct_cols
     entries: list[dict[str, Any]] = []
     for row in rows:
         actor_id = int(row["actor_id"])
@@ -750,18 +785,33 @@ def _build_external_leaderboard(
         final_nw = checking + savings + fx + equity - debt
         delta_nw = final_nw - initial_nw
 
-        compute_spend = int(
-            store.scalar(
-                "SELECT COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) "
-                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
-                "WHERE a.owner_type='agent' AND a.owner_id=? AND le.tick <= ? "
-                "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
-                "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?))",
-                (actor_id, int(as_of_tick), SYS_COMPUTE, SYS_EDUCATION),
-                default=0,
+        if has_acct_currency:
+            compute_spend = int(
+                store.scalar(
+                    "SELECT COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) "
+                    "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                    "WHERE a.owner_type='agent' AND a.owner_id=? "
+                    "AND UPPER(COALESCE(a.currency_code, 'USD'))=? AND le.tick <= ? "
+                    "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
+                    "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?))",
+                    (actor_id, primary_currency, int(as_of_tick), SYS_COMPUTE, SYS_EDUCATION),
+                    default=0,
+                )
+                or 0
             )
-            or 0
-        )
+        else:
+            compute_spend = int(
+                store.scalar(
+                    "SELECT COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) "
+                    "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                    "WHERE a.owner_type='agent' AND a.owner_id=? AND le.tick <= ? "
+                    "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
+                    "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?))",
+                    (actor_id, int(as_of_tick), SYS_COMPUTE, SYS_EDUCATION),
+                    default=0,
+                )
+                or 0
+            )
         skill_xp = 0
         if _table_exists(store, "agent_skills"):
             skill_xp = int(
@@ -836,6 +886,166 @@ def _build_external_leaderboard(
     return ranked
 
 
+def _sealed_private_total(comm_summary: dict[str, Any]) -> int:
+    if "sealed_private_total" in comm_summary:
+        return int(comm_summary.get("sealed_private_total") or 0)
+    return int(comm_summary.get("private_total") or 0)
+
+
+def _build_citizen_standings(
+    store: _ReadOnlyStore,
+    *,
+    as_of_tick: int,
+    committed_tick: int,
+    reconciled: bool,
+    limit: int = 15,
+) -> list[dict[str, Any]]:
+    """Build deterministic top-citizen cash standings from historical-safe ledger entries."""
+    if not _table_exists(store, "agents") or not _table_exists(store, "ledger_entries"):
+        return []
+    tick = int(as_of_tick)
+    is_historical = tick < int(committed_tick)
+    cols = _table_columns(store, "agents")
+    select_occ = "occupation" if "occupation" in cols else "NULL AS occupation"
+    select_role = "role" if "role" in cols else "NULL AS role"
+    select_kind = "kind" if "kind" in cols else "'citizen' AS kind"
+    select_tier = "model_tier" if "model_tier" in cols else "'local' AS model_tier"
+    if "died_tick" in cols and "alive" in cols:
+        alive_filter = "arrived_tick <= ? AND ((died_tick IS NULL AND alive = 1) OR died_tick > ?)"
+        agent_params: tuple[Any, ...] = (tick, tick)
+    elif "died_tick" in cols:
+        alive_filter = "arrived_tick <= ? AND (died_tick IS NULL OR died_tick > ?)"
+        agent_params = (tick, tick)
+    else:
+        alive_filter = "alive = 1 AND arrived_tick <= ?"
+        agent_params = (tick,)
+    kind_filter = " AND kind = 'citizen'" if "kind" in cols else ""
+    agent_rows = store.query(
+        f"SELECT id, name, {select_occ}, {select_role}, {select_kind}, arrived_tick, {select_tier} "
+        f"FROM agents WHERE {alive_filter}{kind_filter} ORDER BY id",
+        agent_params,
+    )
+    if not agent_rows and kind_filter:
+        agent_rows = store.query(
+            f"SELECT id, name, {select_occ}, {select_role}, {select_kind}, arrived_tick, {select_tier} "
+            f"FROM agents WHERE {alive_filter} ORDER BY id",
+            agent_params,
+        )
+    if not agent_rows:
+        return []
+
+    acct_cols = _table_columns(store, "accounts")
+    has_acct_currency = "currency_code" in acct_cols
+    select_currency = "a.currency_code" if has_acct_currency else "'USD' AS currency_code"
+    group_currency = ", a.currency_code" if has_acct_currency else ""
+    account_currency_by_agent: dict[int, str] = {}
+    if has_acct_currency:
+        for arow in store.query(
+            "SELECT owner_id AS agent_id, currency_code FROM accounts "
+            "WHERE owner_type = 'agent' AND kind IN ('checking', 'savings', 'fx') "
+            "AND currency_code IS NOT NULL "
+            "ORDER BY CASE WHEN kind = 'checking' THEN 0 ELSE 1 END, id ASC"
+        ):
+            aid = int(arow["agent_id"])
+            if aid not in account_currency_by_agent and arow["currency_code"]:
+                account_currency_by_agent[aid] = str(arow["currency_code"]).upper()
+    default_currency: str | None = "USD"
+    if _table_exists(store, "banks") and "currency_code" in _table_columns(store, "banks"):
+        bank_currencies = {
+            str(r["currency_code"]).upper()
+            for r in store.query("SELECT DISTINCT currency_code FROM banks WHERE currency_code IS NOT NULL")
+            if r["currency_code"]
+        }
+        if len(bank_currencies) == 1:
+            default_currency = next(iter(bank_currencies))
+        elif len(bank_currencies) > 1:
+            default_currency = None
+
+    cash_by_agent: dict[int, tuple[int, str]] = {}
+    best_rank_by_agent: dict[int, tuple[int, int, str]] = {}
+    for row in store.query(
+        f"SELECT a.owner_id AS agent_id, {select_currency}, "
+        "COALESCE(SUM(le.delta_cents), 0) AS cash_cents, "
+        "MAX(CASE WHEN a.kind = 'checking' THEN 1 ELSE 0 END) AS has_checking "
+        "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+        "WHERE a.owner_type = 'agent' AND a.kind IN ('checking', 'savings', 'fx') "
+        f"AND le.tick <= ? GROUP BY a.owner_id{group_currency}",
+        (tick,),
+    ):
+        aid = int(row["agent_id"])
+        cur = str(row["currency_code"] or default_currency or "USD").upper()
+        cash = int(row["cash_cents"] or 0)
+        key = (int(row["has_checking"] or 0), abs(cash), cur)
+        prev = best_rank_by_agent.get(aid)
+        if prev is None or (key[0], key[1]) > (prev[0], prev[1]) or (
+            (key[0], key[1]) == (prev[0], prev[1]) and key[2] < prev[2]
+        ):
+            best_rank_by_agent[aid] = key
+            cash_by_agent[aid] = (cash, cur)
+
+    entries: list[dict[str, Any]] = []
+    for row in agent_rows:
+        aid = int(row["id"])
+        fallback_cur = account_currency_by_agent.get(aid, default_currency)
+        cash, cur = cash_by_agent.get(aid, (0, fallback_cur))
+        arrived = int(row["arrived_tick"] or 0)
+        occ = str(row["occupation"] or row["role"] or row["kind"] or "citizen")
+        entries.append({
+            "actor_id": aid,
+            "display_name": str(row["name"] or f"Citizen {aid}"),
+            "occupation": occ,
+            "alive": True,
+            "survival_days": max(0, tick - arrived),
+            "cash_cents": cash,
+            "currency_code": cur,
+            "compute_tier": None if is_historical else str(row["model_tier"] or "local"),
+            "audit_status": "verified" if reconciled else "unreconciled",
+        })
+    entries.sort(
+        key=lambda e: (
+            -int(e["cash_cents"]),
+            str(e["display_name"]),
+            int(e["actor_id"]),
+        )
+    )
+    return [
+        {"rank": idx, **entry}
+        for idx, entry in enumerate(entries[: max(1, int(limit))], start=1)
+    ]
+
+
+def _build_press_dispatches(
+    store: _ReadOnlyStore,
+    *,
+    as_of_tick: int,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Return latest published public newsroom dispatches as of `as_of_tick`."""
+    if not _table_exists(store, "news_articles"):
+        return []
+    cols = _table_columns(store, "news_articles")
+    select_outlet = "outlet_name" if "outlet_name" in cols else "'Newsroom' AS outlet_name"
+    select_tone = "tone" if "tone" in cols else "NULL AS tone"
+    rows = store.query(
+        f"SELECT id, tick, {select_outlet}, headline, body, {select_tone} "
+        "FROM news_articles WHERE tick <= ? ORDER BY tick DESC, id DESC LIMIT ?",
+        (int(as_of_tick), max(1, min(20, int(limit)))),
+    )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        raw_body = " ".join(str(row["body"] or "").split())
+        summary = (raw_body[:260].rstrip() + "…") if len(raw_body) > 260 else raw_body
+        out.append({
+            "id": int(row["id"]),
+            "tick": int(row["tick"]),
+            "outlet_name": str(row["outlet_name"] or "Newsroom"),
+            "headline": str(row["headline"] or f"Dispatch #{row['id']}"),
+            "summary": summary,
+            "tone": float(row["tone"]) if row["tone"] is not None else None,
+        })
+    return out
+
+
 def _build_macro_weather(
     store: _ReadOnlyStore,
     *,
@@ -891,12 +1101,14 @@ def _build_macro_weather(
         firms_bankrupt = int(
             store.scalar("SELECT COUNT(*) FROM firms WHERE status = 'bankrupt'", default=0) or 0
         )
+    acct_cols = _table_columns(store, "accounts")
     banks_out: list[dict[str, Any]] = []
     if _table_exists(store, "banks"):
         bank_cols = _table_columns(store, "banks")
         select_failed = ", failed_tick" if "failed_tick" in bank_cols else ", NULL AS failed_tick"
+        select_currency = ", currency_code" if "currency_code" in bank_cols else ", NULL AS currency_code"
         for row in store.query(
-            f"SELECT id, name, status, reserve_account_id{select_failed} FROM banks ORDER BY id"
+            f"SELECT id, name, status, reserve_account_id{select_failed}{select_currency} FROM banks ORDER BY id"
         ):
             bank_id = int(row["id"])
             failed_tick = row["failed_tick"]
@@ -908,11 +1120,20 @@ def _build_macro_weather(
                 )
             else:
                 status = str(row["status"] or "open")
+            reserve_account_id = int(row["reserve_account_id"])
+            raw_bank_currency = row["currency_code"]
+            if not raw_bank_currency and "currency_code" in acct_cols:
+                raw_bank_currency = store.scalar(
+                    "SELECT currency_code FROM accounts WHERE id=?",
+                    (reserve_account_id,),
+                    default=None,
+                )
+            bank_currency = str(raw_bank_currency or "USD").upper()
             reserves = int(
                 store.scalar(
                     "SELECT COALESCE(SUM(delta_cents), 0) FROM ledger_entries "
                     "WHERE account_id=? AND tick<=?",
-                    (int(row["reserve_account_id"]), int(as_of_tick)),
+                    (reserve_account_id, int(as_of_tick)),
                     default=0,
                 )
                 or 0
@@ -927,12 +1148,12 @@ def _build_macro_weather(
                 )
                 or 0
             )
-            ratio_bps = (reserves * 10_000) // deposits if deposits > 0 else 10_000
+            ratio_bps: int | None = (reserves * 10_000) // deposits if deposits > 0 else None
             if status != "open":
                 stress = "failed"
-            elif ratio_bps < 1200:
+            elif ratio_bps is not None and ratio_bps < 1200:
                 stress = "critical"
-            elif ratio_bps < 2200:
+            elif ratio_bps is not None and ratio_bps < 2200:
                 stress = "strained"
             else:
                 stress = "healthy"
@@ -940,6 +1161,7 @@ def _build_macro_weather(
                 "id": bank_id,
                 "name": str(row["name"] or f"Bank {bank_id}"),
                 "status": status,
+                "currency_code": bank_currency,
                 "reserves_cents": reserves,
                 "deposits_cents": deposits,
                 "reserve_ratio_bps": ratio_bps,
@@ -971,6 +1193,22 @@ def _build_macro_weather(
         )
         or 0
     )
+    recent_ledger_volume_by_currency: dict[str, int] = {}
+    if "currency_code" in acct_cols:
+        for row in store.query(
+            "SELECT a.currency_code, "
+            "COALESCE(SUM(CASE WHEN le.delta_cents > 0 THEN le.delta_cents ELSE 0 END), 0) AS vol "
+            "FROM ledger_entries le JOIN accounts a ON a.id=le.account_id "
+            "WHERE le.tick=? AND NOT (a.owner_type='bank' AND a.kind='reserve') "
+            "GROUP BY a.currency_code",
+            (int(as_of_tick),),
+        ):
+            vol = int(row["vol"] or 0)
+            if vol > 0:
+                code = str(row["currency_code"] or "USD").upper()
+                recent_ledger_volume_by_currency[code] = recent_ledger_volume_by_currency.get(code, 0) + vol
+    elif recent_ledger_volume_cents > 0:
+        recent_ledger_volume_by_currency["USD"] = recent_ledger_volume_cents
 
     metrics_snapshot: dict[str, float] = {}
     if _table_exists(store, "metrics"):
@@ -999,9 +1237,10 @@ def _build_macro_weather(
         "firms_bankrupt": firms_bankrupt,
         "banks": banks_out,
         "compute_tiers": compute_tiers,
-        "sealed_private_pulses": int(comm_summary.get("sealed_private_total", 0)),
+        "sealed_private_pulses": _sealed_private_total(comm_summary),
         "unsealed_dossiers_available": int(comm_summary.get("unsealed_total", 0)),
         "recent_ledger_volume_cents": recent_ledger_volume_cents,
+        "recent_ledger_volume_by_currency": recent_ledger_volume_by_currency,
         "metrics": metrics_snapshot,
         "ledger_reconciled": reconciled,
     }
@@ -1088,6 +1327,10 @@ def build_daily_dossier(
                     else "Citizen"
                 )
                 subject = str(authorized.get("subject") or f"Message #{msg_id}")
+                flow_text = _format_currency_totals_text(
+                    impact["ledger_totals_by_currency"],
+                    impact["ledger_flow_cents"],
+                )
                 stories.append({
                     "story_id": f"unsealed-message:{msg_id}",
                     "story_kind": "unsealed_message",
@@ -1095,7 +1338,7 @@ def build_daily_dossier(
                     "summary": (
                         f"{sender_name} sent private message #{msg_id} on Day {int(row['created_tick'])} "
                         f"(unsealed Day {unsealed_tick}); verified {impact['edge_count']} causal link(s) "
-                        f"and {impact['ledger_flow_cents'] / 100:,.2f} downstream ledger flow."
+                        f"and {flow_text} downstream ledger flow."
                     ),
                     "tick": unsealed_tick,
                     "created_tick": int(row["created_tick"]),
@@ -1230,13 +1473,14 @@ def build_daily_dossier(
             else ""
         )
 
+        sealed_total = _sealed_private_total(comm_summary)
         if top_stories:
             lead = top_stories[0]
             headline = f"Day {tick} Dossier — {lead['title']}"
-        elif int(comm_summary.get("sealed_private_total", 0)) > 0:
+        elif sealed_total > 0:
             next_tick = comm_summary.get("next_unseal_tick")
             headline = (
-                f"Day {tick} Dossier — {comm_summary['sealed_private_total']} private backchannel(s) sealed"
+                f"Day {tick} Dossier — {sealed_total} private backchannel(s) sealed"
                 + (f" until Day {next_tick}" if next_tick is not None else "")
             )
         else:
@@ -1248,7 +1492,7 @@ def build_daily_dossier(
             "tick": tick,
             "unsealing_enabled": bool(lag is not None),
             "unseal_lag_ticks": lag,
-            "sealed_private_total": int(comm_summary.get("sealed_private_total", 0)),
+            "sealed_private_total": sealed_total,
             "unsealed_total": int(comm_summary.get("unsealed_total", 0)),
             "next_unseal_tick": comm_summary.get("next_unseal_tick"),
             "canonical_hash": canonical_hash,
@@ -1270,7 +1514,12 @@ def render_dossier_html(dossier: dict[str, Any]) -> str:
     tick = int(dossier.get("tick") or 0)
     lag = dossier.get("unseal_lag_ticks")
     lag_text = f"{int(lag)} ticks" if lag is not None else "disabled"
-    canonical_hash = escape(str(dossier.get("canonical_hash") or "n/a"), quote=True)
+    raw_canonical = str(dossier.get("canonical_hash") or "").strip()
+    canonical_span = (
+        f"<span>canonical_hash={escape(raw_canonical[:16], quote=True)}</span>"
+        if raw_canonical
+        else ""
+    )
     dossier_sha = escape(str(dossier.get("dossier_sha256") or ""), quote=True)
     headline = escape(str(dossier.get("headline") or f"Day {tick} Dossier"), quote=True)
     authorities = ", ".join(escape(str(a), quote=True) for a in (dossier.get("authority_labels") or [])) or "engine"
@@ -1349,7 +1598,7 @@ def render_dossier_html(dossier: dict[str, Any]) -> str:
         f"<span>tick={tick}</span>"
         f"<span>unseal_lag={escape(lag_text, quote=True)}</span>"
         f"<span>authorities={authorities}</span>"
-        f"<span>canonical_hash={canonical_hash[:16]}</span>"
+        f"{canonical_span}"
         f"<span>dossier_sha256={dossier_sha[:16]}</span>"
         "</div>"
         f"{body_html}"
@@ -1421,6 +1670,18 @@ def build_season_broadcast(
         ticks_until = (
             max(0, int(next_unseal) - tick) if next_unseal is not None else None
         )
+        citizen_standings = _build_citizen_standings(
+            store,
+            as_of_tick=tick,
+            committed_tick=committed_tick,
+            reconciled=reconciled,
+            limit=min(15, leaderboard_limit),
+        )
+        press_dispatches = _build_press_dispatches(
+            store,
+            as_of_tick=tick,
+            limit=6,
+        )
         return {
             "schema": SEASON_BROADCAST_SCHEMA,
             "season": {
@@ -1431,7 +1692,7 @@ def build_season_broadcast(
                 "committed_tick": committed_tick,
                 "unsealing_enabled": bool(lag is not None),
                 "unseal_lag_ticks": lag,
-                "sealed_private_total": int(comm_summary.get("sealed_private_total", 0)),
+                "sealed_private_total": _sealed_private_total(comm_summary),
                 "unsealed_total": int(comm_summary.get("unsealed_total", 0)),
                 "next_unseal_tick": next_unseal,
                 "ticks_until_next_unseal": ticks_until,
@@ -1440,9 +1701,11 @@ def build_season_broadcast(
             },
             "macro_weather": weather,
             "dossier": dossier,
+            "press_dispatches": press_dispatches,
             "leaderboard": leaderboard,
             "leaderboard_scope": leaderboard_scope,
             "leaderboard_omitted_reason": leaderboard_omitted_reason,
+            "citizen_standings": citizen_standings,
         }
     finally:
         if should_close:

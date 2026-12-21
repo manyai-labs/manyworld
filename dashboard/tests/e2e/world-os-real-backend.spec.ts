@@ -14,11 +14,18 @@ test.describe('provider-free real backend City smoke',()=>{
     const activity=await(await request.get('/api/v2/city/activity')).json();
     await expect(page.getByLabel('Day activity totals')).toContainText(`${activity.data.total.toLocaleString()} events`);
     if(process.env.AE_CAPTURE_CITY) await page.screenshot({path:'../docs/research/assets/city-unified-atlas.png'});
-    for(const label of ['Economy','People','Businesses & banks','Markets','Law & civic life','Conversations & news','Evidence']){
+    for(const [label,dialogTitle] of [
+      ['People','People'],
+      ['Businesses & banks','Businesses & banks'],
+      ['Markets','Markets'],
+      ['Law & civic life','Law & civic life'],
+      ['Conversations & news','Conversations & news'],
+      ['Multiverse','Multiverse'],
+      ['Season','Season Broadcast'],
+    ]){
       await page.getByRole('link',{name:label,exact:true}).click();
-      const panel=page.getByRole('dialog',{name:label+' in City'});
+      const panel=page.getByRole('dialog',{name:dialogTitle+' in City'});
       await expect(panel).toBeVisible();
-      // The causal graph exposes its current zoom as a live status readout.
       // Wait for actual workspace and nested loaders, not every status region.
       await expect(panel.locator('.world-os-loading')).toHaveCount(0,{timeout:15000});
       await expect(panel.getByRole('alert')).toHaveCount(0);
@@ -27,7 +34,8 @@ test.describe('provider-free real backend City smoke',()=>{
     }
     await page.getByRole('button',{name:'Inspect this day'}).click();
     await expect(page.getByRole('group',{name:'Simulation clock'})).toHaveCount(0);
-    await page.getByRole('link',{name:'Economy',exact:true}).click();
+    await page.locator('.city-tools-menu summary').click();
+    await page.getByRole('link',{name:'Oracle & diagnostics',exact:true}).click();
     await expect(page.getByRole('dialog')).toContainText('hidden while inspecting');
     await page.keyboard.press('Escape');
     await page.setViewportSize({width:390,height:844});

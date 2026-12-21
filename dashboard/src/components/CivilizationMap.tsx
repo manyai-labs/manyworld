@@ -345,6 +345,7 @@ export function CivilizationMap({
   selectedCityId,
   onSelectCity,
   selectedCitizenId,
+  locateCitizenId,
   onSelectCitizen,
   spotlightConvId,
   onSpotlightConv,
@@ -362,6 +363,7 @@ export function CivilizationMap({
   selectedCityId: number;
   onSelectCity: (cityId: number) => void;
   selectedCitizenId: number | null;
+  locateCitizenId?: number | null;
   onSelectCitizen: (agentId: number) => void;
   spotlightConvId: string | null;
   onSpotlightConv: (convId: string | null) => void;
@@ -565,15 +567,16 @@ export function CivilizationMap({
 
   // Locate citizen camera centering (clamped neatly inside bounds)
   useEffect(() => {
-    if (!locateCitizenNonce || selectedCitizenId == null) return;
-    const pt = frameByCitizenId.get(selectedCitizenId);
+    const targetId = locateCitizenId ?? selectedCitizenId;
+    if (!locateCitizenNonce || targetId == null) return;
+    const pt = frameByCitizenId.get(targetId);
     if (!pt) return;
     setViewMode("city");
     const targetZoom = Math.max(zoom, 1.3);
     setZoom(targetZoom);
     setPan(clampPan((MAP_VIEW_W / 2 - pt.x) * targetZoom, (MAP_VIEW_H / 2 - pt.y) * targetZoom, targetZoom));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locateCitizenNonce, selectedCitizenId]);
+  }, [locateCitizenNonce, locateCitizenId, selectedCitizenId, selectedCityId]);
 
   // Spotlight conversation camera centering (gentle zoom, never clips the island edge)
   useEffect(() => {
@@ -591,7 +594,7 @@ export function CivilizationMap({
     setZoom(targetZoom);
     setPan(clampPan((MAP_VIEW_W / 2 - anchor.x) * targetZoom, (MAP_VIEW_H / 2 - anchor.y) * targetZoom, targetZoom));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locateConvNonce, spotlightConvId]);
+  }, [locateConvNonce, spotlightConvId, selectedCityId, pinnedConv?.id]);
 
   const resetCamera = useCallback(() => {
     setZoom(1.0);
@@ -700,6 +703,10 @@ export function CivilizationMap({
   const localModel = routedModels?.local || "local";
   const flashModel = routedModels?.flash || "flash";
   const premiumModel = routedModels?.premium || "premium";
+  const duplicateTierModels = new Set([localModel, flashModel, premiumModel]).size < 3;
+  const localLabel = duplicateTierModels ? `Local · ${localModel}` : localModel;
+  const flashLabel = duplicateTierModels ? `Flash · ${flashModel}` : flashModel;
+  const premiumLabel = duplicateTierModels ? `Premium · ${premiumModel}` : premiumModel;
 
   const g0 = grid.project(grid.minX, grid.minY);
   const g1 = grid.project(grid.maxX, grid.minY);
@@ -1581,15 +1588,15 @@ export function CivilizationMap({
         <div className="lc-legend" role="group" aria-label="Model tier legend">
           <span className="lc-legend-item">
             <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("local", theme) }} aria-hidden="true" />
-            {localModel}
+            {localLabel}
           </span>
           <span className="lc-legend-item">
             <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("flash", theme) }} aria-hidden="true" />
-            {flashModel}
+            {flashLabel}
           </span>
           <span className="lc-legend-item">
             <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("premium", theme) }} aria-hidden="true" />
-            {premiumModel}
+            {premiumLabel}
           </span>
         </div>
         <span>Drag or Arrow keys to pan · Scroll to zoom · Click a citizen or building</span>

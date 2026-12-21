@@ -46,14 +46,18 @@ def _firm_status(row: dict[str, Any], as_of_tick: int) -> str:
     return "private"
 
 
+def _chunks(items: list[Any], size: int = 500):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
 def _balances_as_of(store, account_ids, as_of_tick: int) -> dict[int, int]:
     relevant = sorted({int(account_id) for account_id in account_ids
                        if account_id is not None})
     if not relevant:
         return {}
     balances: dict[int, int] = {}
-    for start in range(0, len(relevant), 500):
-        chunk = relevant[start:start + 500]
+    for chunk in _chunks(relevant, 500):
         placeholders = ",".join("?" for _ in chunk)
         balances.update({
             int(row["account_id"]): int(row["balance"])
@@ -112,6 +116,23 @@ def _firms_as_of(store, as_of_tick: int) -> list[dict[str, Any]]:
     }
     balances = _balances_as_of(
         store, (row.get("account_id") for row in rows), as_of_tick)
+    last_prices: dict[int, int] = {}
+    if rows and store.query_one(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='trades'"
+    ) is not None:
+        firm_ids = [int(row["id"]) for row in rows]
+        for chunk in _chunks(firm_ids, 500):
+            placeholders = ",".join("?" for _ in chunk)
+            for prow in store.query(
+                "SELECT firm_id, price_cents FROM ("
+                "SELECT firm_id, price_cents, ROW_NUMBER() OVER ("
+                "PARTITION BY firm_id ORDER BY tick DESC, id DESC) AS rn "
+                f"FROM trades WHERE tick<=? AND firm_id IN ({placeholders})"
+                ") WHERE rn=1",
+                (int(as_of_tick), *chunk),
+            ):
+                if prow["price_cents"] is not None:
+                    last_prices[int(prow["firm_id"])] = int(prow["price_cents"])
     result = []
     for row in rows:
         status = _firm_status(row, as_of_tick)
@@ -121,6 +142,8 @@ def _firms_as_of(store, as_of_tick: int) -> list[dict[str, Any]]:
         row["active"] = status != "bankrupt"
         row["employees"] = employment.get(int(row["id"]), 0)
         row["balance_cents"] = balances.get(int(account_id), 0) if account_id is not None else None
+        if int(row["id"]) in last_prices:
+            row["last_trade_price_cents"] = last_prices[int(row["id"])]
         result.append(row)
     return result
 
@@ -194,27 +217,113 @@ def build_world_map_organizations(store, *, as_of_tick: int) -> list[dict[str, A
 
 def _banks_as_of(store, as_of_tick: int) -> list[dict[str, Any]]:
     # Banks are genesis institutions; the schema has no creation tick to filter.
+    tick = int(as_of_tick)
     rows = _dicts(store.query(
         "SELECT b.id,b.name,b.reserve_account_id,b.equity_account_id,"
         "b.reserve_requirement_bps,b.failed_tick,b.region_id,r.name AS region_name,"
         "b.currency_code FROM banks b LEFT JOIN regions r ON r.id=b.region_id "
         "ORDER BY b.id"))
-    balances = _balances_as_of(
-        store,
-        (account_id for row in rows
-         for account_id in (row.get("reserve_account_id"), row.get("equity_account_id"))),
-        as_of_tick,
+    bank_ids = [int(row["id"]) for row in rows]
+    deposit_ids_by_bank: dict[int, list[int]] = {}
+    for chunk in _chunks(bank_ids, 500):
+        placeholders = ",".join("?" for _ in chunk)
+        for acct in store.query(
+            f"SELECT id, bank_id FROM accounts WHERE bank_id IN ({placeholders}) "
+            "AND kind IN ('checking','savings') ORDER BY id",
+            tuple(chunk),
+        ):
+            deposit_ids_by_bank.setdefault(int(acct["bank_id"]), []).append(int(acct["id"]))
+    all_account_ids = [
+        account_id
+        for row in rows
+        for account_id in (row.get("reserve_account_id"), row.get("equity_account_id"))
+        if account_id is not None
+    ]
+    for dep_ids in deposit_ids_by_bank.values():
+        all_account_ids.extend(dep_ids)
+    balances = _balances_as_of(store, all_account_ids, tick)
+
+    loans_by_bank: dict[int, dict[str, int]] = {}
+    active_loans_by_bank: dict[int, dict[str, int]] = {}
+    trust_by_bank: dict[int, float] = {}
+    is_current = tick == int(store.tick)
+    has_loans_table = bool(
+        bank_ids
+        and store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='loans'"
+        ) is not None
     )
+    if has_loans_table:
+        for chunk in _chunks(bank_ids, 500):
+            placeholders = ",".join("?" for _ in chunk)
+            for lrow in store.query(
+                "SELECT bank_id, COUNT(*) AS cnt, COALESCE(SUM(principal_cents), 0) AS principal_cents "
+                f"FROM loans WHERE bank_id IN ({placeholders}) AND origin_tick<=? GROUP BY bank_id",
+                (*chunk, tick),
+            ):
+                loans_by_bank[int(lrow["bank_id"])] = {
+                    "loans_count": int(lrow["cnt"] or 0),
+                    "loans_principal_cents": int(lrow["principal_cents"] or 0),
+                }
+            if is_current:
+                for arow in store.query(
+                    "SELECT bank_id, COUNT(*) AS cnt, COALESCE(SUM(outstanding_cents), 0) AS outstanding_cents "
+                    f"FROM loans WHERE bank_id IN ({placeholders}) AND status='active' GROUP BY bank_id",
+                    tuple(chunk),
+                ):
+                    active_loans_by_bank[int(arow["bank_id"])] = {
+                        "active_loans_count": int(arow["cnt"] or 0),
+                        "loans_outstanding_cents": int(arow["outstanding_cents"] or 0),
+                    }
+    if is_current and bank_ids and store.query_one(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='beliefs'"
+    ) is not None:
+        trust_keys = [f"trust:bank:{bid}" for bid in bank_ids]
+        for chunk in _chunks(trust_keys, 500):
+            placeholders = ",".join("?" for _ in chunk)
+            for trow in store.query(
+                f"SELECT key, AVG(value) AS avg_trust FROM beliefs WHERE key IN ({placeholders}) GROUP BY key",
+                tuple(chunk),
+            ):
+                raw_key = str(trow["key"] or "")
+                if raw_key.startswith("trust:bank:") and trow["avg_trust"] is not None:
+                    try:
+                        trust_by_bank[int(raw_key.split(":")[-1])] = round(float(trow["avg_trust"]), 4)
+                    except ValueError:
+                        pass
+
     for row in rows:
+        bank_id = int(row["id"])
         failed = row.pop("failed_tick", None)
-        row["status"] = "failed" if failed is not None and int(failed) <= as_of_tick else "open"
+        row["status"] = "failed" if failed is not None and int(failed) <= tick else "open"
         row["active"] = row["status"] == "open"
         reserve_id = row.pop("reserve_account_id")
         equity_id = row.pop("equity_account_id")
-        row["reserve_cents"] = (
-            balances.get(int(reserve_id), 0) if reserve_id is not None else None)
-        row["equity_cents"] = (
-            balances.get(int(equity_id), 0) if equity_id is not None else None)
+        reserve_cents = balances.get(int(reserve_id), 0) if reserve_id is not None else None
+        equity_cents = balances.get(int(equity_id), 0) if equity_id is not None else None
+        row["reserve_cents"] = reserve_cents
+        row["equity_cents"] = equity_cents
+        dep_ids = deposit_ids_by_bank.get(bank_id, [])
+        if reserve_cents is not None or dep_ids:
+            deposits_cents = sum(balances.get(aid, 0) for aid in dep_ids)
+            row["deposits_cents"] = deposits_cents
+            # Count only deposit accounts with ledger history at or before `tick`
+            # so historical ticks do not leak accounts opened in future ticks.
+            row["deposit_accounts_count"] = sum(1 for aid in dep_ids if aid in balances)
+            if reserve_cents is not None and deposits_cents > 0:
+                row["reserve_ratio_bps"] = (int(reserve_cents) * 10_000) // int(deposits_cents)
+            else:
+                row["reserve_ratio_bps"] = None
+        if has_loans_table:
+            loan_stats = loans_by_bank.get(bank_id)
+            row["loans_count"] = loan_stats["loans_count"] if loan_stats is not None else 0
+            row["loans_principal_cents"] = loan_stats["loans_principal_cents"] if loan_stats is not None else 0
+            if is_current:
+                active_stats = active_loans_by_bank.get(bank_id)
+                row["active_loans_count"] = active_stats["active_loans_count"] if active_stats is not None else 0
+                row["loans_outstanding_cents"] = active_stats["loans_outstanding_cents"] if active_stats is not None else 0
+        if bank_id in trust_by_bank:
+            row["avg_trust"] = trust_by_bank[bank_id]
     return rows
 
 
@@ -512,6 +621,21 @@ def _market_orders(store, table: str, trades_table: str, as_of_tick: int) -> lis
             row["status"] = "partial"
         else:
             row["status"] = "open"
+    if table == "orders" and rows:
+        firm_ids = sorted({int(row["firm_id"]) for row in rows if row.get("firm_id") is not None})
+        if firm_ids:
+            firm_names: dict[int, str] = {}
+            for chunk in _chunks(firm_ids, 500):
+                placeholders = ",".join("?" for _ in chunk)
+                for fr in store.query(
+                    f"SELECT id,name FROM firms WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ):
+                    firm_names[int(fr["id"])] = str(fr["name"])
+            for row in rows:
+                fid = row.get("firm_id")
+                if fid is not None and int(fid) in firm_names:
+                    row["firm_name"] = firm_names[int(fid)]
     return rows
 
 

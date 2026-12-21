@@ -443,12 +443,13 @@ def build_civilization_overview(
             edu_school_firm_ids.add(int(sc["firm_id"]))
 
     firm_meta_by_id: dict[int, dict[str, Any]] = {}
-    for frow in store.query("SELECT id, name, sector, status, inventory FROM firms"):
+    for frow in store.query("SELECT id, name, sector, status, inventory, region_id FROM firms"):
         firm_meta_by_id[int(frow["id"])] = {
             "name": str(frow["name"]),
             "sector": str(frow["sector"] or "services"),
             "status": str(frow["status"] or "private"),
             "inventory": int(frow["inventory"] or 0),
+            "region_id": int(frow["region_id"]) if frow["region_id"] is not None else None,
         }
     firm_prices_early = _latest_firm_prices(store)
 
@@ -579,7 +580,11 @@ def build_civilization_overview(
                 "project_id": None,
                 "place_id": None,
                 "parcel_id": None,
-                "region_id": int(regions_rows[0]["id"]) if regions_rows else 1,
+                "region_id": (
+                    int(finfo["region_id"])
+                    if finfo.get("region_id") is not None
+                    else (int(regions_rows[0]["id"]) if regions_rows else 1)
+                ),
                 "building_type": "retail" if finfo["sector"] in {"retail", "food", "grocery"} else "office",
                 "name": f"{finfo['name']} (Bankrupt)",
                 "display_name": display_name,
@@ -1238,9 +1243,13 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
         for mr in store.query(
             "SELECT m.id, m.conv_id, m.tick, m.agent_id, m.text, c.topic, c.participant_ids "
             "FROM messages m JOIN conversations c ON c.id=m.conv_id "
-            "WHERE m.agent_id=? OR c.participant_ids LIKE ? "
+            "WHERE m.agent_id=? OR ("
+            "  json_valid(c.participant_ids) AND EXISTS ("
+            "    SELECT 1 FROM json_each(c.participant_ids) je WHERE CAST(je.value AS INTEGER)=?"
+            "  )"
+            ") "
             "ORDER BY m.tick DESC, m.id DESC LIMIT 10",
-            (aid, f"%{aid}%"),
+            (aid, aid),
         ):
             raw_pids = load_json(mr["participant_ids"], [])
             pids = [int(p) for p in raw_pids if isinstance(p, (int, float)) or str(p).isdigit()]

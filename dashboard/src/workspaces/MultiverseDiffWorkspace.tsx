@@ -15,6 +15,7 @@ import {
 import { projectionApi, workspaceApi } from "../app/api";
 import { useHostedSession } from "../app/hostedContext";
 import { useObserverViewState } from "../app/observerViewState";
+import { useWorkspaceOutletContext } from "../components/FreshnessBadge";
 import { CausalGraph } from "../visualizations/CausalGraph";
 import type { CausalEdge, CausalNode, StableReference } from "../generated/worldOs";
 import {
@@ -146,6 +147,7 @@ type BranchDiffData = {
 
 export function MultiverseDiffWorkspace() {
   const hosted = Boolean(useHostedSession());
+  const { isLivingCiv } = useWorkspaceOutletContext();
   const { runId = "run" } = useParams();
   const [observerState] = useObserverViewState();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -358,6 +360,11 @@ export function MultiverseDiffWorkspace() {
     const scopedBranch = row.key.startsWith("branch:");
     if (scopedBase && baseRunId !== runId) return null;
     if (scopedBranch && branchRunId !== runId) return null;
+    if (isLivingCiv) {
+      return row.entity_type === "agent"
+        ? `/runs/${encodeURIComponent(runId)}/civilization?agent=${encodeURIComponent(String(row.entity_id))}`
+        : null;
+    }
     const q = new URLSearchParams();
     q.set("view", "3d");
     if (row.entity_type === "agent") q.set("agent", String(row.entity_id));
@@ -376,11 +383,7 @@ export function MultiverseDiffWorkspace() {
     return `/runs/${encodeURIComponent(runId)}/world?${q}`;
   };
 
-  const activeEvidenceId = diffData?.first_divergence?.active_evidence_event_id ?? null;
-  const causalEvidenceUrl = activeEvidenceId !== null
-    ? `/runs/${encodeURIComponent(runId)}/investigations?event=${encodeURIComponent(String(activeEvidenceId))}`
-    : null;
-  const overlayCompatible = canDiff && Boolean(
+  const overlayCompatible = !isLivingCiv && canDiff && Boolean(
     activeBranch && (baseRunId === activeBranch.run_id || branchRunId === activeBranch.run_id),
   );
 
@@ -844,11 +847,6 @@ export function MultiverseDiffWorkspace() {
                           : " — Timelines identical so far"}
                       </h3>
                     </div>
-                    {causalEvidenceUrl && (
-                      <Link className="multiverse-btn" to={causalEvidenceUrl}>
-                        Inspect in Evidence workspace →
-                      </Link>
-                    )}
                   </header>
 
                   {diffData.first_divergence.diverged ? (

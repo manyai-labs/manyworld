@@ -541,39 +541,12 @@ test("outside population history keeps finances visible and restores city focus 
   expect(errors).toEqual([]);
 });
 
-test("missing daily resident rate is unavailable instead of carrying the previous percentage", async ({ page }, testInfo) => {
+test("removed stale Economy route redirects cleanly to City", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.route("**/api/metrics*", route => route.fulfill({ json: { unemployment: [
-    { tick: 3, value: .6, status: "available", reason: null },
-    { tick: 4, value: null, status: "unavailable", reason: "empty_resident_labor_force" },
-  ] } }));
-  await page.route("**/api/run/status", route => route.fulfill({ json: {
-    run_id: "run-demo", tick: 4, active_tick: null, next_phase: null, status: "paused", running: false,
-    semantics_version: 21, speed_delay_s: 0, pause_reason: null,
-    governor: { remaining_usd: null, total_spend_usd: 0, world_spend_usd: 0, level: 0 },
-  } }));
-  await page.route("**/api/agents?*", route => route.fulfill({ json: { items: [], total: 0, limit: 40, next_after_id: null } }));
-  await page.route("**/api/banks", route => route.fulfill({ json: [] }));
-  await page.route("**/api/institutions", route => route.fulfill({ json: {} }));
-  // Complete the classic observer's unrelated read-only fixture surfaces.
-  for (const [path, data] of [
-    ['/api/acceptance/status', { configured: false, checks: [] }],
-    ['/api/participant', { enabled: false, active: false }],
-    ['/api/news*', []], ['/api/conversations*', []], ['/api/cost', null],
-    ['/api/oracle/predictions', { predictions: [], scorecard: {} }],
-    ['/api/shocks', { library: { kinds: [], trigger_types: [] }, scheduled: [] }],
-    ['/api/oracle/calibration*', { run: null, all: null, errors: [] }],
-  ] as const) await page.route(`**${path}`, route => route.fulfill({ json: data }));
-  for (const path of ['legal', 'politics', 'information', 'startups', 'markets', 'datasets']) {
-    await page.route(`**/api/v2/${path}`, route => route.fulfill({ json: { enabled: false } }));
-  }
   await page.goto("/runs/run-demo/economy");
-  await expect(page.getByRole('article', { name: 'Unemployment', exact: true })).toContainText('Unavailable at t4.');
-  await expect(page.getByText("No eligible resident workers on this day.", { exact: false })).toBeVisible();
-  await expect(page.getByRole('article', { name: 'Unemployment', exact: true })).not.toContainText('60.0%');
-  await page.screenshot({ path: testInfo.outputPath("missing-rate-day-4.png"), fullPage: true });
-  await page.getByRole('article', { name: 'Unemployment', exact: true }).screenshot({ path: testInfo.outputPath('missing-rate-card.png') });
+  await expect(page).toHaveURL(/\/runs\/run-demo\/world/);
+  await expect(page.getByRole("heading", { name: "City", exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -918,10 +891,10 @@ test("live city layers, search, and evidence lens stay truthful and interactive"
   await expect(page).toHaveURL(/agent=1/);
   await expect(page.locator(".civic-city__agent")).toHaveCount(1);
   await expect(page.locator(".civic-city__activity strong")).toHaveText("Settled");
-  const traceLink = new URL(await page.getByRole("link", { name: "Trace this event" }).getAttribute("href") || "", page.url());
-  expect(traceLink.pathname).toBe("/runs/run-demo/investigations");
-  expect(traceLink.searchParams.get("event")).toBe("9");
-  expect(new URLSearchParams(traceLink.searchParams.get("city") || "").get("agent")).toBe("1");
+  await expect(page.getByRole("link", { name: "Trace this event" })).toHaveCount(0);
+  const supplierLink = new URL(await page.getByRole("link", { name: "Open citizen dossier" }).getAttribute("href") || "", page.url());
+  expect(supplierLink.pathname).toBe("/runs/run-demo/people/1");
+  expect(new URLSearchParams(supplierLink.searchParams.get("city") || "").get("agent")).toBe("1");
 });
 
 test("live AI activity coordinates map markers, dock, filters, and evidence", async ({ page }) => {
@@ -1074,7 +1047,7 @@ test("citizen menu unifies app and onboarding links in the same tab", async ({ p
   }
 });
 
-test("overview enters the exact causal chain", async ({ page }) => {
+test("overview shows committed activity without dead Evidence links", async ({ page }) => {
   if (process.env.CAPTURE_CIVIC_ATLAS_SCREENSHOT === "1") {
     await page.setViewportSize({ width: 1536, height: 960 });
   }
@@ -1087,10 +1060,10 @@ test("overview enters the exact causal chain", async ({ page }) => {
       fullPage: true,
     });
   }
-  await page.getByRole("region",{name:"City activity",exact:true}).getByRole("link",{name:/Evidence/}).click();
-  await expect(page).toHaveURL(/investigations\?.*event=9/);
-  await expect(page.getByRole("heading", { name: "Causal graph" })).toBeVisible();
-  await expect(page.locator(".world-os-causal-graph [role=button]")).toHaveCount(6);
+  const activity = page.getByRole("region", { name: "City activity", exact: true });
+  await expect(activity.getByRole("link", { name: /Evidence/ })).toHaveCount(0);
+  await page.goto("/runs/run-demo/investigations?event=9");
+  await expect(page).toHaveURL(/\/runs\/run-demo\/world/);
 });
 
 test("City controls fail closed without authoritative run status", async ({ page }) => {
@@ -1197,20 +1170,12 @@ test("communication access menu survives deep links, reload, and history", async
   expect(new URL(page.url()).searchParams.has("agent_id")).toBe(false);
 });
 
-test("graph and semantic table share keyboard selection with reduced motion", async ({ page }) => {
+test("removed Evidence route redirects and reduced motion zeroes panel transitions", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/runs/run-demo/investigations?event=9");
-  const proposalNode = page.locator('.world-os-causal-graph [role="button"][aria-label^="action_proposal 8"]');
-  await proposalNode.focus();
-  await expect(proposalNode).toHaveCSS("outline-style", "solid");
-  await expect(proposalNode).toHaveCSS("outline-width", "2px");
-  await expect(proposalNode).toHaveCSS("outline-color", /* --ae-accent. The token layer replaced civic-cobalt #2457d6 with #6ea8ff,
-       which tokens.css records at 7.54:1 — a deliberate contrast raise, not drift. */
-      "rgb(110, 168, 255)");
-  await page.keyboard.press("Enter");
-  await expect(page.locator(".world-os-semantic-panel tr.selected")).toContainText("buy_goods");
-  await page.getByRole("button", { name: "Zoom in" }).click();
-  await expect(page.locator(".world-os-graph-controls output")).toHaveText("120%");
+  await expect(page).toHaveURL(/\/runs\/run-demo\/world/);
+  await page.goto("/runs/run-demo/organizations");
+  await expect(page.getByRole("dialog", { name: "Businesses & banks in City" })).toBeVisible();
   const duration = await page.locator(".city-panel-heading button").first().evaluate(element => getComputedStyle(element).transitionDuration);
   expect(duration).toBe("0s");
 });
@@ -1237,10 +1202,10 @@ test("command navigation, tick travel, and rail controls stay interactive", asyn
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
   await expect(command).toBeVisible();
   await expect(command.getByRole("group", { name: "Routes" })).toBeVisible();
-  /* Eleven destinations: including Living Civilization and Season Broadcast; the city renderers share one workspace. */
+  /* Eleven active destinations; stale Economy, Evidence, Commons, and Experiments are omitted. */
   await expect(command.getByRole("option")).toHaveCount(11);
-  const commandSearch = command.getByPlaceholder("Search routes, people, firms, events…");
-  await commandSearch.fill("communications");
+  const commandSearch = command.getByPlaceholder("Search routes, people, businesses…");
+  await commandSearch.fill("newsroom");
   await commandSearch.press("Enter");
   await expect(page).toHaveURL(/news-communications/);
 
@@ -1254,7 +1219,7 @@ test("command navigation, tick travel, and rail controls stay interactive", asyn
   await trigger.click();
   const reopenedCommand = page.getByRole("dialog", { name: "Navigate and inspect" });
   await expect(reopenedCommand).toBeVisible();
-  const reopenedSearch = reopenedCommand.getByPlaceholder("Search routes, people, firms, events…");
+  const reopenedSearch = reopenedCommand.getByPlaceholder("Search routes, people, businesses…");
   const commandClose = reopenedCommand.locator('button[aria-label="Close command menu"]');
   await expect(reopenedSearch).toBeFocused();
   await page.keyboard.press("Tab");
@@ -1575,7 +1540,7 @@ test("authorized entity search preserves fork and historical tick", async ({ pag
   await expect(page).toHaveURL(/\/runs\/run-demo\/world\?.*agent=1/);
   await page.keyboard.press("Control+K");
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
-  const input = command.getByPlaceholder("Search routes, people, firms, events…");
+  const input = command.getByPlaceholder("Search routes, people, businesses…");
   await input.fill("Atlas");
   await expect(command.getByRole("option", { name: /Atlas Researcher/ })).toBeVisible();
   await input.press("Enter");
@@ -1939,7 +1904,7 @@ test("superseded entity searches never replace the newest result", async ({ page
   await expect(page.getByRole("heading", { name: "City", exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Open command menu' }).click();
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
-  const input = command.getByPlaceholder("Search routes, people, firms, events…");
+  const input = command.getByPlaceholder("Search routes, people, businesses…");
   const atlasRequest = page.waitForRequest(
     request => new URL(request.url()).searchParams.get("q") === "atlas",
   );
@@ -1962,10 +1927,10 @@ test("entity-search failure leaves matching routes operable", async ({ page }) =
   await expect(page).toHaveURL(/\/runs\/run-demo\/world\?.*agent=1/);
   await page.keyboard.press("Control+K");
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
-  const input = command.getByPlaceholder("Search routes, people, firms, events…");
+  const input = command.getByPlaceholder("Search routes, people, businesses…");
   await input.fill("Living Agents");
   await expect(command.getByText("Entity search is unavailable. Route navigation remains available.")).toBeVisible();
-  await expect(command.getByRole("option", { name: /People Living Agents, projects, and evidence/ })).toBeVisible();
+  await expect(command.getByRole("option", { name: /People Living Agents, projects, and finances/ })).toBeVisible();
   await input.press("Enter");
   await expect(page).toHaveURL(/\/people\?city=/);
   expect(new URL(page.url()).searchParams.get("city")).toContain("agent=1");

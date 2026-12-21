@@ -1,5 +1,3 @@
-import { cityEvidenceParams } from "../app/cityNavigation.js";
-
 /**
  * Normalize the Unsealing Vault summary returned by
  * GET /api/v2/communications/unsealing or /summary.
@@ -56,15 +54,6 @@ export function formatLedgerTotalsByCurrency(totalsByCurrency, fallbackCents = 0
   return Math.abs(Math.trunc(Number(fallbackCents) || 0)) > 0
     ? formatLedgerCents(fallbackCents, "USD")
     : "";
-}
-
-/** Build a deep link into InvestigationsWorkspace rooted at `message:<id>`. */
-export function causalReceiptHref(runId, messageId, observerState) {
-  const params = new URLSearchParams(cityEvidenceParams(observerState));
-  params.set("kind", "message");
-  params.set("id", String(messageId));
-  params.delete("event");
-  return `/runs/${encodeURIComponent(runId)}/investigations?${params}`;
 }
 
 /** Map backend access_basis tokens to concise user-facing labels. */

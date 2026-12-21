@@ -50,6 +50,7 @@ def test_local_observatory_mode_probe_is_an_explicit_success(r21_client):
     assert response.json() == {
         "hosted": False, "mode": "local", "api_base": "/api/v2",
         "navigation": None,
+        "semantics_version": 7,
     }
 
 
@@ -67,6 +68,7 @@ def test_hosted_safe_observatory_mode_probe_reports_hosted(tmp_path):
         assert response.json() == {
             "hosted": True, "mode": "hosted", "api_base": "/api/v2",
             "navigation": None,
+            "semantics_version": int(world.economy.engine_semantics_version),
         }
     finally:
         world.close()

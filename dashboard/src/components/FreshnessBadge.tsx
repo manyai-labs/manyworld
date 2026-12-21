@@ -19,6 +19,8 @@ export type WorkspaceOutletContext = {
   tick: string;
   forkId: string | null;
   transport: ProjectionTransport;
+  isLivingCiv?: boolean;
+  modePending?: boolean;
 };
 
 type FreshnessBadgeProps = {

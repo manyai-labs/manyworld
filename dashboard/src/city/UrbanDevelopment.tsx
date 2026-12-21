@@ -1,10 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router';
 import { projectionApi, workspaceApi } from '../app/api';
 import { useHostedSession } from '../app/hostedContext';
-import { useObserverViewState } from '../app/observerViewState';
-import { cityEvidenceParams } from '../app/cityNavigation.js';
 
 type Parcel={id:number;parcel_key:string;region_id:number;x:number;y:number;zone_key:string;blocked:number;owner_firm_id:number|null};
 type Project={id:number;firm_id:number;parcel_id:number;status:string;requested_tick:number;completion_tick:number;cost_cents:number;currency_code:string;capacity:number;place_id:number|null;created_event_id:number|null;outcome_event_id:number|null};
@@ -14,7 +11,6 @@ type Participant={enabled:boolean;active:boolean;running:boolean;completed_tick:
 export type CityProposal={x:number;y:number;label:string}|null;
 export function UrbanDevelopment({runId,tick,fork,stale,onPreview}:{runId:string;tick:string;fork:string|null;stale:boolean;onPreview:(proposal:CityProposal)=>void}){
   const hosted=Boolean(useHostedSession());
-  const [observerState]=useObserverViewState();
   const client=useQueryClient(),[parcelId,setParcelId]=useState(''),[firmId,setFirmId]=useState('');
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
   const request=useRef({signature:'',key:''});
@@ -46,7 +42,6 @@ export function UrbanDevelopment({runId,tick,fork,stale,onPreview}:{runId:string
     }catch(e){setError(e instanceof Error?e.message:'Proposal rejected');}finally{setBusy(false);}
   }
   function allowed(type:string,id:number){const d=participant.data?.action_catalog?.find(d=>d.type===type);return d?.enabled!==false&&d?.fields.some(f=>f.name==='project_id'&&f.options?.some(o=>Number(o.value)===id));}
-  const scope=cityEvidenceParams({...observerState,tick,fork});
   if(query.isPending)return <p role="status">Reading construction capability…</p>;
   if(query.isError)return <p role="alert">Construction evidence is unavailable. {query.error.message}</p>;
   if(!data?.enabled)return <p className="city-capability-note">Parcel construction is not enabled in this run. The city displays the places and activity this run actually records; it cannot reconstruct missing movement or building history. Use a fresh SimCity profile to exercise those mechanics.</p>;
@@ -65,7 +60,7 @@ export function UrbanDevelopment({runId,tick,fork,stale,onPreview}:{runId:string
     </div>}
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     <div className="city3d-projects"><table><caption>Authoritative construction projects · tick {query.data?.tick}</caption><thead><tr><th>Project / firm</th><th>State</th><th>Due tick</th><th>Evidence</th><th>Action</th></tr></thead>
-      <tbody>{data.projects.map(project=>{const event=project.outcome_event_id||project.created_event_id;const qs=new URLSearchParams(scope);if(event)qs.set('event',String(event));return <tr key={project.id}><td>#{project.id} / firm {project.firm_id}</td><td>{project.status}</td><td>{project.completion_tick}</td><td>{event?<Link to={`/runs/${encodeURIComponent(runId)}/investigations?${qs}`}>Event #{event}</Link>:'No event reference'}</td><td>
+      <tbody>{data.projects.map(project=>{const event=project.outcome_event_id||project.created_event_id;return <tr key={project.id}><td>#{project.id} / firm {project.firm_id}</td><td>{project.status}</td><td>{project.completion_tick}</td><td>{event?<span>Event #{event}</span>:'No event reference'}</td><td>
         {project.status==='building'&&<button disabled={disabled||!allowed('cancel_urban_construction',project.id)} onClick={()=>queue('cancel_urban_construction',{project_id:project.id})}>Cancel · full refund</button>}
         {project.status==='completed'&&<button disabled={disabled||!allowed('demolish_building',project.id)} onClick={()=>queue('demolish_building',{project_id:project.id})}>Demolish · no refund</button>}
       </td></tr>;})}</tbody></table>{!data.projects.length&&<p>No construction projects at this tick.</p>}</div>

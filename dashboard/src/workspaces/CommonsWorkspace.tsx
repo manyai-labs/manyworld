@@ -1,5 +1,4 @@
-import { Link, useSearchParams } from "react-router";
-import { causalTracePath } from "../app/commandNavigation";
+import { useSearchParams } from "react-router";
 import { useWorkspaceProjection } from "./workspaceShared";
 
 type CommonsEntry = {
@@ -32,7 +31,6 @@ export function CommonsWorkspace() {
   if (projection.loading) return <div className="world-os-loading" aria-label="Loading Agent Commons" />;
   if (projection.error) return <div className="world-os-error" role="alert">{projection.error.message}</div>;
   const data = projection.data!;
-  const runId = projection.runId;
   const setFeed = (feed: "chronological" | "hot") => {
     setSearch(current => {
       const next = new URLSearchParams(current);
@@ -75,10 +73,9 @@ export function CommonsWorkspace() {
             {entry.moderation_label && <p className="world-os-commons-label">Label: {entry.moderation_label}</p>}
             <div className="world-os-commons-meta mt-3">
               <span>{entry.reaction_count} reactions</span><span>{entry.reply_count} replies</span>
-              <Link to={causalTracePath(runId, {
-                kind: entry.causal_observatory.source_kind,
-                id: entry.causal_observatory.source_id,
-              }, search)}>Open causal trace</Link>
+              <span>
+                Causal ref · {entry.causal_observatory.source_kind.replaceAll("_", " ")} #{entry.causal_observatory.source_id}
+              </span>
             </div>
           </li>)}
           {!data.feed.entries.length && <li className="muted p-5">No public Commons entries yet.</li>}

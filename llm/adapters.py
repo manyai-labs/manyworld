@@ -253,6 +253,28 @@ class OpenAICompatAdapter(Adapter):
         self.prompt_cache_mode = normalize_prompt_cache_mode(
             config.get("prompt_cache_mode"),
             legacy_prompt_cache_key=bool(config.get("prompt_cache_key")))
+        self._client: Any = None
+        self._client_loop: Any = None
+
+    def _get_client(self):
+        import asyncio
+        import httpx
+        loop = asyncio.get_running_loop()
+        if (
+            self._client is None
+            or self._client.is_closed
+            or self._client_loop is not loop
+        ):
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.base_url),
+                limits=httpx.Limits(
+                    max_connections=32,
+                    max_keepalive_connections=16,
+                ),
+            )
+            self._client_loop = loop
+        return self._client
 
     async def complete(self, model, messages, *, purpose="", context=None, max_tokens=700,
                        temperature=0.7, cache_key="") -> AdapterResult:
@@ -283,16 +305,13 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/chat/completions"
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                trust_env=not _is_loopback_url(self.base_url),
-            ) as client:
-                resp = await client.post(endpoint, headers=headers, json=body)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    _raise_http_error(resp, self.base_url, exc)
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.post(endpoint, headers=headers, json=body)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                _raise_http_error(resp, self.base_url, exc)
+            data = resp.json()
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(self.base_url, self.timeout) from exc
         choice = data["choices"][0]
@@ -369,16 +388,13 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/responses"
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                trust_env=not _is_loopback_url(self.base_url),
-            ) as client:
-                resp = await client.post(endpoint, headers=headers, json=body)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    _raise_http_error(resp, self.base_url, exc)
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.post(endpoint, headers=headers, json=body)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                _raise_http_error(resp, self.base_url, exc)
+            data = resp.json()
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(self.base_url, self.timeout) from exc
         text = str(data.get("output_text") or "")

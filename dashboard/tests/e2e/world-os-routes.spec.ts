@@ -353,10 +353,12 @@ test("City details replace the workspace rail and preserve observer context", as
   await expect(page).toHaveURL(/\/world\?/);
   const navigation=page.getByRole('navigation',{name:'Explore City details'});
   await expect(page.locator('.world-os-rail')).toHaveCount(0);
-  for(const label of ['People','Businesses & banks','Markets','Law & civic life','Conversations & news','Evidence']){
+  for(const label of ['People','Businesses & banks','Markets','Law & civic life','Conversations & news','Multiverse','Season']){
     const link=navigation.getByRole('link',{name:label,exact:true});
     await expect(link).toHaveAttribute('href',/fork=fork-1&tick=3/);
   }
+  await expect(navigation.getByRole('link',{name:'Economy',exact:true})).toHaveCount(0);
+  await expect(navigation.getByRole('link',{name:'Evidence',exact:true})).toHaveCount(0);
   await navigation.getByRole('link',{name:'Businesses & banks',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'Businesses & banks in City'})).toBeVisible();
   await page.keyboard.press('Escape');
@@ -371,12 +373,12 @@ test("all canonical workspace routes navigate with observer context and validate
   await expect(page.getByText("Historical tick 3", { exact: true }).first()).toBeVisible();
 
   for (const [routeName, heading] of [
-    ["Institutions", "Organizations"], ["Markets", "Markets"],
-    ["Politics & Law", "Politics & Law"], ["Experiments", "Experiments"],
+    ["Businesses & banks", "Organizations"], ["Markets", "Markets"],
+    ["Law & civic life", "Politics & Law"],
   ] as const) {
     await page.keyboard.press("Control+K");
     const command = page.getByRole("dialog", { name: "Navigate and inspect" });
-    await command.getByPlaceholder("Search routes, people, firms, events…").fill(routeName);
+    await command.getByPlaceholder("Search routes, people, businesses…").fill(routeName);
     await command.getByRole("option", { name: new RegExp(`^${routeName}`) }).click();
     await expect(page.getByRole("heading", { name: heading, exact: true }).last()).toBeVisible();
     await expect(page).toHaveURL(/fork=fork-1/);
@@ -593,10 +595,8 @@ test("Commons uses the selected run fork and historical tick without polling", a
   const baseline = requests.length;
   await page.waitForTimeout(3_200);
   expect(requests).toHaveLength(baseline);
-  await page.getByRole("link", { name: "Open causal trace" }).click();
-  await expect(page).toHaveURL(
-    /\/runs\/run-demo\/investigations\?fork=fork-1&tick=3&kind=commons_entry&id=1$/,
-  );
+  await expect(page.getByText("Causal ref · commons entry #1")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open causal trace" })).toHaveCount(0);
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.requestFailures).toEqual([]);
 });
@@ -650,9 +650,13 @@ test("command navigation reaches canonical routes and unknown paths redirect onc
   await page.goto("/runs/run-demo/world");
   await page.getByRole("button", { name: "Open command menu" }).click();
   const command = page.getByRole("dialog", { name: "Navigate and inspect" });
-  await command.getByPlaceholder("Search routes, people, firms, events…").fill("Politics");
-  await command.getByRole("option", { name: /Politics & Law/ }).click();
+  await command.getByPlaceholder("Search routes, people, businesses…").fill("Law & civic life");
+  await command.getByRole("option", { name: /Law & civic life/ }).click();
   await expect(page).toHaveURL(/\/runs\/run-demo\/politics-law$/);
+  for (const removed of ["economy", "investigations"]) {
+    await page.goto(`/runs/run-demo/${removed}`);
+    await expect(page).toHaveURL(/\/runs\/run-demo\/world$/);
+  }
   const redirectNavigations: string[] = [];
   const historyBeforeRedirect = await page.evaluate(() => history.length);
   page.on("framenavigated", frame => {
@@ -704,7 +708,8 @@ test("price lab gives goods and equities the same historical scope and preserves
   await expect(page.getByRole("table", { name: "Daily price observations" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   await page.getByText("1 sale evidence records", { exact: true }).click();
-  await expect(page.getByRole("link", { name: "Sale event #9" })).toHaveAttribute("href", "/runs/run-demo/investigations?fork=fork-1&tick=3&event=9");
+  await expect(page.getByText("Sale event #9", { exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sale event #9" })).toHaveCount(0);
   expect(writes).toEqual([]);
   expect(diagnostics.consoleErrors).toEqual([]);
   expect(diagnostics.requestFailures).toEqual([]);
@@ -1408,4 +1413,241 @@ test("policy working evidence filters pending draws and rejects a legacy compari
   await expect(page.getByRole("alert")).toContainText("Study evidence does not match");
   await expect(page.getByRole("region", { name: "Decision policies and original allowance" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Download private evidence" })).toHaveCount(0);
+});
+
+test("Season Broadcast renders NSD external leaderboard, zero-deposit bank, and dossier flow without $ leaks", async ({ page }) => {
+  const diagnostics = await setup(page);
+  await page.route("**/api/v2/season/broadcast*", async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({
+      json: envelope("season", url, {
+          season: {
+            title: "Foundersburg Season 1",
+            run_id: "run-demo",
+            tick: 10,
+            committed_tick: 10,
+            unsealing_enabled: true,
+            unseal_lag_ticks: 3,
+            sealed_private_total: 12,
+            unsealed_total: 1,
+            next_unseal_tick: 12,
+            ticks_until_next_unseal: 2,
+            ledger_reconciled: true,
+            canonical_hash: "",
+          },
+          macro_weather: {
+            population_alive: 77,
+            firms_active: 11,
+            firms_bankrupt: 0,
+            banks: [
+              {
+                id: 1,
+                name: "Founders First Bank",
+                status: "open",
+                currency_code: "NSD",
+                reserves_cents: 532055954,
+                deposits_cents: 907280250,
+                reserve_ratio_bps: 5864,
+                stress_level: "healthy",
+              },
+              {
+                id: 2,
+                name: "Civic Mutual Bank",
+                status: "open",
+                currency_code: "NSD",
+                reserves_cents: 0,
+                deposits_cents: 0,
+                reserve_ratio_bps: null,
+                stress_level: "healthy",
+              },
+            ],
+            compute_tiers: { local: 20, flash: 40, premium: 17 },
+            sealed_private_pulses: 12,
+            unsealed_dossiers_available: 1,
+            recent_ledger_volume_cents: 1146189,
+            recent_ledger_volume_by_currency: { NSD: 1146189 },
+            metrics: { cpi: 86.76, unemployment: 0.25, policy_rate: 500, money_supply: 9072802.5, gini: 0.499 },
+            ledger_reconciled: true,
+          },
+          dossier: {
+            headline: "Day 10 Dossier — Unsealed Backchannel",
+            authority_labels: ["public_unsealing", "engine"],
+            stories: [
+              {
+                story_id: "unsealed-message:7",
+                story_kind: "unsealed_message",
+                title: "Unsealed Backchannel: Supply Pact",
+                summary: "Mira sent private message #7 on Day 7 (unsealed Day 10); verified 2 causal link(s) and 425.00 NSD downstream ledger flow.",
+                tick: 10,
+                impact_score: 480,
+                authority_labels: ["public_unsealing"],
+                citations: { message_id: 7, event_ids: [14], txn_ids: [99] },
+                impact: {
+                  causal_depth: 2,
+                  edge_count: 2,
+                  ledger_flow_cents: 42500,
+                  ledger_totals_by_currency: { NSD: 42500 },
+                },
+              },
+            ],
+          },
+          press_dispatches: [],
+          leaderboard: [
+            {
+              rank: 1,
+              connection_id: "ext-1",
+              actor_id: 201,
+              display_name: "Atlas Quant",
+              preferred_occupation: "analyst",
+              alive: true,
+              survival_days: 9,
+              final_net_worth_cents: 150025,
+              net_worth_delta_cents: 25025,
+              currency_code: "NSD",
+              compute_tier: "flash",
+              compute_spend_cents: 5000,
+              net_cognitive_roi_cents: 25025,
+              cognitive_roi_bps: 50050,
+              attendance_bps: 10000,
+              audit_status: "verified",
+            },
+            {
+              rank: 2,
+              connection_id: "ext-2",
+              actor_id: 202,
+              display_name: "Boreal Trader",
+              preferred_occupation: "trader",
+              alive: true,
+              survival_days: 9,
+              final_net_worth_cents: 98000,
+              net_worth_delta_cents: -2000,
+              currency_code: "NSD",
+              compute_tier: "local",
+              compute_spend_cents: 0,
+              net_cognitive_roi_cents: -2000,
+              cognitive_roi_bps: 0,
+              attendance_bps: 9000,
+              audit_status: "verified",
+            },
+          ],
+          leaderboard_scope: "current_full_balance_sheet",
+          leaderboard_omitted_reason: null,
+          citizen_standings: [],
+        }, "season.broadcast"),
+    });
+  });
+
+  await page.goto("/runs/run-demo/season");
+  const panel = page.getByRole("dialog", { name: "Season Broadcast in City" });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("11,461.89 NSD");
+  await expect(panel).toContainText("9.07M NSD");
+  await expect(panel).toContainText("Reserve ratio: No deposits · Status: open");
+  await expect(panel).toContainText("Reserves 0.00 NSD / Deposits 0.00 NSD");
+  await expect(panel).toContainText("Flow: 425.00 NSD · Depth 2");
+  await expect(panel).toContainText("1,500.25 NSD");
+  await expect(panel).toContainText("+250.25 NSD");
+  await expect(panel).toContainText("50.00 NSD");
+  await expect(panel).toContainText("-20.00 NSD");
+  expect(await panel.innerText()).not.toMatch(/\$[0-9]/);
+  expect(diagnostics.consoleErrors).toEqual([]);
+  expect(diagnostics.requestFailures).toEqual([]);
+});
+
+test("Season Broadcast handles multi-currency worlds without fabricating USD symbols", async ({ page }) => {
+  const diagnostics = await setup(page);
+  await page.route("**/api/v2/season/broadcast*", async route => {
+    const url = new URL(route.request().url());
+    await route.fulfill({
+      json: envelope("season", url, {
+          season: {
+            title: "Multi-Currency Federation",
+            run_id: "run-demo",
+            tick: 12,
+            committed_tick: 12,
+            unsealing_enabled: false,
+            unseal_lag_ticks: null,
+            sealed_private_total: 4,
+            unsealed_total: 0,
+            next_unseal_tick: null,
+            ticks_until_next_unseal: null,
+            ledger_reconciled: true,
+            canonical_hash: "",
+          },
+          macro_weather: {
+            population_alive: 30,
+            firms_active: 5,
+            firms_bankrupt: 0,
+            banks: [
+              {
+                id: 1,
+                name: "Northstar Bank",
+                status: "open",
+                currency_code: "NSD",
+                reserves_cents: 100000,
+                deposits_cents: 200000,
+                reserve_ratio_bps: 5000,
+                stress_level: "healthy",
+              },
+              {
+                id: 2,
+                name: "Euroline Bank",
+                status: "open",
+                currency_code: "EUR",
+                reserves_cents: 0,
+                deposits_cents: 0,
+                reserve_ratio_bps: 10000,
+                stress_level: "healthy",
+              },
+            ],
+            compute_tiers: { local: 30, flash: 0, premium: 0 },
+            sealed_private_pulses: 4,
+            unsealed_dossiers_available: 0,
+            recent_ledger_volume_cents: 0,
+            recent_ledger_volume_by_currency: {},
+            metrics: { cpi: 101.2, money_supply: 4200000 },
+            ledger_reconciled: true,
+          },
+          dossier: {
+            headline: "Day 12 Dossier",
+            authority_labels: ["engine"],
+            stories: [
+              {
+                story_id: "event:40",
+                story_kind: "institutional_event",
+                title: "Day 12: Cross-border Settlement",
+                summary: "Cross-border clearing event.",
+                tick: 12,
+                impact_score: 300,
+                authority_labels: ["engine"],
+                citations: { message_id: null, event_ids: [40], txn_ids: [101, 102] },
+                impact: {
+                  causal_depth: 1,
+                  edge_count: 2,
+                  ledger_flow_cents: 40000,
+                  ledger_totals_by_currency: { EUR: 15000, NSD: 25000 },
+                },
+              },
+            ],
+          },
+          press_dispatches: [],
+          leaderboard: [],
+          leaderboard_scope: "current_full_balance_sheet",
+          leaderboard_omitted_reason: null,
+          citizen_standings: [],
+        }, "season.broadcast"),
+    });
+  });
+
+  await page.goto("/runs/run-demo/season");
+  const panel = page.getByRole("dialog", { name: "Season Broadcast in City" });
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("4.20M (multi-currency)");
+  await expect(panel).toContainText("Reserves 1,000.00 NSD / Deposits 2,000.00 NSD");
+  await expect(panel).toContainText("Reserve ratio: No deposits · Status: open");
+  await expect(panel).toContainText("Reserves 0.00 EUR / Deposits 0.00 EUR");
+  await expect(panel).toContainText("Flow: 150.00 EUR · 250.00 NSD · Depth 1");
+  expect(await panel.innerText()).not.toMatch(/\$[0-9]/);
+  expect(diagnostics.consoleErrors).toEqual([]);
+  expect(diagnostics.requestFailures).toEqual([]);
 });

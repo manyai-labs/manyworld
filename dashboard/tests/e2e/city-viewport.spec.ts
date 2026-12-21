@@ -167,12 +167,14 @@ test('construction before and after states preserve City context through linked 
   await expect(construction).toContainText('1 under construction · 0 completed');
   await expect(construction.getByRole('button',{name:'Cancel · full refund'})).toBeDisabled();
   const originalCanvas=await page.getByTestId('city-canvas').elementHandle();
-  await construction.getByRole('link',{name:'Event #8',exact:true}).click();
-  await expect(page.getByRole('dialog',{name:'Evidence in City'})).toBeVisible();
+  await expect(construction).toContainText('Event #8');
+  await expect(construction.getByRole('link',{name:'Event #8',exact:true})).toHaveCount(0);
+  await page.getByRole('navigation',{name:'Explore City details'}).getByRole('link',{name:'Businesses & banks',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Businesses & banks in City'})).toBeVisible();
   expect(await originalCanvas!.evaluate(node=>node.isConnected)).toBe(true);
   await expect(page.getByTestId('city-canvas')).toHaveAttribute('data-camera3d',camera);
   await page.getByRole('button',{name:'Back to City · Esc'}).click();
-  await expect(page.getByRole('dialog',{name:'Evidence in City'})).toBeHidden();
+  await expect(page.getByRole('dialog',{name:'Businesses & banks in City'})).toBeHidden();
   expect(await originalCanvas!.evaluate(node=>node.isConnected)).toBe(true);
   await expect(page.getByTestId('city-canvas')).toHaveAttribute('data-ready','true');
   await expect(page.getByLabel('Keyboard explorer')).toHaveValue('firm:1');
@@ -184,7 +186,7 @@ test('construction before and after states preserve City context through linked 
   const constructionDetails=page.locator('details.city-secondary').filter({has:page.getByText('Construction & citizen actions',{exact:true})});
   if(await constructionDetails.getAttribute('open')===null)await page.getByText('Construction & citizen actions',{exact:true}).click();
   await expect(construction).toContainText('0 under construction · 1 completed');
-  await expect(construction.getByRole('link',{name:'Event #9',exact:true})).toHaveAttribute('href',/city=/);
+  await expect(construction).toContainText('Event #9');
   await expect(construction.getByRole('button',{name:'Demolish · no refund'})).toBeDisabled();
 });
 

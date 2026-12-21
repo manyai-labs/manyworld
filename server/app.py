@@ -15,10 +15,10 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1416,10 +1416,42 @@ def create_app(world: World, *, served_ticks: int | None = None,
             @app.get("/commons", include_in_schema=False)
             @app.get("/commons/{workspace_path:path}", include_in_schema=False)
             async def index(
+                request: Request,
                 run_id: Optional[str] = None,
                 workspace_path: Optional[str] = None,
             ):
-                return FileResponse(str(static_dir / "index.html"))
+                no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+                semantics_version = int(
+                    getattr(getattr(world, "economy", None), "engine_semantics_version", 0) or 0
+                )
+                clean_path = (workspace_path or "").strip("/")
+                if semantics_version >= 29 and run_id:
+                    agent_raw = (request.query_params.get("agent") or "").strip()
+                    agent_qs = (
+                        f"?agent={int(agent_raw)}"
+                        if agent_raw.isascii() and agent_raw.isdigit() and int(agent_raw) > 0
+                        else ""
+                    )
+                    if clean_path in ("world", "live-city"):
+                        return RedirectResponse(
+                            url=f"/runs/{quote(run_id, safe='')}/civilization{agent_qs}",
+                            status_code=307,
+                            headers=no_cache_headers,
+                        )
+                    if clean_path == "people" or clean_path.startswith("people/"):
+                        parts = clean_path.split("/")
+                        path_agent = parts[1].strip() if len(parts) == 2 else ""
+                        resolved_agent_qs = (
+                            f"?agent={int(path_agent)}"
+                            if path_agent.isascii() and path_agent.isdigit() and int(path_agent) > 0
+                            else agent_qs
+                        )
+                        return RedirectResponse(
+                            url=f"/runs/{quote(run_id, safe='')}/civilization{resolved_agent_qs}",
+                            status_code=307,
+                            headers=no_cache_headers,
+                        )
+                return FileResponse(str(static_dir / "index.html"), headers=no_cache_headers)
             app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
         reports_dir = Path(str(world.config.get("report_dir", "reports/out")))
         reports_dir.mkdir(parents=True, exist_ok=True)

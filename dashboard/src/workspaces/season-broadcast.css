@@ -158,6 +158,47 @@
   gap: 10px;
 }
 
+.season-broadcast__metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.season-broadcast__metric-chip {
+  background: var(--ae-surface-1);
+  border: 1px solid var(--ae-border-soft);
+  border-radius: 5px;
+  padding: 8px 10px;
+}
+
+.season-broadcast__metric-chip dt {
+  font-family: var(--ae-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ae-text-3);
+}
+
+.season-broadcast__metric-chip dd {
+  margin: 3px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ae-text-hi);
+  font-variant-numeric: tabular-nums;
+}
+
+.season-broadcast__press-block {
+  display: grid;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.season-broadcast__press-list {
+  display: grid;
+  gap: 10px;
+}
+
 .season-broadcast__bank {
   background: var(--ae-surface-1);
   border: 1px solid var(--ae-border-soft);
