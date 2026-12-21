@@ -709,6 +709,8 @@ class World:
                     except asyncio.CancelledError:
                         cancel_after_phase = True
                 elif phase == "MORNING":
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick)
                     if self.gateway.governor.should_pause():
                         raise BudgetExceeded("world budget exhausted before MORNING")
                     batch_name = (

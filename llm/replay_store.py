@@ -243,41 +243,70 @@ def _exact_localized_recorded_row(
     return None
 
 
-def _replay_invalidated_calls_before_id(gateway: Any, before_source_id: int) -> None:
-    """Journal invalidated source llm_calls rows strictly preceding ``before_source_id``.
+def _load_invalidated_index(gateway: Any) -> dict[int, int]:
+    """One-time scan indexing max invalidated source call id per tick."""
+    cached = getattr(gateway, "_replay_invalidated_max_id_by_tick", None)
+    if cached is not None:
+        return cached
+    index: dict[int, int] = {}
+    if gateway.replay_conn is not None:
+        placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+        rows = gateway.replay_conn.execute(
+            "SELECT id, tick FROM llm_calls "
+            "WHERE cache_key LIKE 'invalidated:%' "
+            f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+            tuple(sorted(REPLAY_OPERATIONAL_PURPOSES)),
+        ).fetchall()
+        for row in rows:
+            t = int(row["tick"])
+            cid = int(row["id"])
+            if cid > index.get(t, 0):
+                index[t] = cid
+    gateway._replay_invalidated_max_id_by_tick = index
+    return index
 
-    When a live run invalidates failed calls on an uncommitted tick and then
-    retries successfully, the invalidated rows remain in the source run's
-    ``llm_calls`` table and Governor spend history. Interleaving their
-    accounting entries right before the next matched source call (strictly
-    ``id < before_source_id ORDER BY id``) preserves exact cumulative Governor
-    spend, canonical ``budget_degradation`` event thresholds, ``llm_calls``
-    row ordering, and replay consumption receipts without ever returning the
-    invalidated failed responses for decisions.
+
+def sync_replay_retry_boundary(gateway: Any, tick: int) -> None:
+    """Restore retry-boundary accounting in strict source-call id order.
+
+    If tick ``tick`` (or any earlier tick) contains invalidated failed calls,
+    all non-operational source rows up to the highest invalidated call ID for
+    ticks ``<= tick`` are journaled once in exact ascending ``id`` order before
+    cohort selection or response lookup:
+    - Invalidated rows are accounted, marked consumed, and never returned as
+      decision responses.
+    - Valid rows that preceded the failure are pre-accounted in exact source
+      order and stored in ``_replay_prelogged_call_ids`` so subsequent response
+      lookups reuse their local call ID without double-charging Governor spend.
+
+    For runs without invalidated calls, this is an O(1) empty-dict check with
+    zero per-call SQL scans.
     """
     if gateway.replay_conn is None:
         return
-    has_inv = getattr(gateway, "_replay_has_invalidated", None)
-    if has_inv is False:
+    inv_index = _load_invalidated_index(gateway)
+    if not inv_index:
         return
-    if has_inv is None:
-        found = gateway.replay_conn.execute(
-            "SELECT 1 FROM llm_calls WHERE COALESCE(cache_key, '') LIKE 'invalidated:%' LIMIT 1"
-        ).fetchone()
-        gateway._replay_has_invalidated = found is not None
-        if not gateway._replay_has_invalidated:
-            return
+    target_max_id = max(
+        (cid for t, cid in inv_index.items() if t <= int(tick)),
+        default=0,
+    )
+    synced_id = int(getattr(gateway, "_replay_boundary_synced_id", 0))
+    if target_max_id <= synced_id:
+        return
     placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
     rows = gateway.replay_conn.execute(
-        "SELECT * FROM llm_calls WHERE id<? "
-        "AND COALESCE(cache_key, '') LIKE 'invalidated:%' "
+        "SELECT * FROM llm_calls WHERE id>? AND id<=? "
         f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
-        (int(before_source_id), *sorted(REPLAY_OPERATIONAL_PURPOSES)),
+        (synced_id, target_max_id, *sorted(REPLAY_OPERATIONAL_PURPOSES)),
     ).fetchall()
+    accounted: set[int] = gateway._replay_accounted_call_ids
+    prelogged: dict[int, int] = gateway._replay_prelogged_call_ids
     for row in rows:
         source_call_id = int(row["id"])
-        if source_call_id in gateway._replay_used_call_ids:
+        if source_call_id in accounted or source_call_id in gateway._replay_used_call_ids:
             continue
+        raw_key = str(row["cache_key"] or "")
         stub_req = LLMRequest(
             tick=int(row["tick"]),
             agent_id=row["agent_id"],
@@ -286,11 +315,16 @@ def _replay_invalidated_calls_before_id(gateway: Any, before_source_id: int) -> 
             system="",
             user="",
         )
-        gateway._log_replay_call(stub_req, str(row["cache_key"] or ""), row)
-        gateway._replay_used_call_ids.add(source_call_id)
-        gateway._replay_consumed_calls.append((
-            source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
-        ))
+        local_call_id = gateway._log_replay_call(stub_req, raw_key, row)
+        accounted.add(source_call_id)
+        if raw_key.startswith("invalidated:"):
+            gateway._replay_used_call_ids.add(source_call_id)
+            gateway._replay_consumed_calls.append((
+                source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
+            ))
+        else:
+            prelogged[source_call_id] = local_call_id
+    gateway._replay_boundary_synced_id = target_max_id
 
 
 def lookup_recorded_call(
@@ -313,6 +347,7 @@ def lookup_recorded_call(
     """
     if gateway.replay_conn is None:
         return None
+    sync_replay_retry_boundary(gateway, int(req.tick))
     position = gateway._replay_positions.get(cache_key, 0)
     row = None
     match_mode = "exact_key"
@@ -352,7 +387,6 @@ def lookup_recorded_call(
     if not row:
         return None
     source_call_id = int(row["id"])
-    _replay_invalidated_calls_before_id(gateway, source_call_id)
     resp = json.loads(row["response_json"]) if row["response_json"] else {}
     parsed, ok = gateway._parse(resp.get("text", "{}"))
     if ok and schema_hint:
@@ -451,4 +485,5 @@ __all__ = [
     "local_event_id_for_replay",
     "localize_replay_event_references",
     "lookup_recorded_call",
+    "sync_replay_retry_boundary",
 ]

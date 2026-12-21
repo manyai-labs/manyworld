@@ -667,21 +667,26 @@ def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(
     }
     replay_gw = Gateway(dst_store, replay_cfg)
     try:
-        res1 = asyncio.run(replay_gw.complete(req1))
-        assert res1.ok is True and res1.parsed["reasoning"] == "first"
-        # After call 1, spend is $0.10 only — invalidated call 2 must NOT have been journaled early.
-        assert replay_gw.governor.total_spend() == pytest.approx(0.10)
-
-        res2 = asyncio.run(replay_gw.complete(req2))
-        assert res2.ok is True and res2.parsed["reasoning"] == "retried"
-        # Replay Governor reflects exact chronological spend ($0.10 + $0.60 + $0.05 = $0.75).
-        assert replay_gw.governor.total_spend() == pytest.approx(0.75)
-        # Canonical budget_degradation event fired at world_fraction == 0.7 (0.10 + 0.60), not 0.6!
+        # 1) Restore retry-boundary accounting before MORNING cohort scheduling.
+        replay_gw.sync_replay_retry_boundary(tick)
+        # Boundary accounts id=1 ($0.10) then id=2 ($0.60) in exact source order ($0.70 -> level 1).
+        assert replay_gw.governor.total_spend() == pytest.approx(0.70)
         deg_events = [
             json.loads(r["payload_json"])
             for r in dst_store.query("SELECT payload_json FROM events WHERE kind='budget_degradation' ORDER BY id")
         ]
         assert deg_events and deg_events[0]["world_fraction"] == pytest.approx(0.7)
+
+        # 2) Replay requests arrive OUT OF ORDER (req2 before req1) — accounting stays exact & once-only!
+        res2 = asyncio.run(replay_gw.complete(req2))
+        assert res2.ok is True and res2.parsed["reasoning"] == "retried"
+        assert replay_gw.governor.total_spend() == pytest.approx(0.75)
+
+        res1 = asyncio.run(replay_gw.complete(req1))
+        assert res1.ok is True and res1.parsed["reasoning"] == "first"
+        # Prelogged call 1 is reused without double-charging Governor spend or duplicating rows.
+        assert replay_gw.governor.total_spend() == pytest.approx(0.75)
+
         # Replay consumption stats account for every non-operational source row once.
         stats = compute_replay_execution_stats(replay_gw)
         assert stats["missing_source_calls"] == 0

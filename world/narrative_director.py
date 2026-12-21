@@ -898,13 +898,14 @@ def _build_citizen_standings(
     as_of_tick: int,
     committed_tick: int,
     reconciled: bool,
+    has_active_tick: bool = False,
     limit: int = 15,
 ) -> list[dict[str, Any]]:
     """Build deterministic top-citizen cash standings from historical-safe ledger entries."""
     if not _table_exists(store, "agents") or not _table_exists(store, "ledger_entries"):
         return []
     tick = int(as_of_tick)
-    is_historical = tick < int(committed_tick)
+    suppress_mutable = tick < int(committed_tick) or bool(has_active_tick)
     cols = _table_columns(store, "agents")
     select_occ = "occupation" if "occupation" in cols else "NULL AS occupation"
     select_role = "role" if "role" in cols else "NULL AS role"
@@ -989,7 +990,7 @@ def _build_citizen_standings(
         fallback_cur = account_currency_by_agent.get(aid, default_currency)
         cash, cur = cash_by_agent.get(aid, (0, fallback_cur))
         arrived = int(row["arrived_tick"] or 0)
-        occ = None if is_historical else str(row["occupation"] or row["role"] or row["kind"] or "citizen")
+        occ = None if suppress_mutable else str(row["occupation"] or row["role"] or row["kind"] or "citizen")
         entries.append({
             "actor_id": aid,
             "display_name": str(row["name"] or f"Citizen {aid}"),
@@ -998,7 +999,7 @@ def _build_citizen_standings(
             "survival_days": max(0, tick - arrived),
             "cash_cents": cash,
             "currency_code": cur,
-            "compute_tier": None if is_historical else str(row["model_tier"] or "local"),
+            "compute_tier": None if suppress_mutable else str(row["model_tier"] or "local"),
             "audit_status": "verified" if reconciled else "unreconciled",
         })
     max_entries = max(1, int(limit))
@@ -1062,7 +1063,7 @@ def _build_press_dispatches(
     out: list[dict[str, Any]] = []
     for row in rows:
         projected = _public_article_projection(
-            store, resolved_cfg, dict(row), enforcement_tick=int(row["tick"])
+            store, resolved_cfg, dict(row), enforcement_tick=int(as_of_tick)
         )
         raw_body = " ".join(str(projected.get("body") or "").split())
         summary = (raw_body[:260].rstrip() + "…") if len(raw_body) > 260 else raw_body
@@ -1701,11 +1702,15 @@ def build_season_broadcast(
         ticks_until = (
             max(0, int(next_unseal) - tick) if next_unseal is not None else None
         )
+        has_active_tick = (
+            "active_tick" in meta.keys() and meta["active_tick"] is not None
+        )
         citizen_standings = _build_citizen_standings(
             store,
             as_of_tick=tick,
             committed_tick=committed_tick,
             reconciled=reconciled,
+            has_active_tick=has_active_tick,
             limit=min(15, leaderboard_limit),
         )
         press_dispatches = _build_press_dispatches(

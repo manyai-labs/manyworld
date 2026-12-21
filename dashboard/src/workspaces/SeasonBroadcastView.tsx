@@ -182,6 +182,10 @@ export function SeasonBroadcastView({
   const dossier = data?.dossier;
   const leaderboard = (data?.leaderboard || []) as LeaderboardRow[];
   const citizenStandings = (data?.citizen_standings || []) as CitizenStandingRow[];
+  const citizenCurrencies = Array.from(
+    new Set(citizenStandings.map((r) => String(r.currency_code || worldCurrency || "USD")).filter(Boolean)),
+  );
+  const multiCurrencyStandings = citizenCurrencies.length > 1;
   const pressDispatches = (data?.press_dispatches || []) as PressDispatchRow[];
   const banks = (weather?.banks || []) as BankWeather[];
   const stories = (dossier?.stories || []) as DossierStory[];
@@ -473,8 +477,12 @@ export function SeasonBroadcastView({
                     ? "External Agent Leaderboard"
                     : citizenStandings.length > 0
                       ? isHistoricalOmitted
-                        ? "Historical Citizen Cash Standings"
-                        : "Citizen Standings"
+                        ? multiCurrencyStandings
+                          ? "Historical Citizen Cash Standings (By Currency)"
+                          : "Historical Citizen Cash Standings"
+                        : multiCurrencyStandings
+                          ? "Citizen Standings (By Currency)"
+                          : "Citizen Standings"
                       : "External Agent Leaderboard"}
                 </h3>
                 <span className="season-broadcast__mono">
@@ -482,10 +490,14 @@ export function SeasonBroadcastView({
                     ? `${leaderboard.length} active entrant${leaderboard.length === 1 ? "" : "s"}`
                     : isHistoricalOmitted
                       ? citizenStandings.length > 0
-                        ? `Top ${citizenStandings.length} living citizens · Day ${season.tick} verified cash`
+                        ? multiCurrencyStandings
+                          ? `${citizenStandings.length} living citizens · ranked per currency (${citizenCurrencies.join(", ")}) · Day ${season.tick}`
+                          : `Top ${citizenStandings.length} living citizens · Day ${season.tick} verified cash`
                         : `Historical Day ${season.tick} · external standings omitted`
                       : citizenStandings.length > 0
-                        ? `Top ${citizenStandings.length} citizens · 0 external entrants`
+                        ? multiCurrencyStandings
+                          ? `${citizenStandings.length} citizens · ranked per currency (${citizenCurrencies.join(", ")}) · 0 external entrants`
+                          : `Top ${citizenStandings.length} citizens · 0 external entrants`
                         : "0 active entrants"}
                 </span>
               </div>
@@ -568,7 +580,11 @@ export function SeasonBroadcastView({
                     <tbody>
                       {citizenStandings.map((row) => (
                         <tr key={row.actor_id}>
-                          <td>{row.rank}</td>
+                          <td>
+                            {multiCurrencyStandings
+                              ? `#${row.rank} ${row.currency_code || worldCurrency || ""}`.trim()
+                              : row.rank}
+                          </td>
                           <td>
                             <strong>{row.display_name}</strong>
                             <div className="season-broadcast__mono">

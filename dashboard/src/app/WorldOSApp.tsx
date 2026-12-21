@@ -67,7 +67,7 @@ function CityHost({
     }
   }
   const resolvedPanel = isLivingCiv && livingCivPanel ? livingCivPanel : panel;
-  if ((isLivingCiv && !scoped) || (!redirectWorld && !redirectPeople && !resolvedPanel)) {
+  if (!scoped && (isLivingCiv || (!redirectWorld && !redirectPeople && !resolvedPanel))) {
     return <LivingCivilizationWorkspace panel={resolvedPanel}>{children}</LivingCivilizationWorkspace>;
   }
   return <WorldWorkspace panel={panel}>{children}</WorldWorkspace>;

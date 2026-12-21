@@ -500,6 +500,12 @@ def test_partial_tick_gates_current_bank_fields_and_historical_broadcast_sanitiz
             assert bank.get("loans_outstanding_cents") is None
             assert bank.get("avg_trust") is None
 
+        # Active unfinished tick (active_tick=6) must also suppress mutable citizen fields at tick 5.
+        during_active = build_season_broadcast(store, as_of_tick=5, include_canonical_hash=False)
+        assert during_active["citizen_standings"]
+        assert all(row["occupation"] is None for row in during_active["citizen_standings"])
+        assert all(row["compute_tier"] is None for row in during_active["citizen_standings"])
+
         # Historical broadcast must omit current mutable occupation alongside compute_tier.
         store.execute("UPDATE run_meta SET active_tick=NULL WHERE id=1")
         store.commit()

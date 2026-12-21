@@ -1575,7 +1575,19 @@ export function CivilizationMap({
                   type="button"
                   aria-label="Pause auto-rotation"
                   aria-pressed={rotationPaused}
-                  onClick={() => setRotationPaused(v => !v)}
+                  onClick={() => {
+                    setRotationPaused(v => {
+                      const nextPaused = !v;
+                      if (!nextPaused) {
+                        const curIdx = activeDockConv
+                          ? displayedConvs.findIndex(c => c.id === activeDockConv.id)
+                          : autoConvIndex;
+                        if (curIdx >= 0) setAutoConvIndex(curIdx);
+                        onSpotlightConv(null);
+                      }
+                      return nextPaused;
+                    });
+                  }}
                 >
                   {rotationPaused ? "▶" : "❚❚"}
                 </button>

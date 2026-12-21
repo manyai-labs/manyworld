@@ -184,7 +184,10 @@ class Gateway:
         self._world_state: Any = None
         self._system_json_cache: dict[str, str] = {}
         self._key_json_cache: dict[str, str] = {}
-        self._replay_has_invalidated: Optional[bool] = None
+        self._replay_invalidated_max_id_by_tick: Optional[dict[int, int]] = None
+        self._replay_boundary_synced_id: int = 0
+        self._replay_accounted_call_ids: set[int] = set()
+        self._replay_prelogged_call_ids: dict[int, int] = {}
         if self.replay:
             source = str(config.get("replay_source_path", "")).strip()
             if not source:
@@ -235,6 +238,9 @@ class Gateway:
             "exact": self._replay_exact_key_count,
             "fallback": self._replay_compatibility_fallback_count,
             "consumed": len(self._replay_consumed_calls),
+            "boundary_synced_id": self._replay_boundary_synced_id,
+            "accounted": set(self._replay_accounted_call_ids),
+            "prelogged": dict(self._replay_prelogged_call_ids),
             "governor": (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -258,6 +264,11 @@ class Gateway:
             self._replay_exact_key_count = snapshot["exact"]
             self._replay_compatibility_fallback_count = snapshot["fallback"]
             self._replay_consumed_calls.truncate(snapshot["consumed"])
+            self._replay_boundary_synced_id = snapshot["boundary_synced_id"]
+            self._replay_accounted_call_ids.clear()
+            self._replay_accounted_call_ids.update(snapshot["accounted"])
+            self._replay_prelogged_call_ids.clear()
+            self._replay_prelogged_call_ids.update(snapshot["prelogged"])
             (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -763,7 +774,13 @@ class Gateway:
                 allowed_models=tuple(target.model for target in plan.targets))
             if replayed is not None:
                 response, source_row = replayed
-                response.call_id = self._log_replay_call(req, cache_key, source_row)
+                source_id = int(source_row["id"])
+                prelogged_id = self._replay_prelogged_call_ids.pop(source_id, None)
+                if prelogged_id is not None:
+                    response.call_id = prelogged_id
+                else:
+                    response.call_id = self._log_replay_call(req, cache_key, source_row)
+                    self._replay_accounted_call_ids.add(source_id)
                 operational_log(logger, logging.DEBUG, "llm.replay.hit",
                                 run_id=self.run_id, model=model, role=req.role,
                                 purpose=req.purpose, agent_id=req.agent_id, tick=req.tick)
@@ -2098,6 +2115,13 @@ class Gateway:
     def _localize_replay_event_references(self, value):
         """Localize event provenance embedded in a recorded model response."""
         return localize_replay_event_references(value, self._local_event_id_for_replay)
+
+    def sync_replay_retry_boundary(self, tick: int) -> None:
+        """Restore retry-boundary spend & accounting in source order before tick scheduling."""
+        if not self.replay or self.replay_conn is None:
+            return
+        from .replay_store import sync_replay_retry_boundary
+        sync_replay_retry_boundary(self, int(tick))
 
     def _replay_lookup(
             self, cache_key: str, req: LLMRequest, schema_hint: str = "",
