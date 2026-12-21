@@ -799,3 +799,26 @@ def test_replay_retry_boundary_respects_phase_isolation(tmp_path):
     finally:
         replay_gw.close()
         dst_world.close()
+
+
+def test_living_civ_prompt_context_excludes_operational_recovery_events(tmp_path):
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9113)
+    try:
+        citizen = store.query_one("SELECT * FROM agents WHERE kind='citizen' ORDER BY id LIMIT 1")
+        assert citizen is not None
+        tick = int(store.tick) + 1
+        # Insert real simulation event followed by operational control-plane markers.
+        real_ev_id = store.log_event(tick, "goods_sale", {"qty": 1}, importance=1.0)
+        store.log_event(tick, "provider_pause", {"reason": "timeout"}, importance=2.0)
+        store.log_event(tick, "llm_retry_cleared", {"active_tick": tick, "cleared_count": 1}, importance=2.0)
+        store.commit()
+
+        ctx = world.runtime.ctx._living_civilization_context(citizen, tick)
+        recent = ctx["press"]["recent_source_events"]
+        kinds = {e["kind"] for e in recent}
+        ids = {e["event_id"] for e in recent}
+        assert "llm_retry_cleared" not in kinds
+        assert "provider_pause" not in kinds
+        assert real_ev_id in ids
+    finally:
+        world.close()

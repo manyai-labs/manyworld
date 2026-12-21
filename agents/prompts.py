@@ -957,11 +957,19 @@ class ContextBuilder:
         ]
 
         # Recent public events usable as source_event_ids for publish_article + outlets.
+        # Exclude operational/control-plane audit markers (such as llm_retry_cleared
+        # and provider_pause) so live recovery events never leak into prompts or
+        # break strict recorded replay.
+        from world.replay_verify import IGNORED_EVENT_KINDS
+
+        excluded_kinds = tuple(sorted(IGNORED_EVENT_KINDS))
+        excluded_placeholders = ",".join("?" for _ in excluded_kinds)
         recent_events = [
             {"event_id": int(r["id"]), "tick": int(r["tick"]), "kind": str(r["kind"])}
             for r in self.store.query(
-                "SELECT id, tick, kind FROM events WHERE tick<=? ORDER BY id DESC LIMIT 5",
-                (tick,),
+                f"SELECT id, tick, kind FROM events WHERE tick<=? "
+                f"AND kind NOT IN ({excluded_placeholders}) ORDER BY id DESC LIMIT 5",
+                (tick, *excluded_kinds),
             )
         ]
         configured_outlets = list(

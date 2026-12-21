@@ -360,7 +360,11 @@ export function MultiverseDiffWorkspace() {
     const scopedBranch = row.key.startsWith("branch:");
     if (scopedBase && baseRunId !== runId) return null;
     if (scopedBranch && branchRunId !== runId) return null;
-    if (isLivingCiv) {
+    const isHistoricalComparison =
+      compareTickParam !== "live" ||
+      Boolean(diffData && activeBranch && diffData.compare_tick < activeBranch.tick);
+    const hasScopedObserver = Boolean(observerState.fork) || observerState.tick !== "live";
+    if (isLivingCiv && !isHistoricalComparison && !hasScopedObserver) {
       return row.entity_type === "agent"
         ? `/runs/${encodeURIComponent(runId)}/civilization?agent=${encodeURIComponent(String(row.entity_id))}`
         : null;
@@ -375,9 +379,15 @@ export function MultiverseDiffWorkspace() {
       q.set("diffBranch", branchRunId);
       if (compareTickParam !== "live") {
         q.set("diffTick", compareTickParam);
-        if (diffData) q.set("tick", String(diffData.compare_tick));
+        q.set("tick", diffData ? String(diffData.compare_tick) : compareTickParam);
+      } else if (diffData && activeBranch && diffData.compare_tick < activeBranch.tick) {
+        q.set("tick", String(diffData.compare_tick));
+      } else if (observerState.tick !== "live") {
+        q.set("tick", observerState.tick);
       }
       q.set("deltaOverlay", "1");
+    } else if (observerState.tick !== "live") {
+      q.set("tick", observerState.tick);
     }
     if (observerState.fork) q.set("fork", observerState.fork);
     return `/runs/${encodeURIComponent(runId)}/world?${q}`;
