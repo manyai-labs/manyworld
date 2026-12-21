@@ -8,7 +8,9 @@ multiplier stretches citizen cadences under budget pressure.
 """
 from __future__ import annotations
 
-from engine.semantics import semantics_version
+import json
+
+from engine.semantics import is_external_research_semantics, semantics_version
 from engine.store import Store, load_json
 
 
@@ -28,6 +30,81 @@ class Scheduler:
         self.retired_news_every = max(1, int(
             config.get("lifecycle", {}).get("retired_news_every", 1)))
         self.residence = None
+        self._has_interrupt_table_cache: bool | None = None
+        from engine.reflexes import validate_interrupt_config
+        im_cfg = validate_interrupt_config(config)
+        self.interrupt_masks_enabled = bool(im_cfg["enabled"])
+        self.interrupt_max_buffered = int(im_cfg["max_buffered_events"])
+
+    def _has_interrupt_table(self) -> bool:
+        if self._has_interrupt_table_cache is None:
+            self._has_interrupt_table_cache = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_interrupt_subscriptions'"
+            ) is not None
+        return self._has_interrupt_table_cache
+
+    def _safety_override_reason(self, agent, tick: int) -> str | None:
+        if str(agent["health"] or "healthy") in {"sick", "critical"}:
+            return "health_shock"
+        aid = int(agent["id"])
+        if self.store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legal_matters'"
+        ) is not None:
+            open_matter = self.store.query_one(
+                "SELECT 1 FROM legal_matters WHERE status IN ('filed','pleading','hearing','settlement_offered') "
+                "AND ((claimant_type='agent' AND claimant_id=?) OR (respondent_type='agent' AND respondent_id=?)) LIMIT 1",
+                (aid, aid),
+            )
+            if open_matter is not None:
+                return "active_court_matter"
+        return None
+
+    def _interrupt_gate(self, agent, tick: int, event_tags: list[str]) -> str:
+        """Return 'wake' | 'allow' | 'suppress' for agent under its interrupt subscription."""
+        if not (self.interrupt_masks_enabled and is_external_research_semantics(self.engine_semantics_version)):
+            return "allow"
+        if not self._has_interrupt_table():
+            return "allow"
+        aid = int(agent["id"])
+        sub = self.store.query_one(
+            "SELECT mask_prefixes_json, timer_tick, buffered_events_json "
+            "FROM agent_interrupt_subscriptions WHERE agent_id=?",
+            (aid,),
+        )
+        if sub is None:
+            return "allow"
+        readonly = bool(getattr(self.store, "read_only", False))
+        if self._safety_override_reason(agent, tick) is not None:
+            return "allow"
+        timer_tick = int(sub["timer_tick"])
+        if int(tick) >= timer_tick:
+            # Timer fired: clear buffer and rotate timer deterministically.
+            if not readonly:
+                self.store.execute(
+                    "UPDATE agent_interrupt_subscriptions SET buffered_events_json='[]', "
+                    "timer_tick=?, updated_tick=? WHERE agent_id=?",
+                    (int(tick) + max(1, self.base_act_every), int(tick), aid),
+                )
+            return "wake"
+        from engine.reflexes import match_interrupt_tag
+        prefixes = json.loads(str(sub["mask_prefixes_json"] or '[""]'))
+        if any(match_interrupt_tag(prefixes, str(tag)) for tag in event_tags):
+            if not readonly:
+                self.store.execute(
+                    "UPDATE agent_interrupt_subscriptions SET buffered_events_json='[]', updated_tick=? WHERE agent_id=?",
+                    (int(tick), aid),
+                )
+            return "wake"
+        if event_tags and not readonly:
+            buf = list(json.loads(str(sub["buffered_events_json"] or "[]")))
+            buf.extend(str(tag) for tag in event_tags)
+            if len(buf) > self.interrupt_max_buffered:
+                buf = buf[-self.interrupt_max_buffered:]
+            self.store.execute(
+                "UPDATE agent_interrupt_subscriptions SET buffered_events_json=?, updated_tick=? WHERE agent_id=?",
+                (json.dumps(buf, separators=(",", ":")), int(tick), aid),
+            )
+        return "suppress"
 
     def scheduled_agents(self, tick: int, cadence_multiplier: int = 1, citizens_enabled: bool = True) -> list:
         sem_ver = semantics_version(self.config, default=1)
@@ -95,6 +172,14 @@ class Scheduler:
                 if int(a["id"]) in wake_state["event_triggered"]:
                     out.append(a)
                 continue
+            if self.interrupt_masks_enabled and is_external_research_semantics(sem_ver):
+                tags = ["observation.salient"] if int(a["id"]) in wake_state["event_triggered"] else []
+                gate = self._interrupt_gate(a, tick, tags)
+                if gate == "suppress":
+                    continue
+                if gate == "wake":
+                    out.append(a)
+                    continue
             agent_cadence_multiplier = max(1, cadence_multiplier)
             if (sem_ver >= 11
                     and str(a["population_tier"] or "periphery") != "core"):

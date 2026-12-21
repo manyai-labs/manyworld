@@ -481,6 +481,8 @@ def main() -> None:
     ap.add_argument("--output", default=None, help="output path for export commands")
     ap.add_argument("--experiment", default=None,
                     help="run a multi-seed experiment from a spec yaml (P1 R14) and exit")
+    ap.add_argument("--strict-batch", action="store_true",
+                    help="enforce pre-registered plan.sha256 and crash-safe SQLite batch lock")
     ap.add_argument("--counterfactual", default=None,
                     help="run a validated paired-seed scenario pack and exit")
     ap.add_argument("--seeds", type=int, default=20,
@@ -670,7 +672,10 @@ def main() -> None:
             spec["config"], approved=args.approve_live_inference)
         # Dispatch the exact resolved config that passed the authorization gate.
         spec.pop("overrides", None)
-        run_experiment(spec)
+        if args.strict_batch:
+            run_experiment(spec, strict_batch=True)
+        else:
+            run_experiment(spec)
         return
 
     if args.report:

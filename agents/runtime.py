@@ -18,7 +18,7 @@ from engine.core import Economy
 from engine.inventory_audit import InventoryAudit
 from engine.keyed_random import policy_seed
 from engine.local_participation import is_local
-from engine.semantics import AGENT_HARNESS_SEMANTICS_VERSION
+from engine.semantics import AGENT_HARNESS_SEMANTICS_VERSION, is_external_research_semantics
 from engine.store import load_json
 from engine.types import positive_integer_id
 from causal import CausalLinkService
@@ -2100,29 +2100,52 @@ class AgentRuntime:
         # model-capable weekly reflection for the core below. Older semantics
         # retain their daily model path unchanged.
         agent_ids = [] if living_world else [int(r["agent_id"]) for r in rows]
+        ext_research = is_external_research_semantics(self.config)
+        use_lineage = ext_research and self.mem.lineage_enabled and self.mem._has_lineage_cols()
+        use_entities = ext_research and self.mem.preserve_entities_on_rollup
         if living_world and rows:
-            obs_by_agent: dict[int, list[tuple[str, float]]] = {}
+            obs_by_agent: dict[int, list[tuple[int, str, float, str, int]]] = {}
             for obs_row in self.store.query(
-                "SELECT agent_id, text, importance FROM memories "
-                "WHERE tick=? AND kind='observation' ORDER BY id",
+                "SELECT id, agent_id, text, importance, entities_json, "
+                + ("depth" if use_lineage else "0 AS depth")
+                + " FROM memories WHERE tick=? AND kind='observation' ORDER BY id",
                 (tick,),
             ):
                 obs_by_agent.setdefault(int(obs_row["agent_id"]), []).append(
-                    (str(obs_row["text"]), float(obs_row["importance"]))
+                    (
+                        int(obs_row["id"]),
+                        str(obs_row["text"]),
+                        float(obs_row["importance"]),
+                        str(obs_row["entities_json"] or "[]"),
+                        int(obs_row["depth"] or 0),
+                    )
                 )
-            summary_rows: list[tuple[int, int, str, str, float, str, int, int]] = []
+            summary_rows: list[tuple] = []
             for row in rows:
                 aid = int(row["agent_id"])
                 observations = obs_by_agent.get(aid)
                 if not observations:
                     continue
-                summary = " | ".join(text for text, _ in observations)[:1800]
+                summary = " | ".join(text for _, text, _, _, _ in observations)[:1800]
                 if not summary:
                     continue
-                importance = max((imp for _, imp in observations), default=1.0)
-                summary_rows.append(
-                    (aid, tick, "summary", summary, float(importance), "[]", tick, 0)
-                )
+                importance = max((imp for _, _, imp, _, _ in observations), default=1.0)
+                if use_entities:
+                    from .memory import merge_memory_entities
+                    ent_json = json.dumps(merge_memory_entities([ent for _, _, _, ent, _ in observations]))
+                else:
+                    ent_json = "[]"
+                if use_lineage:
+                    p_ids = sorted(oid for oid, _, _, _, _ in observations)
+                    p_depth = 1 + max((d for _, _, _, _, d in observations), default=0)
+                    summary_rows.append(
+                        (aid, tick, "summary", summary, float(importance), ent_json, tick, 0,
+                         json.dumps(p_ids, separators=(",", ":")), p_depth)
+                    )
+                else:
+                    summary_rows.append(
+                        (aid, tick, "summary", summary, float(importance), ent_json, tick, 0)
+                    )
             if summary_rows:
                 with self.store.savepoint(f"tick_{tick}_compress_daily"):
                     self.mem.observe_many(summary_rows)
@@ -2175,24 +2198,30 @@ class AgentRuntime:
                 if living_world and r["population_tier"] != "core"
             ]
             if periphery_weekly:
-                daily_by_agent: dict[int, list[tuple[str, float]]] = {}
-                for d_aid, d_text, d_imp in self.store.query_tuples(
-                    "SELECT agent_id, text, importance FROM memories "
+                daily_by_agent: dict[int, list[tuple[int, str, float, str]]] = {}
+                for d_id, d_aid, d_text, d_imp, d_ents in self.store.query_tuples(
+                    "SELECT id, agent_id, text, importance, entities_json FROM memories "
                     "WHERE kind='summary' AND demoted=0 AND tick BETWEEN ? AND ? "
                     "ORDER BY tick, id",
                     (rollup_start, tick),
                 ):
                     daily_by_agent.setdefault(int(d_aid), []).append(
-                        (str(d_text), float(d_imp))
+                        (int(d_id), str(d_text), float(d_imp), str(d_ents or "[]"))
                     )
-                periphery_rollups: list[tuple[int, str, float]] = []
+                periphery_rollups: list[tuple] = []
                 for aid in periphery_weekly:
                     daily = daily_by_agent.get(aid)
                     if daily:
                         summary = "Week summary: " + " | ".join(
-                            text for text, _ in daily)[:1800]
-                        importance = max(imp for _, imp in daily)
-                        periphery_rollups.append((aid, summary, importance))
+                            text for _, text, _, _ in daily)[:1800]
+                        importance = max(imp for _, _, imp, _ in daily)
+                        if ext_research:
+                            from .memory import merge_memory_entities
+                            ents = merge_memory_entities([e for _, _, _, e in daily]) if use_entities else None
+                            pids = [mid for mid, _, _, _ in daily] if use_lineage else None
+                            periphery_rollups.append((aid, summary, importance, ents, pids))
+                        else:
+                            periphery_rollups.append((aid, summary, importance))
                 if periphery_rollups:
                     with self.store.savepoint(f"tick_{tick}_compress_weekly"):
                         self.mem.weekly_rollup_many(
@@ -2201,20 +2230,25 @@ class AgentRuntime:
             weekly_daily_by_agent: Optional[dict[int, list[dict]]] = None
             weekly_obs_by_agent: Optional[dict[int, list[dict]]] = None
             if weekly_ids:
+                if ext_research:
+                    weekly_ids = [aid for aid in weekly_ids if self.mem.consolidation_allowed(aid, tick)]
+            if weekly_ids:
                 weekly_daily_by_agent = {}
                 for start_i in range(0, len(weekly_ids), 500):
                     chunk = weekly_ids[start_i:start_i + 500]
                     marks = ",".join("?" for _ in chunk)
-                    for w_aid, w_tick, w_text, w_imp in self.store.query_tuples(
-                        f"SELECT agent_id, tick, text, importance FROM memories "
+                    for w_id, w_aid, w_tick, w_text, w_imp, w_ents in self.store.query_tuples(
+                        f"SELECT id, agent_id, tick, text, importance, entities_json FROM memories "
                         f"WHERE agent_id IN ({marks}) AND kind='summary' AND demoted=0 "
                         f"AND tick BETWEEN ? AND ? ORDER BY tick, id",
                         (*chunk, rollup_start, tick),
                     ):
                         weekly_daily_by_agent.setdefault(int(w_aid), []).append({
+                            "id": int(w_id),
                             "tick": int(w_tick),
                             "text": w_text,
                             "importance": float(w_imp),
+                            "entities_json": str(w_ents or "[]"),
                         })
                 if model_grounding_active(self.config, tick):
                     weekly_obs_by_agent = {}
@@ -2249,14 +2283,38 @@ class AgentRuntime:
                 )
                 for aid in weekly_ids
             )
-            weekly_batch: list[tuple[int, str, float]] = []
+            weekly_batch: list[tuple] = []
             for aid, res in zip(weekly_ids, weekly_results, strict=True):
                 if isinstance(res, Exception):
                     raise res
+                daily_items = weekly_daily_by_agent.get(aid, []) if weekly_daily_by_agent is not None else []
+                max_src_id = max((int(it["id"]) for it in daily_items if "id" in it), default=0)
                 if res is None:
+                    if ext_research:
+                        self.mem.record_consolidation_result(
+                            aid, tick,
+                            had_new_episodes=bool(daily_items),
+                            produced_output=False,
+                            max_source_mem_id=max_src_id,
+                        )
                     continue
                 summary, importance = res
-                weekly_batch.append((aid, summary, importance))
+                if ext_research:
+                    produced = bool(str(summary or "").strip())
+                    self.mem.record_consolidation_result(
+                        aid, tick,
+                        had_new_episodes=bool(daily_items),
+                        produced_output=produced,
+                        max_source_mem_id=max_src_id,
+                    )
+                    if not produced:
+                        continue
+                    from .memory import merge_memory_entities
+                    ents = merge_memory_entities([it.get("entities_json", "[]") for it in daily_items]) if use_entities else None
+                    pids = [int(it["id"]) for it in daily_items if "id" in it] if use_lineage else None
+                    weekly_batch.append((aid, summary, importance, ents, pids))
+                else:
+                    weekly_batch.append((aid, summary, importance))
             if weekly_batch:
                 self.mem.weekly_rollup_many(
                     tick, weekly_batch, window_start=rollup_start

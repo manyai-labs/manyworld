@@ -11,7 +11,7 @@ import sqlite3
 
 from .migrations import apply_migrations
 
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 41
 
 
 class SchemaCompatibilityError(RuntimeError):

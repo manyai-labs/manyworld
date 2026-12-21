@@ -25,7 +25,8 @@ PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION = 28
 # Living Civilization mechanisms target Semantics 29+.
 FROZEN_LEGACY_MAX_SEMANTICS_VERSION = PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
 LIVING_CIVILIZATION_SEMANTICS_VERSION = 29
-CURRENT_ENGINE_SEMANTICS_VERSION = LIVING_CIVILIZATION_SEMANTICS_VERSION
+EXTERNAL_RESEARCH_SEMANTICS_VERSION = 30
+CURRENT_ENGINE_SEMANTICS_VERSION = EXTERNAL_RESEARCH_SEMANTICS_VERSION
 SUPPORTED_ENGINE_SEMANTICS = (
     *range(1, LEGACY_ENGINE_SEMANTICS_VERSION + 1),
     EDUCATION_SEMANTICS_VERSION,
@@ -36,6 +37,7 @@ SUPPORTED_ENGINE_SEMANTICS = (
     AGENT_HARNESS_SEMANTICS_VERSION,
     PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
     LIVING_CIVILIZATION_SEMANTICS_VERSION,
+    EXTERNAL_RESEARCH_SEMANTICS_VERSION,
 )
 KERNEL_V2_VERSION = 2
 
@@ -142,3 +144,15 @@ def is_living_civilization(config_or_version: Mapping[str, Any] | int | None) ->
     if raw is None:
         return False
     return validate_engine_semantics_version(raw) >= LIVING_CIVILIZATION_SEMANTICS_VERSION
+
+
+def is_external_research_semantics(config_or_version: Mapping[str, Any] | int | None) -> bool:
+    """Return True when the run targets Semantics 30+ external-research mechanisms."""
+    if isinstance(config_or_version, int) and not isinstance(config_or_version, bool):
+        return config_or_version >= EXTERNAL_RESEARCH_SEMANTICS_VERSION
+    if not isinstance(config_or_version, Mapping):
+        return False
+    raw = config_or_version.get("engine_semantics_version")
+    if raw is None:
+        return False
+    return validate_engine_semantics_version(raw) >= EXTERNAL_RESEARCH_SEMANTICS_VERSION

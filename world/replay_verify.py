@@ -47,6 +47,8 @@ EXCLUDED_TABLES = {
     # Operational audit table recording opt-in fuzzy compatibility fallbacks
     # without altering `events.id`. Read directly into `compatibility_fallback_count`.
     "replay_compatibility_fallbacks",
+    # Spec 01/02 content-addressed dedup/cache tables (excluded in hash-contract-v17).
+    "embedding_cache", "prompt_blobs", "prompt_blob_refs",
 }
 IGNORED_COLUMNS = {"created_at", "updated_at", "applied_at"}
 TABLE_IGNORED_COLUMNS = {
@@ -55,6 +57,8 @@ TABLE_IGNORED_COLUMNS = {
     # These are physical-order accelerators derived from source_id/target_id.
     # Canonical replay compares the referenced logical records instead.
     "causal_links": {"dedupe_key", "source_order_key", "target_order_key"},
+    # Spec 02 operational prompt-cache telemetry column (excluded in hash-contract-v17).
+    "llm_calls": {"cached_in_tokens"},
 }
 LOGICAL_ROW_TABLES = {"beliefs", "llm_calls", "memories"}
 SURROGATE_ID_COLUMNS = {
@@ -213,11 +217,23 @@ POPULATION_TABLES = {"person_residence_events", "population_resident_census",
                      "population_movements", "population_movement_assents",
                      "population_commitment_endings", "population_scenario_manifest",
                      "population_scenario_receipts"}
+EXTERNAL_RESEARCH_V036_TABLES = {"memory_consolidation_state", "memory_embeddings"}
+EXTERNAL_RESEARCH_V038_TABLES = {
+    "agent_reflex_rules", "agent_reflex_state", "agent_interrupt_subscriptions",
+}
+EXTERNAL_RESEARCH_V039_TABLES = {"fiscal_tax_schedules", "fiscal_saez_state"}
+EXTERNAL_RESEARCH_V040_TABLES = {"call_auction_clears"}
+EXTERNAL_RESEARCH_V041_TABLES = {"social_trust_edges"}
 SEMANTIC_EXTENSIONS = ((17, 22, HOUSEHOLD_DECISION_TABLES), (18, 23, DAILY_TIME_TABLES),
                        (19, 24, ESTATE_CASH_TABLES), (20, 25, ASSET_SUCCESSION_TABLES),
                        (21, 26, POPULATION_TABLES), (22, 31, EDUCATION_TABLES),
                        (23, 32, PRODUCTION_TABLES), (24, 33, HOUSING_TABLES),
-                       (29, 34, LIVING_CIV_TABLES), (29, 35, LIVING_INST_TABLES))
+                       (29, 34, LIVING_CIV_TABLES), (29, 35, LIVING_INST_TABLES),
+                       (30, 36, EXTERNAL_RESEARCH_V036_TABLES),
+                       (30, 38, EXTERNAL_RESEARCH_V038_TABLES),
+                       (30, 39, EXTERNAL_RESEARCH_V039_TABLES),
+                       (30, 40, EXTERNAL_RESEARCH_V040_TABLES),
+                       (30, 41, EXTERNAL_RESEARCH_V041_TABLES))
 URBAN_TABLES = {"urban_parcels", "urban_construction_projects", "urban_construction_receipts", "urban_projection_history"}
 FRONTIER_TABLES = {"frontier_sites", "frontier_settlements", "frontier_residences",
                    "frontier_tasks", "frontier_votes", "frontier_history"}
@@ -311,7 +327,11 @@ def _logical_llm_call_references(
     """Resolve deterministic call contents on demand within the read snapshot."""
     all_columns = [
         str(column[1]) for column in conn.execute('PRAGMA table_info("llm_calls")')]
-    ignored = IGNORED_COLUMNS | SURROGATE_ID_COLUMNS["llm_calls"]
+    ignored = (
+        IGNORED_COLUMNS
+        | SURROGATE_ID_COLUMNS["llm_calls"]
+        | TABLE_IGNORED_COLUMNS.get("llm_calls", set())
+    )
     identity_columns = [column for column in all_columns if column not in ignored]
     return CallReferences(conn, identity_columns,
                           lambda column, value: _canonical_value(column, value, storage), storage)
@@ -832,6 +852,14 @@ def _table_digest(
             and not _frontier_enabled(conn)
             and conn.execute("SELECT 1 FROM regions WHERE created_tick<>0 LIMIT 1").fetchone() is None):
         ignored = ignored | {"created_tick"}
+    # Migration 36 adds unused lineage defaults on pre-Semantics-30 memories.
+    if (table == "memories"
+            and _engine_semantics(conn) < 30
+            and {"parent_memory_ids_json", "depth"} <= set(all_columns)
+            and conn.execute(
+                "SELECT 1 FROM memories WHERE parent_memory_ids_json IS NOT NULL OR depth<>0 LIMIT 1"
+            ).fetchone() is None):
+        ignored = ignored | {"parent_memory_ids_json", "depth"}
     columns = [column for column in all_columns if column not in ignored]
     where = ""
     params: tuple[Any, ...] = ()
@@ -845,6 +873,8 @@ def _table_digest(
         params = tuple(sorted(OPERATIONAL_LLM_PURPOSES))
     elif table == "external_action_submissions":
         where = " WHERE status='executed'"
+    elif table == "commons_feed_policies" and _engine_semantics(conn) < 30:
+        where = " WHERE NOT (policy_key='hot' AND version=2 AND active=0)"
     elif table == "schema_migrations":
         # The additive migration receipt is not a historical simulated effect.
         # All pre-existing receipts and all Semantics-17 receipts remain exact.
@@ -860,6 +890,9 @@ def _table_digest(
         # historical DBs remain exact without upgrading the recorded source database.
         if not _constitutional_enabled(conn):
             omitted.append("30")
+        # v037_prompt_dedup_and_cache_telemetry is replay-neutral operational DDL.
+        if _engine_semantics(conn) < 30:
+            omitted.append("37")
         where = " WHERE version NOT IN (" + ",".join(omitted) + ")" if omitted else ""
     order = " ORDER BY id" if "id" in all_columns else ""
     selected = ",".join(f'"{column}"' for column in columns)

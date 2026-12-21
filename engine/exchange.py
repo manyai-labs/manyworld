@@ -8,11 +8,72 @@ the cap table.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Optional
 
 from .ledger import Ledger, Leg
 from .store import Store
-from .semantics import FIRM_FINANCE_SEMANTICS_VERSION
+from .semantics import (
+    FIRM_FINANCE_SEMANTICS_VERSION,
+    UnsupportedEngineSemantics,
+    is_external_research_semantics,
+)
+
+SUPPORTED_CLEARING_MODES = frozenset({"continuous", "call_auction"})
+
+
+def compute_mm_skew_quotes(
+    mid_price_cents: int,
+    inventory: int,
+    *,
+    spread_bps: int = 400,
+    inv_limit: int = 200,
+    skew_factor: float = 0.5,
+    min_price_cents: int = 1,
+) -> tuple[int, int] | None:
+    """Pure MM inventory-skew quote helper (unwired to live trading).
+
+    Returns ``(bid_cents, ask_cents)`` or ``None`` if the spread collapses.
+    """
+    if mid_price_cents <= 0 or inv_limit <= 0:
+        return None
+    inv_ratio = max(-1.0, min(1.0, float(inventory) / float(inv_limit)))
+    spread = float(spread_bps) / 10_000.0
+    skew = inv_ratio * float(skew_factor) * spread
+    bid = max(int(min_price_cents), int(round(mid_price_cents * (1.0 - spread / 2.0 - skew))))
+    ask = int(round(mid_price_cents * (1.0 + spread / 2.0 - skew)))
+    if bid >= ask:
+        return None
+    return bid, ask
+
+
+def _validate_market_maker_config(raw: dict | None) -> dict:
+    cfg = raw or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("exchange.market_maker must be a mapping")
+    if bool(cfg.get("enabled", False)):
+        raise ValueError(
+            "live synthetic market_maker is deferred until non-agent holder_type and "
+            "is_external=1 exclusion are implemented; keep market_maker.enabled=false"
+        )
+    spread_bps = cfg.get("spread_bps", 400)
+    if isinstance(spread_bps, bool) or not isinstance(spread_bps, int) or not (1 <= spread_bps <= 5000):
+        raise ValueError("exchange.market_maker.spread_bps must be an integer in [1, 5000]")
+    inv_limit = cfg.get("inv_limit", 200)
+    if isinstance(inv_limit, bool) or not isinstance(inv_limit, int) or inv_limit < 1:
+        raise ValueError("exchange.market_maker.inv_limit must be an integer >= 1")
+    skew_factor = cfg.get("skew_factor", 0.5)
+    import math
+    if isinstance(skew_factor, bool) or not isinstance(skew_factor, (int, float)) or not math.isfinite(float(skew_factor)) or not (0.0 <= float(skew_factor) <= 2.0):
+        raise ValueError("exchange.market_maker.skew_factor must be a finite number in [0.0, 2.0]")
+    return {
+        "enabled": False,
+        "spread_bps": spread_bps,
+        "inv_limit": inv_limit,
+        "skew_factor": float(skew_factor),
+        "account_isolation_mode": "deferred_external_only",
+    }
 
 MARKET_PRICE = None  # market orders carry NULL limit_price_cents
 
@@ -30,7 +91,12 @@ class Exchange:
     def __init__(self, store: Store, ledger: Ledger,
                  circuit_breaker_drop: Optional[float] = None, *,
                  engine_semantics_version: int = 2,
-                 order_ttl_ticks: int = 1):
+                 order_ttl_ticks: int = 1,
+                 clearing_mode: str = "continuous",
+                 max_open_orders_per_agent_per_firm: int = 0,
+                 call_auction_min_batch_orders: int = 2,
+                 market_maker: dict | None = None,
+                 supply_rationing_mode: str = "sequential"):
         self.store = store
         self.ledger = ledger
         self.estate_securities = None
@@ -41,6 +107,22 @@ class Exchange:
         # Default 1-tick session expiration preserves exact historical v1/v2 replay.
         # Configs may opt into multi-tick resting limit orders via exchange.order_ttl_ticks.
         self.order_ttl_ticks = max(1, int(order_ttl_ticks))
+        mode = str(clearing_mode or "continuous").strip()
+        if mode not in SUPPORTED_CLEARING_MODES:
+            raise ValueError(f"unsupported exchange.clearing_mode: {mode!r}")
+        if isinstance(max_open_orders_per_agent_per_firm, bool) or not isinstance(max_open_orders_per_agent_per_firm, int) or max_open_orders_per_agent_per_firm < 0:
+            raise ValueError("exchange.max_open_orders_per_agent_per_firm must be an integer >= 0")
+        if isinstance(call_auction_min_batch_orders, bool) or not isinstance(call_auction_min_batch_orders, int) or call_auction_min_batch_orders < 2:
+            raise ValueError("exchange.call_auction_min_batch_orders must be an integer >= 2")
+        self.market_maker = _validate_market_maker_config(market_maker)
+        if (mode == "call_auction" or max_open_orders_per_agent_per_firm > 0) and not is_external_research_semantics(engine_semantics_version):
+            raise UnsupportedEngineSemantics(
+                "exchange.clearing_mode='call_auction' and max_open_orders_per_agent_per_firm require engine_semantics_version >= 30"
+            )
+        self.clearing_mode = mode
+        self.max_open_orders_per_agent_per_firm = max_open_orders_per_agent_per_firm
+        self.call_auction_min_batch_orders = call_auction_min_batch_orders
+        self.supply_rationing_mode = str(supply_rationing_mode or "sequential")
 
     # ── cap table helpers ────────────────────────────────────────────────────
     def shares_held(self, firm_id: int, holder_type: str, holder_id: int) -> int:
@@ -84,6 +166,11 @@ class Exchange:
     # ── matching (MARKET phase) ──────────────────────────────────────────────
     def match_firm(self, tick: int, firm_id: int) -> list[Fill]:
         """Match the open book for one firm. Returns the fills produced."""
+        if (
+            self.clearing_mode == "call_auction"
+            and is_external_research_semantics(self.engine_semantics_version)
+        ):
+            return self.match_firm_call_auction(tick, firm_id)
         fills: list[Fill] = []
         if (self.engine_semantics_version >= FIRM_FINANCE_SEMANTICS_VERSION
                 and self.store.scalar("SELECT status FROM firms WHERE id=?", (firm_id,)) != "listed"):
@@ -210,6 +297,273 @@ class Exchange:
                     subject_type="firm", subject_id=firm_id, importance=3.5)
                 break
 
+        return fills
+
+    def _record_call_auction_clear(
+        self,
+        *,
+        tick: int,
+        firm_id: int,
+        clearing_price_cents: int | None,
+        cleared_qty: int,
+        buy_depth_qty: int,
+        sell_depth_qty: int,
+        imbalance_qty: int,
+        eligible_orders_count: int,
+        fill_count: int,
+        skipped_self_trades: int,
+        status: str,
+    ) -> None:
+        if self.store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_auction_clears'"
+        ) is None:
+            return
+        payload = {
+            "tick": int(tick),
+            "firm_id": int(firm_id),
+            "clearing_price_cents": int(clearing_price_cents) if clearing_price_cents is not None else None,
+            "cleared_qty": int(cleared_qty),
+            "imbalance_qty": int(imbalance_qty),
+            "skipped_self_trades": int(skipped_self_trades),
+            "status": status,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+        ev_id = self.store.log_event(
+            int(tick),
+            "call_auction_cleared",
+            payload,
+            phase="MARKET",
+            subject_type="firm",
+            subject_id=int(firm_id),
+            importance=1.5 if cleared_qty > 0 else 0.5,
+        )
+        self.store.execute(
+            "INSERT OR IGNORE INTO call_auction_clears("
+            "tick, firm_id, clearing_price_cents, cleared_qty, buy_depth_qty, sell_depth_qty, "
+            "imbalance_qty, eligible_orders_count, fill_count, skipped_self_trades, status, "
+            "clearing_sha256, created_event_id"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                int(tick), int(firm_id),
+                int(clearing_price_cents) if clearing_price_cents is not None else None,
+                int(cleared_qty), int(buy_depth_qty), int(sell_depth_qty),
+                int(imbalance_qty), int(eligible_orders_count), int(fill_count),
+                int(skipped_self_trades), status, digest, ev_id,
+            ),
+        )
+
+    def match_firm_call_auction(self, tick: int, firm_id: int) -> list[Fill]:
+        """Single-price volume-maximizing batch auction with pre-pricing STP."""
+        if (self.engine_semantics_version >= FIRM_FINANCE_SEMANTICS_VERSION
+                and self.store.scalar("SELECT status FROM firms WHERE id=?", (firm_id,)) != "listed"):
+            return []
+        firm_currency = str(self.store.scalar(
+            "SELECT currency_code FROM firms WHERE id=?", (firm_id,), default="USD") or "USD")
+        prev_close = self.last_price(firm_id)
+        orders = self.store.query(
+            "SELECT * FROM orders WHERE firm_id=? AND status IN ('open','partial') "
+            "AND qty_remaining > 0 ORDER BY seq",
+            (firm_id,),
+        )
+        valid_buys: list[dict] = []
+        valid_sells: list[dict] = []
+        acct_by_order: dict[int, int] = {}
+        for o in orders:
+            if self.estate_securities is not None and self.estate_securities.enabled:
+                if not self.estate_securities.valid_order(o, tick):
+                    self._cancel_order(o["id"])
+                    continue
+            aid = int(o["agent_id"])
+            if o["side"] == "buy":
+                acct = self.ledger.agent_checking_id(aid)
+            else:
+                acct = (self.estate_securities.sale_account(o)
+                        if self.estate_securities is not None and self.estate_securities.enabled
+                        else self.ledger.agent_checking_id(aid))
+            if acct is None:
+                self._cancel_order(o["id"])
+                continue
+            acct_ccy = str(self.store.scalar("SELECT currency_code FROM accounts WHERE id=?", (acct,), default="") or "")
+            if acct_ccy != firm_currency:
+                self._cancel_order(o["id"])
+                continue
+            lp = o["limit_price_cents"]
+            if lp is not None and int(lp) <= 0:
+                self._expire_order(o["id"])
+                continue
+            row = dict(o)
+            acct_by_order[int(row["id"])] = int(acct)
+            if row["side"] == "buy":
+                valid_buys.append(row)
+            else:
+                valid_sells.append(row)
+
+        eligible_count = len(valid_buys) + len(valid_sells)
+        if eligible_count < self.call_auction_min_batch_orders:
+            self._record_call_auction_clear(
+                tick=tick, firm_id=firm_id, clearing_price_cents=None, cleared_qty=0,
+                buy_depth_qty=sum(int(b["qty_remaining"]) for b in valid_buys),
+                sell_depth_qty=sum(int(s["qty_remaining"]) for s in valid_sells),
+                imbalance_qty=abs(
+                    sum(int(b["qty_remaining"]) for b in valid_buys)
+                    - sum(int(s["qty_remaining"]) for s in valid_sells)
+                ),
+                eligible_orders_count=eligible_count, fill_count=0,
+                skipped_self_trades=0, status="below_min_batch",
+            )
+            return []
+
+        limit_prices = sorted({
+            int(o["limit_price_cents"])
+            for o in (valid_buys + valid_sells)
+            if o["limit_price_cents"] is not None
+        })
+        if not limit_prices:
+            if prev_close is None or int(prev_close) <= 0:
+                self._record_call_auction_clear(
+                    tick=tick, firm_id=firm_id, clearing_price_cents=None, cleared_qty=0,
+                    buy_depth_qty=sum(int(b["qty_remaining"]) for b in valid_buys),
+                    sell_depth_qty=sum(int(s["qty_remaining"]) for s in valid_sells),
+                    imbalance_qty=abs(
+                        sum(int(b["qty_remaining"]) for b in valid_buys)
+                        - sum(int(s["qty_remaining"]) for s in valid_sells)
+                    ),
+                    eligible_orders_count=eligible_count, fill_count=0,
+                    skipped_self_trades=0, status="no_reference_price",
+                )
+                return []
+            candidate_prices = [int(prev_close)]
+        else:
+            candidate_prices = limit_prices
+
+        # Snapshot balances and shares once for deterministic simulation.
+        base_balances = {
+            acct: max(0, int(self.ledger.balance(acct)))
+            for acct in set(acct_by_order.values())
+        }
+        base_shares = {
+            int(s["agent_id"]): max(0, int(self.shares_held(firm_id, "agent", int(s["agent_id"]))))
+            for s in valid_sells
+        }
+
+        def _simulate_at(price: int) -> tuple[int, int, int, int, int, list[tuple[dict, dict, int]]]:
+            el_buys = sorted(
+                [b for b in valid_buys if b["limit_price_cents"] is None or int(b["limit_price_cents"]) >= price],
+                key=lambda o: (-(int(o["limit_price_cents"]) if o["limit_price_cents"] is not None else 10**15), int(o["seq"])),
+            )
+            el_sells = sorted(
+                [s for s in valid_sells if s["limit_price_cents"] is None or int(s["limit_price_cents"]) <= price],
+                key=lambda o: ((int(o["limit_price_cents"]) if o["limit_price_cents"] is not None else 0), int(o["seq"])),
+            )
+            rem_cash = dict(base_balances)
+            rem_shares = dict(base_shares)
+            buy_work: list[tuple[dict, int]] = []
+            for b in el_buys:
+                acct = acct_by_order[int(b["id"])]
+                aff = rem_cash[acct] // price
+                cap = min(int(b["qty_remaining"]), aff)
+                if cap > 0:
+                    rem_cash[acct] -= cap * price
+                    buy_work.append((b, cap))
+            sell_work: list[tuple[dict, int]] = []
+            for s in el_sells:
+                sid = int(s["agent_id"])
+                cap = min(int(s["qty_remaining"]), rem_shares[sid])
+                if cap > 0:
+                    rem_shares[sid] -= cap
+                    sell_work.append((s, cap))
+
+            demand = sum(q for _, q in buy_work)
+            supply = sum(q for _, q in sell_work)
+            imbalance = abs(demand - supply)
+            # Pre-pricing STP greedy non-self-trade matching.
+            bi = si = 0
+            b_rem = buy_work[0][1] if buy_work else 0
+            s_rem = sell_work[0][1] if sell_work else 0
+            plan: list[tuple[dict, dict, int]] = []
+            exec_vol = 0
+            skipped_stp = 0
+            # Track per-sell remaining pointer so skipping a self-trade doesn't drop a valid later seller.
+            s_caps = [q for _, q in sell_work]
+            while bi < len(buy_work):
+                buy_ord, _ = buy_work[bi]
+                b_aid = int(buy_ord["agent_id"])
+                b_acct = acct_by_order[int(buy_ord["id"])]
+                cur_b_rem = b_rem
+                found_any = False
+                for sj in range(si, len(sell_work)):
+                    if cur_b_rem <= 0:
+                        break
+                    if s_caps[sj] <= 0:
+                        continue
+                    sell_ord, _ = sell_work[sj]
+                    s_aid = int(sell_ord["agent_id"])
+                    s_acct = acct_by_order[int(sell_ord["id"])]
+                    if b_aid == s_aid or b_acct == s_acct:
+                        skipped_stp += 1
+                        continue
+                    q = min(cur_b_rem, s_caps[sj])
+                    plan.append((buy_ord, sell_ord, q))
+                    cur_b_rem -= q
+                    s_caps[sj] -= q
+                    exec_vol += q
+                    found_any = True
+                bi += 1
+                if bi < len(buy_work):
+                    b_rem = buy_work[bi][1]
+                while si < len(sell_work) and s_caps[si] <= 0:
+                    si += 1
+                _ = found_any
+            return exec_vol, imbalance, demand, supply, skipped_stp, plan
+
+        best: tuple[int, int, int, int, int, int, list[tuple[dict, dict, int]]] | None = None
+        for p in candidate_prices:
+            exec_vol, imbalance, demand, supply, skipped_stp, plan = _simulate_at(p)
+            if best is None or exec_vol > best[0] or (exec_vol == best[0] and imbalance < best[1]):
+                best = (exec_vol, imbalance, p, demand, supply, skipped_stp, plan)
+
+        assert best is not None
+        best_vol, best_imb, best_price, demand, supply, skipped_stp, plan = best
+        if best_vol == 0:
+            self._record_call_auction_clear(
+                tick=tick, firm_id=firm_id, clearing_price_cents=None, cleared_qty=0,
+                buy_depth_qty=demand, sell_depth_qty=supply, imbalance_qty=best_imb,
+                eligible_orders_count=eligible_count, fill_count=0,
+                skipped_self_trades=skipped_stp, status="no_cross",
+            )
+            return []
+
+        fills: list[Fill] = []
+        # Maintain updated remaining qty on order dicts for multiple partial fills in one batch.
+        qty_rem_map = {int(o["id"]): int(o["qty_remaining"]) for o in (valid_buys + valid_sells)}
+        for buy_ord, sell_ord, qty in plan:
+            buy_view = dict(buy_ord)
+            sell_view = dict(sell_ord)
+            buy_view["qty_remaining"] = qty_rem_map[int(buy_ord["id"])]
+            sell_view["qty_remaining"] = qty_rem_map[int(sell_ord["id"])]
+            self._settle(tick, firm_id, buy_view, sell_view, int(buy_ord["agent_id"]), int(sell_ord["agent_id"]), qty, best_price)
+            qty_rem_map[int(buy_ord["id"])] -= qty
+            qty_rem_map[int(sell_ord["id"])] -= qty
+            fills.append(Fill(firm_id, int(buy_ord["agent_id"]), int(sell_ord["agent_id"]), qty, best_price))
+
+        status = "cleared"
+        if (self.circuit_breaker_drop and prev_close
+                and best_price <= prev_close * (1.0 - self.circuit_breaker_drop)):
+            status = "halted_circuit_breaker"
+            self.store.log_event(tick, "circuit_breaker", {
+                "firm_id": firm_id, "halt_price_cents": best_price,
+                "prev_close_cents": prev_close,
+                "drop": round(1.0 - best_price / prev_close, 4)}, phase="MARKET",
+                subject_type="firm", subject_id=firm_id, importance=3.5)
+
+        self._record_call_auction_clear(
+            tick=tick, firm_id=firm_id, clearing_price_cents=best_price, cleared_qty=best_vol,
+            buy_depth_qty=demand, sell_depth_qty=supply, imbalance_qty=best_imb,
+            eligible_orders_count=eligible_count, fill_count=len(fills),
+            skipped_self_trades=skipped_stp, status=status,
+        )
         return fills
 
     def _settle(self, tick, firm_id, buy, sell, buyer_id, seller_id, qty, price) -> None:

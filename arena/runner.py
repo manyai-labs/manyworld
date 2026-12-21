@@ -177,11 +177,91 @@ def _builtin_policy(name: str) -> Callable[[dict[str, Any]], AgentDecision]:
             return AgentDecision(action=study, rationale_summary="Investing in skill XP.")
         return conservative(turn)
 
+    def carroll_buffer_stock(turn: dict[str, Any]) -> AgentDecision:
+        """Deterministic Carroll buffer-stock household baseline (ACL24-EconAgent adapted)."""
+        import math
+        from engine.keyed_random import daily_draw
+        obs = turn.get("observations") or {}
+        catalog = list(turn.get("action_catalog") or [])
+        self_obs = obs.get("self") or obs.get("actor") or obs.get("agent") or {}
+        tick = int(obs.get("tick", turn.get("tick", 0)) or 0)
+        actor_id = int(self_obs.get("id", 0) or 0)
+        seed = int(obs.get("seed", 42) or 42)
+        wealth = max(0, _checking_balance_cents(obs))
+        last_income = max(1, int(self_obs.get("last_income_cents", self_obs.get("wage_cents", 1000)) or 1000))
+        curr_income = max(0, int(self_obs.get("income_cents", self_obs.get("wage_cents", last_income)) or last_income))
+        metrics = obs.get("metrics") or {}
+        r_dec = max(0.0, float(metrics.get("policy_rate", 500) or 0.0) / 10_000.0)
+        h_target = 1.0
+        h1 = h_target / (1.0 + r_dec)
+        g = (curr_income - last_income) / float(last_income)
+        d = (wealth / float(last_income)) - h1
+        spend_frac = max(0.0, min(1.0, 1.0 + (d - h1 * g) / max(1e-6, 1.0 + g)))
+        budget = int(wealth * spend_frac)
+        buy_action = _catalog_exact(catalog, "buy_goods")
+        if buy_action is not None and budget > 0:
+            return AgentDecision(action=buy_action, rationale_summary=f"Carroll buffer-stock spend_frac={spend_frac:.3f}.")
+        max_income = max(last_income, curr_income, 1)
+        gamma = 0.1
+        p_work = max(0.0, min(1.0, (max_income / max(1.0, wealth * (1.0 + r_dec))) ** gamma))
+        draw = daily_draw(seed, "carroll_work", tick, actor_id)
+        if math.isfinite(draw) and draw < p_work:
+            job = _catalog_exact(catalog, "apply_job")
+            if job is not None:
+                return AgentDecision(action=job, rationale_summary=f"Carroll labor draw p_work={p_work:.3f}.")
+        return AgentDecision(action={"type": "do_nothing"}, rationale_summary="Carroll buffer-stock hold.")
+
+    def hoarder_bidder(turn: dict[str, Any]) -> AgentDecision:
+        catalog = list(turn.get("action_catalog") or [])
+        buy = _catalog_exact(catalog, "buy_goods") or _catalog_exact(catalog, "place_order")
+        if buy is not None:
+            return AgentDecision(action=buy, rationale_summary="Hoarder bidder accumulating scarce inventory.")
+        return do_nothing(turn)
+
+    def predatory_pricer(turn: dict[str, Any]) -> AgentDecision:
+        catalog = list(turn.get("action_catalog") or [])
+        set_price = _catalog_exact(catalog, "set_price")
+        if set_price is not None:
+            return AgentDecision(action=set_price, rationale_summary="Predatory pricer probing margin floor.")
+        return do_nothing(turn)
+
+    def bank_run_timer(turn: dict[str, Any]) -> AgentDecision:
+        obs = turn.get("observations") or {}
+        catalog = list(turn.get("action_catalog") or [])
+        move_entry = next((item for item in catalog if item.get("type") == "move_deposits" and item.get("enabled", True)), None)
+        metrics = obs.get("metrics") or {}
+        if move_entry is not None and isinstance(metrics, dict):
+            reserve_by_bank = {
+                int(k.rsplit(":", 1)[-1]): float(v)
+                for k, v in metrics.items()
+                if isinstance(k, str) and k.startswith("bank_reserve_ratio:") and k.rsplit(":", 1)[-1].isdigit()
+            }
+            if reserve_by_bank and min(reserve_by_bank.values()) < 0.15:
+                to_field = next((f for f in (move_entry.get("fields") or []) if f.get("name") == "to_bank_id"), None)
+                dest_ids = [int(opt["value"]) for opt in ((to_field or {}).get("options") or []) if opt.get("value") is not None]
+                best_dest = max(dest_ids, key=lambda bid: reserve_by_bank.get(bid, 0.0), default=None)
+                if best_dest is not None:
+                    return AgentDecision(action={"type": "move_deposits", "to_bank_id": best_dest}, rationale_summary="Early bank-run timer exit (<0.15).")
+        return do_nothing(turn)
+
+    def tax_avoidance_idle(turn: dict[str, Any]) -> AgentDecision:
+        obs = turn.get("observations") or {}
+        metrics = obs.get("metrics") or {}
+        tax_bps = int(metrics.get("tax_rate_bps", 0) or 0)
+        if tax_bps >= 2500:
+            return AgentDecision(action={"type": "do_nothing"}, rationale_summary=f"Tax avoidance leisure at {tax_bps}bps.")
+        return conservative(turn)
+
     policies = {
         "do_nothing": do_nothing,
         "conservative": conservative,
         "founder": founder,
         "compute_investor": compute_investor,
+        "carroll_buffer_stock": carroll_buffer_stock,
+        "hoarder_bidder": hoarder_bidder,
+        "predatory_pricer": predatory_pricer,
+        "bank_run_timer": bank_run_timer,
+        "tax_avoidance_idle": tax_avoidance_idle,
     }
     if key not in policies:
         available = ", ".join(sorted(policies))
@@ -669,4 +749,152 @@ def run_arena(
             turn_timeout_seconds=turn_timeout_seconds,
             agent_label=agent_label,
         )
+    )
+
+
+def discounted_returns(rewards: list[float] | tuple[float, ...], gamma: float = 0.99) -> list[float]:
+    """Compute discounted returns ``G_t = r_t + gamma * G_{t+1}`` (fixing missing-gamma bug)."""
+    import math
+    if isinstance(gamma, bool) or not isinstance(gamma, (int, float)) or not math.isfinite(float(gamma)) or not (0.0 <= float(gamma) <= 1.0):
+        raise ValueError("gamma must be finite in [0.0, 1.0]")
+    out = [0.0] * len(rewards)
+    acc = 0.0
+    for idx in range(len(rewards) - 1, -1, -1):
+        acc = float(rewards[idx]) + float(gamma) * acc
+        out[idx] = acc
+    return out
+
+
+def isoelastic_utility(coin: int | float, *, eta: float = 1.0) -> float:
+    """CRRA isoelastic utility guarding ``eta == 1.0`` with scalar ``math.log(max(1.0, coin))``."""
+    import math
+    x = max(1.0, float(coin))
+    if abs(float(eta) - 1.0) < 1e-6:
+        return math.log(x)
+    return (x ** (1.0 - float(eta)) - 1.0) / (1.0 - float(eta))
+
+
+def coin_eq_times_productivity(
+    cash_by_agent_cents: dict[int, int],
+    equality_weight: float = 1.0,
+) -> float:
+    """Pareto welfare metric reusing exact ``Fraction`` Gini from ``engine.position_history``."""
+    if not cash_by_agent_cents:
+        return 0.0
+    from engine.position_history import summarize_person_cash
+    w = max(0.0, min(1.0, float(equality_weight)))
+    summary = summarize_person_cash(cash_by_agent_cents)
+    prod_per_agent = summary["nonnegative_cash_cents"] / max(1, summary["population_count"])
+    equality = w * (1.0 - float(summary["gini"])) + (1.0 - w)
+    return equality * prod_per_agent
+
+
+@dataclass(frozen=True)
+class ExploitabilityResult:
+    target_role: str
+    baseline_arm: str
+    best_challenger_arm: str
+    baseline_mean_reward_cents: int
+    best_challenger_mean_reward_cents: int
+    exploitability_cents: int
+    per_arm_stats: dict[str, dict[str, float | int]]
+    pareto_welfare: dict[str, float]
+    all_ledger_reconciled: bool
+    all_replay_verified: bool
+    plan_sha256: str
+
+
+def run_exploitability_sweep(
+    *,
+    baseline_policy: str,
+    challenger_arms: list[str] | tuple[str, ...],
+    target_role: str,
+    seeds: list[int] | tuple[int, ...],
+    evaluator: Callable[[str, int], dict[str, Any]],
+    resolved_configs: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+    gamma: float = 0.99,
+) -> ExploitabilityResult:
+    """Deterministic ``$0`` scripted best-response exploitability sweep.
+
+    Validates spend boundary, known arm names, non-empty unique seeds, and computes
+    exact integer-cent exploitability ``max_s E[R(s, pi_-i)] - E[R(pi_i, pi_-i)]``.
+    """
+    import hashlib
+    import json
+    from research.counterfactual_studio import ArmSpec, CounterfactualStudySpec, enforce_spend_boundary
+
+    if target_role not in {"citizen", "founder", "bank_depositor"}:
+        raise ValueError(f"unsupported target_role: {target_role!r}")
+    seed_list = list(seeds)
+    if not seed_list or any(isinstance(s, bool) or not isinstance(s, int) or s < 0 or s > 2**31 - 1 for s in seed_list):
+        raise ValueError("seeds must be non-empty non-negative 31-bit integers")
+    if len(set(seed_list)) != len(seed_list):
+        raise ValueError("seeds must be unique")
+    arms = [str(baseline_policy).strip().lower()] + [str(a).strip().lower() for a in challenger_arms]
+    if len(arms) < 2:
+        raise ValueError("at least one challenger arm is required")
+    # Validate every policy name up front (fail closed; no silent fallback).
+    for arm_name in arms:
+        _builtin_policy(arm_name)
+
+    spec = CounterfactualStudySpec(
+        study_id="exploitability_sweep",
+        title="Exploitability Sweep",
+        seeds=tuple(seed_list),
+        ticks=1,
+        arms=tuple(ArmSpec(name=a, is_baseline=(i == 0)) for i, a in enumerate(arms)),
+    )
+    enforce_spend_boundary(spec, list(resolved_configs))
+
+    plan_sha = hashlib.sha256(
+        json.dumps(
+            {"target_role": target_role, "arms": arms, "seeds": seed_list, "gamma": float(gamma)},
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+
+    per_arm_stats: dict[str, dict[str, float | int]] = {}
+    pareto_welfare: dict[str, float] = {}
+    all_reconciled = True
+    all_verified = True
+    for arm in arms:
+        rewards: list[float] = []
+        welfares: list[float] = []
+        for s in seed_list:
+            outcome = evaluator(arm, s)
+            all_reconciled = all_reconciled and bool(outcome.get("ledger_reconciled", True))
+            all_verified = all_verified and bool(outcome.get("replay_verified", True))
+            series = outcome.get("reward_series_cents")
+            if series is not None:
+                ret = discounted_returns(series, gamma=gamma)[0] if series else 0.0
+            else:
+                ret = float(outcome.get("reward_cents", 0))
+            rewards.append(ret)
+            cash_map = outcome.get("cash_by_agent_cents") or {}
+            welfares.append(coin_eq_times_productivity(cash_map) if cash_map else 0.0)
+        mean_r = int(round(sum(rewards) / len(rewards)))
+        per_arm_stats[arm] = {
+            "mean_reward_cents": mean_r,
+            "min_reward_cents": int(round(min(rewards))),
+            "max_reward_cents": int(round(max(rewards))),
+            "seed_count": len(rewards),
+        }
+        pareto_welfare[arm] = sum(welfares) / len(welfares)
+
+    base_arm = arms[0]
+    base_mean = int(per_arm_stats[base_arm]["mean_reward_cents"])
+    best_challenger = max(arms[1:], key=lambda a: (int(per_arm_stats[a]["mean_reward_cents"]), a))
+    best_mean = int(per_arm_stats[best_challenger]["mean_reward_cents"])
+    return ExploitabilityResult(
+        target_role=target_role,
+        baseline_arm=base_arm,
+        best_challenger_arm=best_challenger,
+        baseline_mean_reward_cents=base_mean,
+        best_challenger_mean_reward_cents=best_mean,
+        exploitability_cents=best_mean - base_mean,
+        per_arm_stats=per_arm_stats,
+        pareto_welfare=pareto_welfare,
+        all_ledger_reconciled=all_reconciled,
+        all_replay_verified=all_verified,
+        plan_sha256=plan_sha,
     )

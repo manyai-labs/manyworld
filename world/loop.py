@@ -238,6 +238,23 @@ class World:
         if executor is not None:
             self._writer_executor = None
             executor.shutdown(wait=True)
+        telemetry_cfg = (self.config.get("llm") or {}).get("telemetry") or {}
+        if (
+            bool(telemetry_cfg.get("enabled", False))
+            and not getattr(self.store, "read_only", False)
+            and str(getattr(self.store, "path", ":memory:")) != ":memory:"
+            and hasattr(self.gateway, "telemetry_stats_filename")
+        ):
+            try:
+                from pathlib import Path
+                from llm.gateway import write_llm_stats_json
+                write_llm_stats_json(
+                    self.store.conn,
+                    Path(self.store.path).with_suffix(""),
+                    self.gateway.telemetry_stats_filename,
+                )
+            except Exception:
+                logger.warning("Failed to write LLM telemetry stats on close", exc_info=True)
         self.gateway.close()
         self.store.close()
 
