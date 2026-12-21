@@ -370,8 +370,17 @@ export function LivingCivilizationWorkspace({
     },
   });
 
+  const targetRunId = runId || overview.data?.meta.run_id || "";
+  const servedRunMatches = Boolean(targetRunId) && runStatus.data?.run_id === targetRunId;
+
   const forkMutation = useMutation({
     mutationFn: async () => {
+      if (!runStatus.data?.run_id) {
+        throw new Error("Current served run status is still loading.");
+      }
+      if (!targetRunId || runStatus.data.run_id !== targetRunId) {
+        throw new Error("Forking is only available for the currently served run.");
+      }
       const token = operatorSession.data?.csrf_token;
       if (!token) throw new Error("Operator session token unavailable.");
       const tickNow = Math.max(runStatus.data?.tick ?? -1, overview.data?.meta.tick ?? -1, 0);
@@ -381,6 +390,7 @@ export function LivingCivilizationWorkspace({
           method: "POST",
           headers: { "X-CSRF-Token": token },
           body: JSON.stringify({
+            source_run_id: targetRunId,
             fork_tick: tickNow,
             label: forkLabel.trim() || `Timeline Fork @ Day ${tickNow}`,
             advance_ticks: 3,
@@ -1170,8 +1180,11 @@ export function LivingCivilizationWorkspace({
               <button
                 type="button"
                 className="lc-btn lc-btn--primary"
-                disabled={forkMutation.isPending || !operatorSession.data?.csrf_token}
-                onClick={() => forkMutation.mutate()}
+                disabled={forkMutation.isPending || !operatorSession.data?.csrf_token || !servedRunMatches}
+                title={!servedRunMatches ? "Forking is only available for the currently served run." : undefined}
+                onClick={() => {
+                  if (servedRunMatches) forkMutation.mutate();
+                }}
               >
                 {forkMutation.isPending ? "Forking…" : "Create Paired Fork"}
               </button>
