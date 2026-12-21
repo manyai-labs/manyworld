@@ -120,7 +120,16 @@ class EarnedWages:
                 return 0
             holder = self.holder(claim_id)
             rate = max(0, min(10_000, int(self.store.metric_latest("tax_rate_bps", 0))))
-            tax = gross * rate // 10_000 if holder["owner_type"] == "agent" else 0
+            fiscal = getattr(self.e.gov, "fiscal_policy", None)
+            if (
+                holder["owner_type"] == "agent"
+                and fiscal is not None
+                and self.e.engine_semantics_version >= 30
+                and fiscal.cfg["regime"] != "flat"
+            ):
+                tax, _marginal_bps = fiscal.compute_withholding(gross)
+            else:
+                tax = gross * rate // 10_000 if holder["owner_type"] == "agent" else 0
             target = self._cash_target(holder, currency)
             legs = [Leg(firm["account_id"], -gross, "gross wage payment"),
                     Leg(claim["payable_account_id"], gross, "release wage payable"),

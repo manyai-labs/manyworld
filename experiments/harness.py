@@ -99,35 +99,44 @@ def _run_arm(spec: dict, seed: int, arm: str, data_dir: Path) -> dict:
 
 # ── the experiment ───────────────────────────────────────────────────────────
 def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
-                   data_root: str = "data/experiments", quiet: bool = False) -> dict:
+                   data_root: str = "data/experiments", quiet: bool = False,
+                   strict_batch: bool = False) -> dict:
+    from contextlib import nullcontext
     spec = load_spec(spec_path_or_dict)
     batch = create_batch(spec["name"], {"runner": "experiment-v2", "spec": spec,
                                        "minimum_pairs": 2},
                          data_root=data_root, out_dir=out_dir)
     data_dir = Path(batch["data_dir"])
+    if strict_batch:
+        from research.strict_batch import acquire_batch_lock, create_strict_plan
+        create_strict_plan(data_dir, spec)
+        lock_ctx = acquire_batch_lock(data_dir, timeout_s=0.0)
+    else:
+        lock_ctx = nullcontext()
     arms = ["treatment"] + (["control"] if spec["control"] else [])
     operational_log(logger, logging.INFO, "experiment.started",
                     name=spec["name"], seeds=len(spec["seeds"]), arms=arms,
-                    ticks=spec["ticks"])
+                    ticks=spec["ticks"], strict_batch=strict_batch)
 
     results: list[dict] = []
-    for seed in spec["seeds"]:
-        for arm in arms:
-            if not quiet:
-                print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
-            try:
-                result = _run_arm(spec, seed, arm, data_dir)
-            except Exception as exc:
-                operational_log(logger, logging.ERROR, "experiment.arm.failed",
+    with lock_ctx:
+        for seed in spec["seeds"]:
+            for arm in arms:
+                if not quiet:
+                    print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
+                try:
+                    result = _run_arm(spec, seed, arm, data_dir)
+                except Exception as exc:
+                    operational_log(logger, logging.ERROR, "experiment.arm.failed",
+                                    name=spec["name"], seed=seed, arm=arm,
+                                    error_type=type(exc).__name__, error=str(exc))
+                    raise
+                results.append(result)
+                operational_log(logger, logging.INFO, "experiment.arm.completed" if
+                                result["execution_status"] == "completed" else "experiment.arm.incomplete",
                                 name=spec["name"], seed=seed, arm=arm,
-                                error_type=type(exc).__name__, error=str(exc))
-                raise
-            results.append(result)
-            operational_log(logger, logging.INFO, "experiment.arm.completed" if
-                            result["execution_status"] == "completed" else "experiment.arm.incomplete",
-                            name=spec["name"], seed=seed, arm=arm,
-                            ticks=result["ticks"], reconciled=result["reconciled"],
-                            spend_usd=result["spend_usd"])
+                                ticks=result["ticks"], reconciled=result["reconciled"],
+                                spend_usd=result["spend_usd"])
 
     for row in results:
         if row["eligibility"]["status"] == "eligible":

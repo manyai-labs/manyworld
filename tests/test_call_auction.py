@@ -1,0 +1,128 @@
+"""Verification suite for Spec 05 (v040): call auction, pre-pricing STP & anti-stuffing cap."""
+from __future__ import annotations
+
+from pathlib import Path
+import sqlite3
+
+import pytest
+
+from engine.exchange import Exchange, compute_mm_skew_quotes
+from engine.ledger import Ledger
+from engine.migrations import v040_call_auction_clears as v040
+from engine.semantics import UnsupportedEngineSemantics
+from engine.store import Store
+
+
+def _setup_market(tmp_path: Path, name: str = "ca.db", **ex_kwargs) -> tuple[Store, Ledger, Exchange, int, list[int]]:
+    store = Store(str(tmp_path / name))
+    ledger = Ledger(store)
+    treasury = ledger.system_account("sys:treasury", currency_code="USD")
+    agents: list[int] = []
+    for i in range(3):
+        aid = int(store.execute(
+            "INSERT INTO agents(kind, name, age, health, alive) VALUES('citizen', ?, 30, 'healthy', 1)",
+            (f"A{i}",),
+        ).lastrowid)
+        chk = ledger.create_account("agent", aid, "checking", currency_code="USD")
+        store.update("agents", aid, checking_account_id=chk)
+        ledger.transfer(0, treasury, chk, 100_000, kind="seed")
+        agents.append(aid)
+    firm_id = int(store.execute(
+        "INSERT INTO firms(name, sector, status, currency_code, shares_outstanding, product_json, inventory, founded_tick) "
+        "VALUES('Acme', 'tech', 'listed', 'USD', 100, '{\"product\":\"widget\",\"unit_price_cents\":100}', 10, 0)",
+    ).lastrowid)
+    facct = ledger.create_account("firm", firm_id, "checking", currency_code="USD")
+    store.update("firms", firm_id, account_id=facct)
+    ex = Exchange(store, ledger, engine_semantics_version=30, **ex_kwargs)
+    for aid in agents:
+        ex._adjust_shares(firm_id, "agent", aid, 20)
+    store.commit()
+    return store, ledger, ex, firm_id, agents
+
+
+def test_call_auction_uniform_price_and_stp_bug_guard(tmp_path: Path):
+    store, ledger, ex, fid, (a0, a1, a2) = _setup_market(tmp_path, "stp.db", clearing_mode="call_auction")
+    try:
+        v040.verify(store.conn)
+        # Agent a0 alone places crossing self-trade orders -> MUST produce 0 cleared_qty (no wash clear!).
+        ex.place_order(1, a0, fid, "buy", 10, 200)
+        ex.place_order(1, a0, fid, "sell", 10, 100)
+        assert ex.match_firm(1, fid) == []
+        row0 = store.query_one("SELECT * FROM call_auction_clears WHERE tick=1 AND firm_id=?", (fid,))
+        assert row0 is not None and row0["status"] == "no_cross"
+        assert int(row0["skipped_self_trades"]) >= 1
+        ex.expire_session(1)
+
+        # Now add legitimate cross between a1 and a2 at tick 2 alongside a0's wash orders.
+        ex.place_order(2, a0, fid, "buy", 10, 200)
+        ex.place_order(2, a0, fid, "sell", 10, 100)
+        ex.place_order(2, a1, fid, "buy", 5, 160)
+        ex.place_order(2, a2, fid, "sell", 5, 140)
+        fills = ex.match_firm(2, fid)
+        # All fills must be legitimate non-self-trade fills at a single uniform price.
+        assert all(f.buyer_id != f.seller_id for f in fills)
+        assert len({f.price_cents for f in fills}) == 1
+        assert sum(f.qty for f in fills) == 10
+        row = store.query_one("SELECT * FROM call_auction_clears WHERE tick=2 AND firm_id=?", (fid,))
+        assert row is not None and row["status"] == "cleared"
+        assert int(row["skipped_self_trades"]) >= 1
+        assert ledger.reconcile()[0] is True
+
+        # Immutability triggers block UPDATE/DELETE.
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            store.execute("UPDATE call_auction_clears SET cleared_qty=99 WHERE id=?", (row["id"],))
+        with pytest.raises(sqlite3.IntegrityError, match="permanent"):
+            store.execute("DELETE FROM call_auction_clears WHERE id=?", (row["id"],))
+    finally:
+        store.close()
+
+
+def test_call_auction_market_only_and_batch_threshold_and_circuit_breaker(tmp_path: Path):
+    store, ledger, ex, fid, (a0, a1, _a2) = _setup_market(
+        tmp_path, "edge.db", clearing_mode="call_auction", call_auction_min_batch_orders=2, circuit_breaker_drop=0.2
+    )
+    try:
+        # Below min batch (1 order)
+        ex.place_order(1, a0, fid, "buy", 1, 100)
+        assert ex.match_firm(1, fid) == []
+        assert store.scalar("SELECT status FROM call_auction_clears WHERE tick=1") == "below_min_batch"
+        ex.expire_session(1)
+
+        # Market-only book with no last_price -> no_reference_price
+        ex.place_order(2, a0, fid, "buy", 1, None, order_type="market")
+        ex.place_order(2, a1, fid, "sell", 1, None, order_type="market")
+        assert ex.match_firm(2, fid) == []
+        assert store.scalar("SELECT status FROM call_auction_clears WHERE tick=2") == "no_reference_price"
+        ex.expire_session(2)
+
+        # Circuit breaker halt
+        store.record_metric(2, f"stock:{fid}", 200)
+        ex.place_order(3, a0, fid, "buy", 2, 150)
+        ex.place_order(3, a1, fid, "sell", 2, 100)
+        fills = ex.match_firm(3, fid)
+        assert len(fills) == 1
+        assert store.scalar("SELECT status FROM call_auction_clears WHERE tick=3") == "halted_circuit_breaker"
+        assert store.query_one("SELECT 1 FROM events WHERE kind='circuit_breaker' AND tick=3") is not None
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()
+
+
+def test_mm_guard_and_skew_formula_and_semantics_rejection(tmp_path: Path):
+    store = Store(str(tmp_path / "guard.db"))
+    try:
+        ledger = Ledger(store)
+        with pytest.raises(ValueError, match="deferred"):
+            Exchange(store, ledger, engine_semantics_version=30, market_maker={"enabled": True})
+        with pytest.raises(UnsupportedEngineSemantics):
+            Exchange(store, ledger, engine_semantics_version=29, clearing_mode="call_auction")
+        with pytest.raises(UnsupportedEngineSemantics):
+            Exchange(store, ledger, engine_semantics_version=29, max_open_orders_per_agent_per_firm=2)
+    finally:
+        store.close()
+
+    q_flat = compute_mm_skew_quotes(1000, 0, spread_bps=400, inv_limit=100, skew_factor=0.5)
+    q_long = compute_mm_skew_quotes(1000, 100, spread_bps=400, inv_limit=100, skew_factor=0.5)
+    assert q_flat is not None and q_long is not None
+    assert q_long[0] < q_flat[0] and q_long[1] < q_flat[1]
+    assert compute_mm_skew_quotes(1, 0, spread_bps=1) is None

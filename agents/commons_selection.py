@@ -11,13 +11,15 @@ from engine.commons_contract import CommonsError
 from llm.decisions import decision_hash
 
 
-def observation(service, commons, auth):
+def observation(service, commons, auth, *, feed_kind: str = "chronological"):
+    if feed_kind not in {"chronological", "hot"}:
+        raise ExternalAgentError(400, "invalid feed_kind", "invalid_request")
     if not {SCOPE_COMMONS_READ, SCOPE_COMMONS_WRITE}.issubset(set(auth["scopes"])) or auth.get("actor_id") is None:
         raise ExternalAgentError(403, "Commons read and write scopes are required", "insufficient_scope")
     actor = int(auth["actor_id"])
     commons._local_agent(actor)
     store = service.store
-    feed = commons.preview_feed(actor, kind="chronological", limit=100)
+    feed = commons.preview_feed(actor, kind=feed_kind, limit=100)
     communities = [dict(row) for row in store.query(
         "SELECT c.id,c.name,c.description,c.visibility,m.role FROM commons_communities c "
         "LEFT JOIN commons_memberships m ON m.community_id=c.id AND m.agent_id=? AND m.status='active' "
@@ -106,7 +108,7 @@ def validate_action(commons, auth, view, action, schema):
 
 
 async def recommend(service, commons, gateway, auth, *, observed_tick, observation_hash,
-                    candidate_actions, action_schema, goal=""):
+                    candidate_actions, action_schema, goal="", feed_kind: str = "chronological"):
     selector = SelectionService(gateway, service.config)
     if not selector.enabled("commons", observed_tick):
         raise ExternalAgentError(409, "Commons selection is not enabled", "helper_disabled")
@@ -115,7 +117,7 @@ async def recommend(service, commons, gateway, auth, *, observed_tick, observati
     if not hasattr(service, "_jev_commons_lock"):
         service._jev_commons_lock = asyncio.Lock()
     async with service._jev_commons_lock:
-        view = observation(service, commons, auth)
+        view = observation(service, commons, auth, feed_kind=feed_kind)
         if view["tick"] != observed_tick or view["observation_hash"] != observation_hash:
             raise ExternalAgentError(409, "Commons observation is stale", "stale_projection")
         choices = {}
@@ -149,7 +151,7 @@ async def recommend(service, commons, gateway, auth, *, observed_tick, observati
         selected = selector.accepted_choice(receipt, "recommendation")
         result = {"contract": "commons-jev-advice-v1", "action": None if selected == "none" else choices[selected],
                   "submitted": False, "observation_hash": observation_hash, "receipt": receipt,
-                  "stale": observation(service, commons, auth)["observation_hash"] != observation_hash}
+                  "stale": observation(service, commons, auth, feed_kind=feed_kind)["observation_hash"] != observation_hash}
         service._audit(auth["id"], "jev_commons", "changed", {"tick": observed_tick, "request_hash": identity, "result": result})
         store.commit()
         return result

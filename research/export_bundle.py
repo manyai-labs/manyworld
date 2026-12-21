@@ -197,7 +197,7 @@ def _build_bundle(sqlite_connection, output_root, *, contract_path, fault_hook, 
     contract = load_hash_contract(contract_path)
     if contract_path is None:
         selected = _contract_for_database(sqlite_connection)
-        if selected["id"] in {"hash-contract-v3", "hash-contract-v4", "hash-contract-v5", "hash-contract-v6", "hash-contract-v7", "hash-contract-v8", "hash-contract-v9", "hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v16"}:
+        if selected["id"] in {"hash-contract-v3", "hash-contract-v4", "hash-contract-v5", "hash-contract-v6", "hash-contract-v7", "hash-contract-v8", "hash-contract-v9", "hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v16", "hash-contract-v17"}:
             contract = selected
     verify_hash_contract(sqlite_connection, contract)
     hashes = canonical_hashes(sqlite_connection, contract)

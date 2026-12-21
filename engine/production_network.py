@@ -646,6 +646,7 @@ class ProductionNetwork:
             cash = account["balance_cents"]
             snapshot["firm_cash_cents"] = cash
             snapshot["currency_code"] = firm["currency_code"]
+            snapshot["bottleneck"] = self._bottleneck_report(firm_id, tick)
             sites.append(snapshot)
             desired = int(self.e.firms.product(firm)["output_per_worker"]) * max(1,len(self.e.firms.active_employees(firm_id)))
             needs = {key:max(0,desired*units-snapshot["material_stock"][key]) for key,units in snapshot["recipe"].items()}
@@ -672,3 +673,130 @@ class ProductionNetwork:
                                         "supplier_firm_id":row["id"],"quantity":quantity,"unit_price_cents":price,
                                         "request_key":f"supply:{tick}:{firm_id}:{row['id']}:{quantity}:{price}"})
         return {"sites":sites,"supplier_quotes":offers,"eligible_actions":actions} if sites else None
+
+    # ── Read-only supply-chain bottleneck advisor (Spec 05) ──────────────────
+    def _bottleneck_report(self, firm_id: int, tick: int) -> dict:
+        snapshot = self.site_at(firm_id, tick)
+        if not snapshot:
+            return {"firm_id": int(firm_id), "max_batches": None, "limiting_input": None, "input_batches_available": {}}
+        recipe = snapshot.get("recipe") or {}
+        material_stock = snapshot.get("material_stock") or {}
+        input_batches: dict[str, int] = {}
+        limits: list[tuple[int, str]] = []
+        for key in sorted(recipe):
+            units_per = int(recipe[key])
+            if units_per <= 0:
+                continue
+            avail = max(0, int(material_stock.get(key, 0))) // units_per
+            input_batches[key] = avail
+            limits.append((avail, key))
+        res_rem = snapshot.get("resource_remaining_units")
+        if res_rem is not None:
+            limits.append((max(0, int(res_rem)), "resource_reserve"))
+        cap = snapshot.get("capital")
+        if isinstance(cap, dict) and cap.get("daily_capacity") is not None:
+            limits.append((max(0, int(cap["daily_capacity"])), "capital_capacity"))
+        if not limits:
+            return {
+                "firm_id": int(firm_id),
+                "max_batches": None,
+                "limiting_input": None,
+                "input_batches_available": input_batches,
+            }
+        best_val = min(v for v, _ in limits)
+        limiting = next(k for v, k in sorted(limits, key=lambda x: (x[0], x[1])) if v == best_val)
+        return {
+            "firm_id": int(firm_id),
+            "max_batches": best_val,
+            "limiting_input": limiting,
+            "input_batches_available": input_batches,
+        }
+
+    def max_batches(self, firm_id: int, tick: int) -> int | None:
+        """Read-only max producible output batches at ``tick`` (None if unconstrained)."""
+        return self._bottleneck_report(firm_id, tick)["max_batches"]
+
+    def limiting_input(self, firm_id: int, tick: int) -> str | None:
+        """Read-only limiting input key (or resource_reserve / capital_capacity)."""
+        return self._bottleneck_report(firm_id, tick)["limiting_input"]
+
+    def balance_chain(self, target_firm_id: int, target_units: int) -> dict:
+        """Compute exact integer upstream production requirements via topological DAG walk.
+
+        Uses 3-color DFS cycle detection and ``Fraction`` + ``math.ceil`` propagation
+        (zero float rounding loss, zero DB writes).
+        """
+        from fractions import Fraction
+        import math
+
+        if isinstance(target_units, bool) or not isinstance(target_units, int) or target_units < 0:
+            raise ProductionError("target_units must be a non-negative integer")
+        target_id = int(target_firm_id)
+        site_row = self.store.query_one("SELECT * FROM production_sites WHERE firm_id=?", (target_id,))
+        if site_row is None:
+            raise ProductionError(f"unknown production site for firm {target_id}")
+
+        def _local_supplier(consumer_id: int, product_key: str) -> int | None:
+            row = self.store.query_one(
+                "SELECT s.firm_id FROM production_sites s "
+                "JOIN firms supplier ON supplier.id=s.firm_id "
+                "JOIN firms buyer ON buyer.id=? "
+                "WHERE s.product_key=? AND s.firm_id<>buyer.id "
+                "AND supplier.region_id=buyer.region_id AND supplier.currency_code=buyer.currency_code "
+                "ORDER BY s.firm_id LIMIT 1",
+                (consumer_id, product_key),
+            )
+            return int(row["firm_id"]) if row is not None else None
+
+        color: dict[int, int] = {}
+        post_order: list[int] = []
+        edges: dict[int, list[tuple[str, int, int]]] = {}
+
+        def _dfs(fid: int) -> None:
+            st = color.get(fid, 0)
+            if st == 1:
+                raise ProductionError(f"circular production chain through firm {fid}")
+            if st == 2:
+                return
+            color[fid] = 1
+            rec = self.recipe(fid)
+            deps: list[tuple[str, int, int]] = []
+            for key in sorted(rec):
+                units = int(rec[key])
+                if units <= 0:
+                    continue
+                sup = _local_supplier(fid, key)
+                if sup is not None:
+                    deps.append((key, units, sup))
+                    _dfs(sup)
+                else:
+                    deps.append((key, units, -1))
+            edges[fid] = deps
+            color[fid] = 2
+            post_order.append(fid)
+
+        _dfs(target_id)
+        topo_consumers_first = tuple(reversed(post_order))
+        demand: dict[int, Fraction] = {target_id: Fraction(target_units, 1)}
+        external_raw: dict[str, Fraction] = {}
+        for fid in topo_consumers_first:
+            qty = demand.get(fid, Fraction(0, 1))
+            if qty <= 0:
+                continue
+            for key, units, sup in edges.get(fid, []):
+                needed = qty * Fraction(units, 1)
+                if sup < 0:
+                    external_raw[key] = external_raw.get(key, Fraction(0, 1)) + needed
+                else:
+                    demand[sup] = demand.get(sup, Fraction(0, 1)) + needed
+        return {
+            "target_firm_id": target_id,
+            "target_units": int(target_units),
+            "required_units_by_firm": {
+                int(fid): int(math.ceil(q)) for fid, q in sorted(demand.items()) if q > 0
+            },
+            "external_raw_inputs": {
+                key: int(math.ceil(q)) for key, q in sorted(external_raw.items()) if q > 0
+            },
+            "topological_order": topo_consumers_first,
+        }

@@ -642,3 +642,146 @@ def aggregate_arm_emergence(
         "emergent_seed_count": emergent_count,
         "verdict": verdict,
     }
+
+
+# ── Cascade virality metrics (Spec 06 / OASIS adapted, pure read-only) ──────
+
+@dataclass(frozen=True)
+class CascadeMetricsResult:
+    root_id: int
+    total_scale: int
+    total_depth: int
+    total_max_breadth: int
+    structural_virality: float
+    breadth_by_depth: tuple[int, ...]
+
+
+def compute_cascade_metrics(
+    root_id: int,
+    edges: Sequence[tuple[int, int]],
+) -> CascadeMetricsResult:
+    """Compute exact cascade scale, depth, max breadth, and O(N) Wiener structural virality.
+
+    Ignores self-loops and cycles via BFS tree extraction rooted at ``root_id``.
+    """
+    from collections import deque
+
+    root = int(root_id)
+    children_map: dict[int, list[int]] = {}
+    for p_raw, c_raw in edges:
+        p, c = int(p_raw), int(c_raw)
+        if p == c:
+            continue
+        children_map.setdefault(p, []).append(c)
+
+    # Build cycle-free BFS tree rooted at root.
+    visited: set[int] = {root}
+    tree_children: dict[int, list[int]] = {}
+    order: list[int] = []
+    breadth_by_depth_map: dict[int, int] = {}
+    q: deque[tuple[int, int]] = deque([(root, 0)])
+    max_depth = 0
+    while q:
+        node, depth = q.popleft()
+        order.append(node)
+        if depth > 0:
+            breadth_by_depth_map[depth] = breadth_by_depth_map.get(depth, 0) + 1
+            if depth > max_depth:
+                max_depth = depth
+        for nxt in sorted(children_map.get(node, [])):
+            if nxt in visited:
+                continue
+            visited.add(nxt)
+            tree_children.setdefault(node, []).append(nxt)
+            q.append((nxt, depth + 1))
+
+    n = len(order)
+    if n < 2:
+        return CascadeMetricsResult(
+            root_id=root,
+            total_scale=1,
+            total_depth=0,
+            total_max_breadth=0,
+            structural_virality=0.0,
+            breadth_by_depth=(),
+        )
+
+    # Exact O(N) tree DP for Wiener index (average pairwise shortest path).
+    subtree_size: dict[int, int] = {}
+    pair_dist_sum = 0
+    for node in reversed(order):
+        sz = 1
+        for ch in tree_children.get(node, []):
+            ch_sz = subtree_size[ch]
+            sz += ch_sz
+            pair_dist_sum += ch_sz * (n - ch_sz)
+        subtree_size[node] = sz
+
+    structural_virality = (2.0 * pair_dist_sum) / float(n * (n - 1))
+    breadth_tuple = tuple(breadth_by_depth_map.get(d, 0) for d in range(1, max_depth + 1))
+    return CascadeMetricsResult(
+        root_id=root,
+        total_scale=n,
+        total_depth=max_depth,
+        total_max_breadth=max(breadth_tuple) if breadth_tuple else 0,
+        structural_virality=structural_virality,
+        breadth_by_depth=breadth_tuple,
+    )
+
+
+def extract_commons_cascades(
+    db_path: str | Path,
+    *,
+    entry_types: tuple[str, ...] = ("repost", "quote", "comment"),
+    as_of_tick: int | None = None,
+) -> list[CascadeMetricsResult]:
+    """Read-only extraction of Commons cascades (zero DB mutation, zero sidecars)."""
+    conn = open_read_only_connection(str(db_path))
+    try:
+        has_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='commons_entries'"
+        ).fetchone()
+        if has_table is None:
+            return []
+        params: list[Any] = []
+        where = "WHERE status='published'"
+        if as_of_tick is not None:
+            where += " AND created_tick<=?"
+            params.append(int(as_of_tick))
+        rows = conn.execute(
+            f"SELECT id, parent_entry_id, root_entry_id, entry_type FROM commons_entries {where} ORDER BY id",
+            tuple(params),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    allowed = set(entry_types)
+    roots: list[int] = []
+    edges_by_root: dict[int, list[tuple[int, int]]] = {}
+    for eid, parent_id, root_id, etype in rows:
+        eid_i = int(eid)
+        if parent_id is None:
+            roots.append(eid_i)
+            edges_by_root.setdefault(eid_i, [])
+        elif str(etype) in allowed:
+            rt = int(root_id) if root_id is not None else int(parent_id)
+            edges_by_root.setdefault(rt, []).append((int(parent_id), eid_i))
+    return [compute_cascade_metrics(r, edges_by_root.get(r, [])) for r in sorted(set(roots))]
+
+
+def normalized_cascade_rmse(
+    simulated: Sequence[float],
+    observed: Sequence[float],
+) -> float | None:
+    """RMSE / max(observed); returns None on empty, length mismatch, or max(observed) <= 0."""
+    if not simulated or not observed or len(simulated) != len(observed):
+        return None
+    obs_vals = [float(v) for v in observed]
+    sim_vals = [float(v) for v in simulated]
+    obs_max = max(obs_vals)
+    if not math.isfinite(obs_max) or obs_max <= 0.0:
+        return None
+    mse = sum((s - o) ** 2 for s, o in zip(sim_vals, obs_vals)) / len(obs_vals)
+    if not math.isfinite(mse) or mse < 0.0:
+        return None
+    return math.sqrt(mse) / obs_max

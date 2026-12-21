@@ -66,6 +66,8 @@ class WorldState:
         self.rumor_heard_by_agent: dict[int, list[dict[str, Any]]] = {}
         # Compact tuple layout: (id, tick, kind, text, importance, entities_frozenset)
         self.recent_memories_by_agent: dict[int, list[tuple[int, int, str, str, float, frozenset[str]]]] = {}
+        # Side-map keeping last_accessed_tick without altering the 6-tuple shape (Spec 01).
+        self.memory_last_accessed_by_id: dict[int, int] = {}
         self.memories_hydrated_for: set[int] = set()
         self.cohort_agent_ids: Optional[set[int]] = None
         self.unfiled_wage_missed_by_agent: dict[int, dict[str, Any]] = {}
@@ -757,18 +759,23 @@ class WorldState:
         )
         if need_full:
             by_agent: dict[int, list[tuple[int, int, str, str, float, frozenset[str]]]] = defaultdict(list)
-            for mid, aid, m_tick, m_kind, m_text, m_imp, raw_ents in s.query_tuples(
-                "SELECT id, agent_id, tick, kind, text, importance, entities_json "
+            last_accessed: dict[int, int] = {}
+            for mid, aid, m_tick, m_kind, m_text, m_imp, raw_ents, m_last_acc in s.query_tuples(
+                "SELECT id, agent_id, tick, kind, text, importance, entities_json, last_accessed_tick "
                 "FROM memories WHERE demoted=0 ORDER BY tick DESC, id ASC"
             ):
                 aid_int = int(aid)
                 bucket = by_agent[aid_int]
                 if len(bucket) < 200:
+                    mid_int = int(mid)
+                    m_tick_int = int(m_tick)
                     bucket.append((
-                        int(mid), int(m_tick), str(m_kind), str(m_text),
+                        mid_int, m_tick_int, str(m_kind), str(m_text),
                         float(m_imp), self._parse_entities_cached(raw_ents),
                     ))
+                    last_accessed[mid_int] = int(m_last_acc) if m_last_acc is not None else m_tick_int
             self._mem_store_by_agent = dict(by_agent)
+            self.memory_last_accessed_by_id = last_accessed
             self._mem_max_id = max_id
             self._mem_total_count = total_count
             self._mem_demoted_count = demoted_count
@@ -785,14 +792,14 @@ class WorldState:
             return
 
         added_rows = s.query_tuples(
-            "SELECT id, agent_id, tick, kind, text, importance, entities_json, demoted "
+            "SELECT id, agent_id, tick, kind, text, importance, entities_json, demoted, last_accessed_tick "
             "FROM memories WHERE id > ? ORDER BY tick DESC, id ASC",
             (self._mem_max_id,),
         )
         added_sum_id = 0
         added_imp_sum = 0.0
         added_content_sig = 0
-        for mid, _aid, m_tick, m_kind, m_text, m_imp, raw_ents, _m_dem in added_rows:
+        for mid, _aid, m_tick, m_kind, m_text, m_imp, raw_ents, _m_dem, _m_last_acc in added_rows:
             added_sum_id += int(mid)
             added_imp_sum += float(m_imp)
             added_content_sig += (
@@ -809,13 +816,18 @@ class WorldState:
             self._sync_memory_store(s)
             return
         touched: dict[int, list[tuple[int, int, str, str, float, frozenset[str]]]] = defaultdict(list)
-        for mid, aid, m_tick, m_kind, m_text, m_imp, raw_ents, m_demoted in added_rows:
+        for mid, aid, m_tick, m_kind, m_text, m_imp, raw_ents, m_demoted, m_last_acc in added_rows:
             if m_demoted:
                 continue
+            mid_int = int(mid)
+            m_tick_int = int(m_tick)
             touched[int(aid)].append((
-                int(mid), int(m_tick), str(m_kind), str(m_text),
+                mid_int, m_tick_int, str(m_kind), str(m_text),
                 float(m_imp), self._parse_entities_cached(raw_ents),
             ))
+            self.memory_last_accessed_by_id[mid_int] = (
+                int(m_last_acc) if m_last_acc is not None else m_tick_int
+            )
         for aid_int, new_items in touched.items():
             existing = self._mem_store_by_agent.get(aid_int)
             if not existing:

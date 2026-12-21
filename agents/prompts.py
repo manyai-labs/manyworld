@@ -2648,6 +2648,8 @@ class ContextBuilder:
                 ctx["taylor_inflation_weight"] = float(cb["taylor_inflation_weight"])
             if cb.get("taylor_unemployment_weight") is not None:
                 ctx["taylor_unemployment_weight"] = float(cb["taylor_unemployment_weight"])
+            if cb.get("taylor_preset") is not None:
+                ctx["taylor_preset"] = str(cb["taylor_preset"])
         return ctx
 
     # ── render LLM messages from a context ───────────────────────────────────
@@ -2734,7 +2736,9 @@ class ContextBuilder:
                          + json.dumps(context["production_network"], separators=(",", ":")))
         if context.get("education"):
             lines.append("[PRIVATE EDUCATION - OWN AND CURRENT WARDS] " + json.dumps(context["education"], separators=(",", ":")))
-        lines.extend(render_cognition_and_civic_user_slices(context))
+        from engine.semantics import is_external_research_semantics as _is_ext_res
+        _sort_slices = bool((config.get("llm") or {}).get("prompt_slices_sort_keys", True)) and _is_ext_res(config)
+        lines.extend(render_cognition_and_civic_user_slices(context, sort_keys=_sort_slices))
         beliefs = context.get("beliefs", {})
         if beliefs:
             belief_items = list(beliefs.items())

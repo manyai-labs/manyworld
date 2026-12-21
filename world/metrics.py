@@ -154,6 +154,24 @@ class Metrics:
                 fx_vol_c if fx_vol_c is not None else self.store.scalar(
                     "SELECT COALESCE(SUM(base_qty),0) FROM fx_trades WHERE tick=?", (tick,), default=0)
             )
+        if self.semantics_version >= 30:
+            import math
+            listed_firms = self.store.query_tuples("SELECT id FROM firms WHERE status='listed' ORDER BY id")
+            for (fid_raw,) in listed_firms:
+                fid_i = int(fid_raw)
+                prices = [
+                    int(p)
+                    for (p,) in self.store.query_tuples(
+                        "SELECT price_cents FROM trades WHERE firm_id=? AND tick<=? ORDER BY id DESC LIMIT 30",
+                        (fid_i, tick),
+                    )
+                ]
+                if prices:
+                    mean_p = sum(prices) / len(prices)
+                    std_p = math.sqrt(sum((p - mean_p) ** 2 for p in prices) / len(prices)) if len(prices) >= 2 else 0.0
+                    out[f"equity_volatility:{fid_i}"] = std_p
+                    out[f"equity_min_recent:{fid_i}"] = float(min(prices))
+                    out[f"equity_max_recent:{fid_i}"] = float(max(prices))
         if population is not None:
             out.update(population)
             # Empty denominators are unavailable, not zero unemployment/mood.

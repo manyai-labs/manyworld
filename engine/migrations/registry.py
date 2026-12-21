@@ -29,6 +29,12 @@ from . import (
     v033_housing_construction,
     v034_living_civilization,
     v035_living_institutions,
+    v036_memory_lineage_and_embeddings,
+    v037_prompt_dedup_and_cache_telemetry,
+    v038_reflexes_and_interrupt_masks,
+    v039_fiscal_policy_state,
+    v040_call_auction_clears,
+    v041_social_trust_and_hot_v2,
 )
 
 
@@ -124,6 +130,39 @@ _MIGRATIONS = (
     Migration.create(33, v033_housing_construction.NAME, v033_housing_construction.SQL, verify=v033_housing_construction.verify),
     Migration.create(34, v034_living_civilization.NAME, v034_living_civilization.SQL, verify=v034_living_civilization.verify),
     Migration.create(35, v035_living_institutions.NAME, v035_living_institutions.SQL, verify=v035_living_institutions.verify),
+    Migration.create(
+        36, v036_memory_lineage_and_embeddings.NAME,
+        v036_memory_lineage_and_embeddings.SQL,
+        verify=v036_memory_lineage_and_embeddings.verify,
+        apply_fn=v036_memory_lineage_and_embeddings.apply,
+    ),
+    Migration.create(
+        37, v037_prompt_dedup_and_cache_telemetry.NAME,
+        v037_prompt_dedup_and_cache_telemetry.SQL,
+        verify=v037_prompt_dedup_and_cache_telemetry.verify,
+        apply_fn=v037_prompt_dedup_and_cache_telemetry.apply,
+    ),
+    Migration.create(
+        38, v038_reflexes_and_interrupt_masks.NAME,
+        v038_reflexes_and_interrupt_masks.SQL,
+        verify=v038_reflexes_and_interrupt_masks.verify,
+    ),
+    Migration.create(
+        39, v039_fiscal_policy_state.NAME,
+        v039_fiscal_policy_state.SQL,
+        verify=v039_fiscal_policy_state.verify,
+    ),
+    Migration.create(
+        40, v040_call_auction_clears.NAME,
+        v040_call_auction_clears.SQL,
+        verify=v040_call_auction_clears.verify,
+    ),
+    Migration.create(
+        41, v041_social_trust_and_hot_v2.NAME,
+        v041_social_trust_and_hot_v2.SQL,
+        verify=v041_social_trust_and_hot_v2.verify,
+        apply_fn=v041_social_trust_and_hot_v2.apply,
+    ),
 )
 
 

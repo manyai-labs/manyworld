@@ -176,12 +176,38 @@ def compile_candidates(context: dict, tick: int, policy: dict) -> DecisionMenu:
                 employment.append(([action], {"wage_cents": wage, "job_title": title}))
 
     candidates = []
+    probe_cfg = policy.get("utility_probes") or context.get("utility_probes") or {}
+    sem_ver = int(policy.get("engine_semantics_version", context.get("engine_semantics_version", 1)) or 1)
+    from engine.semantics import is_external_research_semantics
+    probes_active = bool(probe_cfg.get("enabled", False)) and is_external_research_semantics(sem_ver)
+    validated_probe_cfg = None
+    if probes_active:
+        from .utility_probes import validate_utility_probes_config
+        validated_probe_cfg = validate_utility_probes_config({"cognition": {"utility_probes": probe_cfg}})
+    reserve_floor = cash - cash * policy["spending_bps"] // 10000
     for (goods_actions, goods_facts), (job_actions, job_facts) in product(shopping, employment):
         actions = goods_actions + job_actions
         identity = "c_" + decision_hash(actions)[:20] if actions else "wait"
-        candidates.append({"id": identity, "actions": actions, "facts": {
+        facts = {
             **goods_facts, **job_facts, "currency_code": currency,
-            "remaining_cash_cents": cash - goods_facts["spending_cents"]}})
+            "remaining_cash_cents": cash - goods_facts["spending_cents"],
+        }
+        if probes_active and validated_probe_cfg is not None:
+            from .utility_probes import evaluate_candidate_utility_delta_milli, liquidity_advisory
+            probe = evaluate_candidate_utility_delta_milli(
+                cash,
+                -int(goods_facts["spending_cents"]),
+                model=validated_probe_cfg["default_model"],
+                eta=validated_probe_cfg["default_eta"],
+                rho=validated_probe_cfg["default_rho"],
+            )
+            probe["liquidity_advisory"] = liquidity_advisory(
+                facts["remaining_cash_cents"],
+                reserve_floor,
+                reserve_buffer_months=validated_probe_cfg["reserve_buffer_months"],
+            )
+            facts.update(probe)
+        candidates.append({"id": identity, "actions": actions, "facts": facts})
     candidates.sort(key=lambda candidate: candidate["id"])
     candidates.append({"id": "escalate", "actions": [], "facts": {
         "meaning": "The available choices do not cover this situation; request the declared escalation."}})

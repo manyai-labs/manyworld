@@ -8,7 +8,13 @@ import {
   type RefObject,
 } from "react";
 import type { ProjectionEnvelope } from "../generated/worldOs";
-import { playbackElapsed, updatePlayback } from "../lib/recordedPlayback.js";
+import {
+  buildEventMarkers,
+  playbackElapsed,
+  seekPlayback,
+  stepPlaybackToEvent,
+  updatePlayback,
+} from "../lib/recordedPlayback.js";
 import { CityCameraControls } from "./CityCameraControls.jsx";
 import { serializeCityCamera } from "../lib/cityCamera.js";
 import { recordedCameraTransform, recordedPointCamera } from "../lib/recordedCamera.js";
@@ -464,6 +470,19 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
   const playback = useRef<{ elapsed: number; startedAt: number | null; speed: number }>({ elapsed: 0, startedAt: null, speed: 1 });
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [playbackPlaying, setPlaybackPlaying] = useState(false);
+  const [scrubMs, setScrubMs] = useState(0);
+  const dayDurationMs = plan.dayMs ?? DAY_MS;
+  const scrubMarkers = useMemo(() => {
+    const t = mapTick ?? 0;
+    return buildEventMarkers(
+      [
+        { id: `t${t}-morning`, tick: 0, kind: "morning", label: "Morning" },
+        { id: `t${t}-business`, tick: 1, kind: "business", label: "Business" },
+        { id: `t${t}-evening`, tick: 2, kind: "evening", label: "Evening" },
+      ],
+      { maxTick: 2, durationMs: dayDurationMs },
+    );
+  }, [mapTick, dayDurationMs]);
   const lastFrame = useRef<{
     clock: Clock;
     positions: Map<number, { x: number; y: number; offsetX: number; offsetY: number }>;
@@ -1120,6 +1139,49 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
       </div>
       <div className="live-city__leg-track"><i /></div>
       <div className="live-city__day-track"><i /></div>
+      <div className="live-city__scrubber" role="group" aria-label="Recorded day timeline scrubber" style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginTop: "0.35rem" }}>
+        <button
+          type="button"
+          className="button"
+          aria-label="Previous day event"
+          disabled={unresolved || Boolean(mapError) || !model.agents.length}
+          onClick={() => {
+            const now = performance.now();
+            playback.current = stepPlaybackToEvent(playback.current, scrubMarkers, -1, dayDurationMs, now);
+            setScrubMs(Math.round(playback.current.elapsed));
+            paint(now);
+          }}
+        >‹</button>
+        <input
+          type="range"
+          min={0}
+          max={dayDurationMs}
+          step={250}
+          value={Math.min(dayDurationMs, Math.max(0, scrubMs))}
+          aria-label="Scrub recorded day position"
+          disabled={unresolved || Boolean(mapError) || !model.agents.length}
+          style={{ flex: 1 }}
+          onChange={event => {
+            const next = Number(event.target.value);
+            const now = performance.now();
+            playback.current = seekPlayback(playback.current, next, dayDurationMs, now);
+            setScrubMs(Math.round(playback.current.elapsed));
+            paint(now);
+          }}
+        />
+        <button
+          type="button"
+          className="button"
+          aria-label="Next day event"
+          disabled={unresolved || Boolean(mapError) || !model.agents.length}
+          onClick={() => {
+            const now = performance.now();
+            playback.current = stepPlaybackToEvent(playback.current, scrubMarkers, 1, dayDurationMs, now);
+            setScrubMs(Math.round(playback.current.elapsed));
+            paint(now);
+          }}
+        >›</button>
+      </div>
     </aside>
 
     <CityCameraControls getCamera={() => cameraPositionRef.current} onCameraChange={onCameraChange}
@@ -1131,7 +1193,7 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
     {followId != null && <p className="recorded-day__follow-status" role="status">{canFollow
       ? `Following person #${followId} through recorded placements. Camera motion uses display time.`
       : `Follow paused for person #${followId}: no visible, living person with public recorded placements in this frame.`}</p>}
-    <p className="recorded-day__truth">Movement is interpolated between recorded placements. Playback does not advance the world.
+    <p className="recorded-day__truth">Routes shown are <strong>illustrative</strong> interpolations between recorded placements — not measured street travel. Playback does not advance the world.
       {!historical && " A newly committed day resets playback to paused. Pin this day to keep watching it."}</p>
     {frame && !error && <p className="recorded-day__coverage">
       <b>{model.counts.agents} of {visibleAgentIds.length}</b> visible residents have recorded placements.

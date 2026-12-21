@@ -416,6 +416,84 @@ class Firms:
                 network.retail_receipt(tick, firm, buyer_agent_id, buyer_acct, qty, price, txn_id)
         return {"ok": True, "qty": qty, "total_cents": total, "unit_price_cents": price}
 
+    def buy_goods_batch(
+        self,
+        tick: int,
+        firm_id: int,
+        requests: list[tuple[int, int]],
+    ) -> list[dict]:
+        """Opt-in largest-remainder wholesale/retail batch allocation (Semantics 30+)."""
+        from .rationing import allocate_largest_remainder
+        from .semantics import UnsupportedEngineSemantics, is_external_research_semantics
+
+        if not is_external_research_semantics(self.engine_semantics_version):
+            raise UnsupportedEngineSemantics("buy_goods_batch requires engine_semantics_version >= 30")
+        firm_row = self.get(firm_id)
+        if not firm_row:
+            return [{"ok": False, "buyer_agent_id": int(b), "reason": "firm unavailable"} for b, _ in requests]
+        firm = dict(firm_row)
+        prod = self.product(firm)
+        network = getattr(self, "production_network", None)
+        registered = network is not None and network.site(firm_id) is not None
+        if firm["status"] == "bankrupt" or (registered and firm["status"] not in ("private", "listed")):
+            return [{"ok": False, "buyer_agent_id": int(b), "reason": "firm unavailable"} for b, _ in requests]
+        price = int(prod["unit_price_cents"])
+        stock = int(firm["inventory"])
+        firm_ccy = str(firm["currency_code"] or "USD")
+        results: dict[int, dict] = {}
+        capped: dict[int, int] = {}
+        accts: dict[int, int] = {}
+        for buyer_id_raw, qty_raw in requests:
+            bid = int(buyer_id_raw)
+            qty = int(qty_raw)
+            if qty <= 0:
+                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "qty must be positive"}
+                continue
+            acct = self.ledger.agent_checking_id(bid)
+            if acct is None:
+                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "no account"}
+                continue
+            acct_row = self.store.query_one("SELECT balance_cents, currency_code FROM accounts WHERE id=?", (acct,))
+            if acct_row is None:
+                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "no account"}
+                continue
+            if str(acct_row["currency_code"] or "USD") != firm_ccy:
+                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "cross-border purchases require a trade shipment and FX"}
+                continue
+            affordable = int(acct_row["balance_cents"]) // price if price > 0 else qty
+            cap = min(qty, affordable)
+            if cap <= 0:
+                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "insufficient funds"}
+                continue
+            capped[bid] = capped.get(bid, 0) + cap
+            accts[bid] = int(acct)
+        alloc = allocate_largest_remainder(stock, capped) if capped else {}
+        new_stock = stock
+        with self.store.savepoint("network_retail_batch"):
+            for bid in sorted(alloc):
+                qty = int(alloc[bid])
+                if qty <= 0:
+                    results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "out of stock"}
+                    continue
+                total = qty * price
+                txn_id = self.ledger.transfer(
+                    tick, accts[bid], int(firm["account_id"]), total,
+                    kind="goods_purchase", memo=f"buy {qty} {prod['product']}",
+                )
+                new_stock -= qty
+                self.store.log_event(tick, "goods_sale", {
+                    "firm_id": firm_id, "buyer_id": bid, "qty": qty,
+                    "unit_price_cents": price, "total_cents": total}, phase="MARKET")
+                if registered:
+                    network.retail_receipt(tick, firm, bid, accts[bid], qty, price, txn_id)
+                results[bid] = {
+                    "ok": True, "buyer_agent_id": bid, "qty": qty,
+                    "total_cents": total, "unit_price_cents": price,
+                }
+            if new_stock != stock:
+                self.store.update("firms", firm_id, inventory=new_stock)
+        return [results[int(b)] for b, _ in requests]
+
     # ── payroll (NIGHT_CLOSE on paydays) ─────────────────────────────────────
     def process_payroll(self, tick: int) -> None:
         if self.engine_semantics_version >= 18:
