@@ -12,12 +12,13 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional
 from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -552,7 +553,17 @@ def create_app(world: World, *, served_ticks: int | None = None,
             return await controller.snapshot_for_replay(body.expected_run_id, body.expected_tick)
 
         @app.post("/api/run/retry-failed")
-        async def retry_failed_run(max_ticks: Optional[int] = Query(default=None, ge=1)):
+        async def retry_failed_run(
+            max_ticks: Optional[int] = Query(default=None, ge=1),
+            x_csrf_token: Optional[str] = Header(default=None),
+        ):
+            expected_csrf = getattr(app.state, "operator_csrf_token", None)
+            if (
+                not expected_csrf
+                or not x_csrf_token
+                or not secrets.compare_digest(x_csrf_token, expected_csrf)
+            ):
+                raise HTTPException(status_code=403, detail="valid CSRF token required")
             return await controller.retry_failed(max_ticks)
 
     @app.post("/api/run/speed")

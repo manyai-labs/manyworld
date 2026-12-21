@@ -332,18 +332,28 @@ export function LivingCivilizationWorkspace({
     retry: false,
   });
 
+  const activePauseText = fmtPauseReason(runStatus.data?.pause_reason ?? overview.data?.meta.pause_reason);
+
   const operatorSession = useQuery({
     queryKey: ["living-civ", "operator-session"],
     queryFn: ({ signal }) => workspaceApi<{ csrf_token: string }>("/api/v2/operator/session", { signal }),
-    enabled: !hosted && forkModalOpen,
+    enabled: !hosted && (forkModalOpen || Boolean(activePauseText)),
     retry: false,
   });
 
   const retryMutation = useMutation({
-    mutationFn: () =>
-      workspaceApi<{ status: string; cleared_failed_calls?: number }>("/api/run/retry-failed", {
+    mutationFn: async () => {
+      let token = operatorSession.data?.csrf_token;
+      if (!token) {
+        const session = await workspaceApi<{ csrf_token?: string }>("/api/v2/operator/session");
+        token = session?.csrf_token;
+      }
+      if (!token) throw new Error("Operator session token unavailable.");
+      return workspaceApi<{ status: string; cleared_failed_calls?: number }>("/api/run/retry-failed", {
         method: "POST",
-      }),
+        headers: { "X-CSRF-Token": token },
+      });
+    },
     onSuccess: res => {
       const n = res.cleared_failed_calls ?? 0;
       if (res.status === "limit_reached") {
@@ -393,7 +403,6 @@ export function LivingCivilizationWorkspace({
   const data = overview.data;
   const pulseData = pulse.data;
   const syncedTick = Math.max(runStatus.data?.tick ?? -1, data?.meta.tick ?? -1, 0);
-  const activePauseText = fmtPauseReason(runStatus.data?.pause_reason ?? data?.meta.pause_reason);
   const routedModels = data?.meta.routed_models || { local: "local", flash: "flash", premium: "premium" };
   const duplicateTierModels = new Set([routedModels.local, routedModels.flash, routedModels.premium]).size < 3;
   const tierDisplayName = (tier: string, fallback?: string) => {

@@ -423,7 +423,15 @@ def test_retry_failed_preserves_pause_reason_and_calls_when_start_admission_fail
         )
         store.commit()
 
-        retry_resp = client.post("/api/run/retry-failed")
+        # Missing or invalid X-CSRF-Token must be rejected with 403 before mutating anything.
+        assert client.post("/api/run/retry-failed").status_code == 403
+        assert client.post("/api/run/retry-failed", headers={"X-CSRF-Token": "wrong-token"}).status_code == 403
+        assert world.last_pause_reason == "budget_exhausted"
+        assert store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == "k-refused-check"
+
+        csrf_token = client.get("/api/v2/operator/session").json()["csrf_token"]
+        assert csrf_token
+        retry_resp = client.post("/api/run/retry-failed", headers={"X-CSRF-Token": csrf_token})
         assert retry_resp.status_code == 409
         assert world.last_pause_reason == "budget_exhausted"
         # Failed call must NOT be mutated when start admission is refused.
@@ -435,7 +443,8 @@ def test_retry_failed_preserves_pause_reason_and_calls_when_start_admission_fail
         store.execute("UPDATE run_meta SET active_tick=? WHERE id=1", (active_tick,))
         store.commit()
         limit_client = TestClient(create_app(world, served_ticks=0, hosted_safe=False))
-        limit_resp = limit_client.post("/api/run/retry-failed")
+        limit_csrf = limit_client.get("/api/v2/operator/session").json()["csrf_token"]
+        limit_resp = limit_client.post("/api/run/retry-failed", headers={"X-CSRF-Token": limit_csrf})
         assert limit_resp.status_code == 200, limit_resp.text
         limit_body = limit_resp.json()
         assert limit_body["status"] == "limit_reached"

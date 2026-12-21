@@ -138,6 +138,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
     # header cross-origin without a successful preflight.
     csrf_token = str(
         workspace_config.get("csrf_token") or secrets.token_urlsafe(32))
+    app.state.operator_csrf_token = csrf_token
     from server.city_observations_api import install_city_observation_routes
     install_city_observation_routes(app, world, controller, operator_workspace, csrf_token=csrf_token)
     from server.research_api import install_research_routes
