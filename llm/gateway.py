@@ -44,6 +44,7 @@ from .replay_store import (
     _logical_replay_digest,
     compute_replay_execution_stats,
     event_payload_identity,
+    init_replay_inherited_prefix,
     local_event_id_for_replay,
     localize_replay_event_references,
     lookup_recorded_call,
@@ -184,6 +185,10 @@ class Gateway:
         self._world_state: Any = None
         self._system_json_cache: dict[str, str] = {}
         self._key_json_cache: dict[str, str] = {}
+        self._replay_invalidated_max_id_by_tick: Optional[dict[tuple[int, int], int]] = None
+        self._replay_boundary_synced_id: int = 0
+        self._replay_accounted_call_ids: set[int] = set()
+        self._replay_prelogged_call_ids: dict[int, int] = {}
         if self.replay:
             source = str(config.get("replay_source_path", "")).strip()
             if not source:
@@ -199,9 +204,10 @@ class Gateway:
                 self.replay_conn = open_read_only_connection(
                     source, check_same_thread=False,
                     require_closed=config.get("replay_source_closed") is True)
+            init_replay_inherited_prefix(self)
 
     def close(self) -> None:
-        """Release replay resources; safe to call repeatedly during teardown."""
+        """Release replay resources and pooled adapter clients; safe to call repeatedly."""
         replay_conn = self.replay_conn
         self.replay_conn = None
         replay_snapshot = self._replay_snapshot
@@ -213,6 +219,13 @@ class Gateway:
                 replay_conn.close()
         finally:
             self._replay_consumed_calls.close()
+            for adapter in self.adapters.values():
+                close_fn = getattr(adapter, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
 
     @contextmanager
     def replay_admission(self, name: str):
@@ -227,6 +240,9 @@ class Gateway:
             "exact": self._replay_exact_key_count,
             "fallback": self._replay_compatibility_fallback_count,
             "consumed": len(self._replay_consumed_calls),
+            "boundary_synced_id": self._replay_boundary_synced_id,
+            "accounted": set(self._replay_accounted_call_ids),
+            "prelogged": dict(self._replay_prelogged_call_ids),
             "governor": (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -250,6 +266,11 @@ class Gateway:
             self._replay_exact_key_count = snapshot["exact"]
             self._replay_compatibility_fallback_count = snapshot["fallback"]
             self._replay_consumed_calls.truncate(snapshot["consumed"])
+            self._replay_boundary_synced_id = snapshot["boundary_synced_id"]
+            self._replay_accounted_call_ids.clear()
+            self._replay_accounted_call_ids.update(snapshot["accounted"])
+            self._replay_prelogged_call_ids.clear()
+            self._replay_prelogged_call_ids.update(snapshot["prelogged"])
             (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -755,7 +776,13 @@ class Gateway:
                 allowed_models=tuple(target.model for target in plan.targets))
             if replayed is not None:
                 response, source_row = replayed
-                response.call_id = self._log_replay_call(req, cache_key, source_row)
+                source_id = int(source_row["id"])
+                prelogged_id = self._replay_prelogged_call_ids.pop(source_id, None)
+                if prelogged_id is not None:
+                    response.call_id = prelogged_id
+                else:
+                    response.call_id = self._log_replay_call(req, cache_key, source_row)
+                    self._replay_accounted_call_ids.add(source_id)
                 operational_log(logger, logging.DEBUG, "llm.replay.hit",
                                 run_id=self.run_id, model=model, role=req.role,
                                 purpose=req.purpose, agent_id=req.agent_id, tick=req.tick)
@@ -2091,6 +2118,13 @@ class Gateway:
         """Localize event provenance embedded in a recorded model response."""
         return localize_replay_event_references(value, self._local_event_id_for_replay)
 
+    def sync_replay_retry_boundary(self, tick: int, *, phase: Optional[str] = None) -> None:
+        """Restore retry-boundary spend & accounting in source order at its phase boundary."""
+        if not self.replay or self.replay_conn is None:
+            return
+        from .replay_store import sync_replay_retry_boundary
+        sync_replay_retry_boundary(self, int(tick), phase=phase)
+
     def _replay_lookup(
             self, cache_key: str, req: LLMRequest, schema_hint: str = "",
             parsed_transform: Optional[Callable[[Any], Any]] = None,
@@ -2101,6 +2135,93 @@ class Gateway:
             self, cache_key, req, schema_hint,
             parsed_transform, parsed_validator, alternate_keys,
             allowed_models=allowed_models)
+
+    def clear_failed_active_tick_calls(self, active_tick: int) -> int:
+        """Invalidate ONLY failed/unparseable llm_calls rows on an uncommitted active_tick.
+
+        Non-destructively re-keys ``cache_key`` (``invalidated:<id>:<key>``) so
+        durable lookup skips failed responses on retry while preserving
+        immutable ``llm_calls`` spend accounting (Governor) and
+        ``llm_attempts.llm_call_id`` provenance without FK violations.
+
+        Preserves valid and repaired cached calls on the same tick and refuses
+        to touch any committed historical tick (active_tick must be strictly >
+        store.tick).
+        """
+        if active_tick is None or int(active_tick) <= int(self.store.tick):
+            raise ValueError(
+                "can only clear failed calls on an uncommitted active_tick > committed tick"
+            )
+        target_tick = int(active_tick)
+        rows = self.store.query(
+            "SELECT id, cache_key, response_json FROM llm_calls "
+            "WHERE tick=? AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
+            (target_tick,),
+        )
+        invalid_attempt_call_ids: set[int] = set()
+        try:
+            has_attempts_table = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_attempts'"
+            ) is not None
+            if has_attempts_table:
+                for arow in self.store.query(
+                    "SELECT llm_call_id FROM llm_attempts "
+                    "WHERE tick=? AND llm_call_id IS NOT NULL "
+                    "GROUP BY llm_call_id "
+                    "HAVING SUM(CASE WHEN outcome='success' THEN 1 ELSE 0 END) = 0 "
+                    "AND SUM(CASE WHEN outcome='invalid_json' OR error_type='ContractError' THEN 1 ELSE 0 END) > 0",
+                    (target_tick,),
+                ):
+                    invalid_attempt_call_ids.add(int(arow["llm_call_id"]))
+        except Exception:
+            pass
+
+        ids_to_invalidate: list[int] = []
+        for row in rows:
+            call_id = int(row["id"])
+            raw = row["response_json"]
+            try:
+                resp = json.loads(raw) if raw else {}
+            except (TypeError, ValueError):
+                ids_to_invalidate.append(call_id)
+                continue
+            text = resp.get("text", "{}") if isinstance(resp, dict) else "{}"
+            _, ok = self._parse(text)
+            if not ok or call_id in invalid_attempt_call_ids:
+                ids_to_invalidate.append(call_id)
+
+        if ids_to_invalidate:
+            placeholders = ",".join("?" for _ in ids_to_invalidate)
+            self.store.execute(
+                f"UPDATE llm_calls "
+                f"SET cache_key = 'invalidated:' || id || ':' || COALESCE(cache_key, '') "
+                f"WHERE id IN ({placeholders}) "
+                f"AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%'",
+                tuple(ids_to_invalidate),
+            )
+        settled_max_call_id = int(
+            self.store.scalar(
+                "SELECT COALESCE(MAX(id), 0) FROM llm_calls WHERE tick=?",
+                (target_tick,),
+                default=0,
+            )
+            or 0
+        )
+        paused_phase = str(getattr(self.store, "next_phase", "") or "").strip().upper()
+        self._tick_durable_keys.pop(target_tick, None)
+        self.store.log_event(
+            int(self.store.tick),
+            "llm_retry_cleared",
+            {
+                "active_tick": target_tick,
+                "cleared_count": len(ids_to_invalidate),
+                "settled_max_call_id": settled_max_call_id,
+                "resume_phase": paused_phase or None,
+            },
+            importance=2.0,
+        )
+        self.store.commit()
+        return len(ids_to_invalidate)
 
     def _durable_lookup(
             self, cache_key: str, schema_hint: str = "",

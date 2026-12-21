@@ -138,6 +138,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
     # header cross-origin without a successful preflight.
     csrf_token = str(
         workspace_config.get("csrf_token") or secrets.token_urlsafe(32))
+    app.state.operator_csrf_token = csrf_token
     from server.city_observations_api import install_city_observation_routes
     install_city_observation_routes(app, world, controller, operator_workspace, csrf_token=csrf_token)
     from server.research_api import install_research_routes
@@ -206,6 +207,9 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             "hosted": hosted,
             "api_base": "/api/v2",
             "navigation": navigation,
+            "semantics_version": int(
+                getattr(getattr(controller.world, "economy", None), "engine_semantics_version", 0) or 0
+            ),
         }
 
     @router.get("/snapshot")
@@ -356,7 +360,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
                     unsealing_cache.popitem(last=False)
         return envelope
 
-    season_cache: OrderedDict[tuple, dict] = OrderedDict()
+    season_cache: OrderedDict[tuple, Any] = OrderedDict()
     season_cache_lock = RLock()
 
     @router.get("/season/broadcast")
@@ -365,6 +369,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         fork_id: str | None = None,
         story_limit: int = Query(12, ge=1, le=50),
         leaderboard_limit: int = Query(50, ge=1, le=100),
+        include_canonical_hash: bool = Query(False),
         truth: bool = False,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
@@ -384,6 +389,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             int(as_of_tick),
             int(story_limit),
             int(leaderboard_limit),
+            bool(include_canonical_hash),
             principal.unseal_lag_ticks,
             int(store.conn.total_changes),
         )
@@ -399,6 +405,8 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
                 unseal_lag_ticks=principal.unseal_lag_ticks,
                 story_limit=story_limit,
                 leaderboard_limit=leaderboard_limit,
+                include_canonical_hash=include_canonical_hash,
+                include_citizen_standings=not bool(controller.hosted_safe),
             )
             return build_envelope(
                 store, principal, "season.broadcast", data, as_of_tick=as_of_tick
@@ -419,6 +427,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         fork_id: str | None = None,
         limit: int = Query(12, ge=1, le=50),
         format: Literal["json", "html"] = Query("json"),
+        include_canonical_hash: bool = Query(False),
         truth: bool = False,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
@@ -430,20 +439,50 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             )
         as_of_tick = projection_tick(tick, fork_id)
         principal, _ = projection_principal(as_of_tick=as_of_tick)
+        run_lineage = lineage(store)
+        cache_key = (
+            "dossier",
+            run_lineage["run_id"],
+            run_lineage["fork_id"],
+            int(as_of_tick),
+            int(limit),
+            str(format),
+            bool(include_canonical_hash),
+            principal.unseal_lag_ticks,
+            int(store.conn.total_changes),
+        )
+        with season_cache_lock:
+            cached = season_cache.get(cache_key)
+            if cached is not None:
+                season_cache.move_to_end(cache_key)
+                if format == "html":
+                    return HTMLResponse(content=str(cached))
+                return deepcopy(cached)
+
         def _build_dossier():
             data = build_daily_dossier(
                 store,
                 as_of_tick=as_of_tick,
                 unseal_lag_ticks=principal.unseal_lag_ticks,
                 limit=limit,
+                include_canonical_hash=include_canonical_hash,
             )
             if format == "html":
-                return HTMLResponse(content=render_dossier_html(data))
+                return render_dossier_html(data)
             return build_envelope(
                 store, principal, "season.dossier", data, as_of_tick=as_of_tick
             )
 
-        return await asyncio.to_thread(_build_dossier)
+        result = await asyncio.to_thread(_build_dossier)
+        if int(store.conn.total_changes) == cache_key[-1]:
+            with season_cache_lock:
+                season_cache[cache_key] = result if format == "html" else deepcopy(result)
+                season_cache.move_to_end(cache_key)
+                while len(season_cache) > 32:
+                    season_cache.popitem(last=False)
+        if format == "html":
+            return HTMLResponse(content=str(result))
+        return result
 
     @router.get("/communications/threads")
     async def communication_threads(

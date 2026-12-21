@@ -359,6 +359,50 @@ class RunController:
         async with self._control_lock:
             return self._start_locked(max_ticks)
 
+    async def retry_failed(self, max_ticks: int | None = None) -> dict:
+        async with self._control_lock:
+            self._require_mutable("retry_failed")
+            if self.replay_checkpoint_paths is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="prepared_validation_requires_bounded_step",
+                )
+            if self.acceptance_configured and not self.acceptance_authorized:
+                raise HTTPException(
+                    status_code=403,
+                    detail="acceptance runs must be launched with --acceptance-run and explicit live approval",
+                )
+            if self.participant.active_agent_id() is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="continuous Run is disabled while a citizen is under participant control",
+                )
+            if self.is_running():
+                raise HTTPException(status_code=409, detail="run is already running")
+            meta = self.store.get_meta()
+            active_tick = meta["active_tick"] if meta is not None else None
+            if self.remaining_ticks() == 0:
+                operational_log(
+                    logger, logging.INFO, "run.retry_failed.skipped",
+                    run_id=self.world.gateway.run_id, tick=self.store.tick,
+                    reason="served_tick_limit_reached", target_tick=self.target_tick)
+                return {
+                    "status": "limit_reached",
+                    "tick": self.store.tick,
+                    "target_tick": self.target_tick,
+                    "cleared_failed_calls": 0,
+                    "active_tick": int(active_tick) if active_tick is not None else None,
+                }
+            cleared = 0
+            if active_tick is not None and int(active_tick) > int(self.store.tick):
+                cleared = self.world.gateway.clear_failed_active_tick_calls(int(active_tick))
+            result = self._start_locked(max_ticks)
+            return {
+                **result,
+                "cleared_failed_calls": cleared,
+                "active_tick": int(active_tick) if active_tick is not None else None,
+            }
+
     def _start_locked(self, max_ticks: int | None = None) -> dict:
         self._require_mutable("start")
         if self.replay_checkpoint_paths is not None:

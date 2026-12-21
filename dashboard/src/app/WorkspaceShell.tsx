@@ -17,7 +17,7 @@ import { workspaceRouteSegment } from "./worldOSRouting.js";
 
 type GlyphName =
   | "overview" | "world" | "people" | "organizations" | "markets"
-  | "politics" | "communications" | "commons" | "investigations"
+  | "politics" | "communications" | "commons"
   | "experiments" | "panel" | "search" | "street";
 
 type RouteItem = {
@@ -47,6 +47,7 @@ type ProductNavigation = {
 
 type ModeDocument = {
   navigation?: ProductNavigation | null;
+  semantics_version?: number;
 };
 
 type CommandChoice = {
@@ -68,22 +69,49 @@ type CommandGroup = {
 const routeGroups: Array<{ label: string; items: RouteItem[] }> = [
   { label: "Civic Atlas", items: [
     { path: "civilization", label: "Living Civilization", caption: "Cities, biography, press, courts & Model-IQ", icon: "world" },
-    { path: "world", label: "City", caption: "Explore places, recorded days, and evidence", icon: "street" },
-    { path: "season", label: "Season Broadcast", caption: "Live AgentsCity dossiers & leaderboard", icon: "world" },
-    { path: "people", label: "People", caption: "Living Agents, projects, and evidence", icon: "people" },
-    { path: "commons", label: "Commons", caption: "The public information economy", icon: "commons" },
-    { path: "investigations", label: "Evidence Lab", caption: "Trace cause and inspect proof", icon: "investigations" },
+    { path: "world", label: "City", caption: "Explore places, recorded days, and activity", icon: "street" },
+    { path: "season", label: "Season Broadcast", caption: "Macro weather, dossiers & citizen standings", icon: "world" },
+    { path: "people", label: "People", caption: "Living Agents, projects, and finances", icon: "people" },
   ] },
   { label: "Deep dives", items: [
-    { path: "organizations", label: "Institutions", caption: "Firms and public organizations", icon: "organizations" },
-    { path: "markets", label: "Markets", caption: "Goods, capital, and prices", icon: "markets" },
-    { path: "politics-law", label: "Politics & Law", caption: "Power and public rules", icon: "politics" },
-    { path: "news-communications", label: "Communications", caption: "Authorized information flow", icon: "communications" },
-    { path: "experiments", label: "Experiments", caption: "Fork and compare worlds", icon: "experiments" },
+    { path: "organizations", label: "Businesses & banks", caption: "Banks, reserves, firms & public agencies", icon: "organizations" },
+    { path: "markets", label: "Markets", caption: "Price lab, order book, and trades", icon: "markets" },
+    { path: "politics-law", label: "Law & civic life", caption: "Bills, rules, courts & lobbying", icon: "politics" },
+    { path: "news-communications", label: "Conversations & news", caption: "Public talks, newsroom & vault", icon: "communications" },
+    { path: "multiverse", label: "Multiverse", caption: "Fork checkpoints and diff timelines", icon: "experiments" },
+    { path: "counterfactual-studio", label: "Counterfactual Studio", caption: "Multi-seed paired counterfactual studies", icon: "experiments" },
+    { path: "operations", label: "Oracle & diagnostics", caption: "Oracle forecasts, provider spend & reports", icon: "panel" },
   ] },
 ];
 
 const routes = routeGroups.flatMap(group => group.items.map(item => ({ ...item, group: group.label })));
+const routeByPath = new Map(routes.map(route => [route.path, route]));
+
+const livingCivToolGroups: Array<{ label: string; paths: string[] }> = [
+  { label: "City Overview", paths: ["season"] },
+  {
+    label: "Economy, Law & Records",
+    paths: ["organizations", "markets", "politics-law", "news-communications"],
+  },
+  {
+    label: "Research & Operator",
+    paths: ["multiverse", "counterfactual-studio", "operations"],
+  },
+];
+
+const livingCivCommandGroups: Array<{ key: string; label: string; paths: string[] }> = [
+  { key: "city-overview", label: "City Overview", paths: ["civilization", "season"] },
+  {
+    key: "economy-law-records",
+    label: "Economy, Law & Records",
+    paths: ["organizations", "markets", "politics-law", "news-communications"],
+  },
+  {
+    key: "research-operator",
+    label: "Research & Operator",
+    paths: ["multiverse", "counterfactual-studio", "operations"],
+  },
+];
 
 const entityGroupOrder: Array<{
   kind: SearchResultKind;
@@ -91,8 +119,7 @@ const entityGroupOrder: Array<{
   icon: GlyphName;
 }> = [
   { kind: "agent", label: "People", icon: "people" },
-  { kind: "firm", label: "Institutions", icon: "organizations" },
-  { kind: "event", label: "Events", icon: "investigations" },
+  { kind: "firm", label: "Businesses & banks", icon: "organizations" },
   { kind: "communication_thread", label: "Public Communications", icon: "communications" },
 ];
 
@@ -107,7 +134,6 @@ function Glyph({ name }: { name: GlyphName }) {
     case "politics": paths = <><path d="M12 3v18M5 6h14M7 6l-4 8h8L7 6ZM17 6l-4 8h8l-4-8ZM8 21h8" /></>; break;
     case "communications": paths = <><path d="M4 5h16v11H9l-5 4V5Z" /><path d="M8 9h8M8 12h5" /></>; break;
     case "commons": paths = <><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="17" r="2.5" /><circle cx="19" cy="17" r="2.5" /><path d="m10.8 7.2-4.6 7.6M13.2 7.2l4.6 7.6M7.5 17h9" /></>; break;
-    case "investigations": paths = <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 5 5M8 10.5h5M10.5 8v5" /></>; break;
     case "experiments": paths = <><path d="M9 3h6M10 3v6l-6 10a1.4 1.4 0 0 0 1.2 2h13.6a1.4 1.4 0 0 0 1.2-2L14 9V3" /><path d="M7.5 15h9" /></>; break;
     case "street": paths = <><path d="M3 20h18M6 20V9l4-3v14M14 20V4l4 3v13" /><circle cx="8" cy="12.5" r=".6" /><circle cx="16" cy="11" r=".6" /></>; break;
     case "panel": paths = <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16M5.5 8h1M5.5 12h1" /></>; break;
@@ -152,9 +178,24 @@ export function WorkspaceShell() {
   const commandTrigger = useRef<HTMLButtonElement>(null);
   const commandReturnFocus = useRef<HTMLElement | null>(null);
   const activeSegment = workspaceRouteSegment(location.pathname);
+  const semanticsVersion = Number(modeQuery.data?.semantics_version ?? transport.semanticsVersion ?? 0);
+  const isLivingCiv = !hosted && semanticsVersion >= 29;
+  const modePending = !hosted && modeQuery.isPending && semanticsVersion === 0;
   const availableRoutes = useMemo(
-    () => (hosted ? routes.filter(route => route.path !== "civilization") : routes),
-    [hosted],
+    () => (hosted
+      ? routes.filter(route => !["civilization", "operations", "counterfactual-studio"].includes(route.path))
+      : isLivingCiv
+        ? routes
+          .filter(route => route.path !== "world" && route.path !== "people")
+          .map(route => (route.path === "operations"
+            ? {
+              ...route,
+              label: "Spend & diagnostics",
+              caption: "Provider spend, runtime readiness, replay & reports",
+            }
+            : route))
+        : routes),
+    [hosted, isLivingCiv],
   );
   const activeRoute = routes.find(route => route.path === activeSegment) || availableRoutes[0];
   const normalizedCommandQuery = commandQuery.trim().toLowerCase();
@@ -177,12 +218,12 @@ export function WorkspaceShell() {
   const entitySearch = useQuery({
     queryKey: [
       "world-os", runId ?? "", "search", observerState.fork, tick,
-      debouncedCommandQuery, "agent,firm,event,communication_thread",
+      debouncedCommandQuery, "agent,firm,communication_thread",
     ],
     queryFn: ({ signal }) => {
       const params = projectionScopeParams(observerState);
       params.set("q", debouncedCommandQuery);
-      params.set("kinds", "agent,firm,event,communication_thread");
+      params.set("kinds", "agent,firm,communication_thread");
       params.set("limit", "8");
       return projectionApi<SearchData>(`/api/v2/search?${params}`, signal);
     },
@@ -196,18 +237,41 @@ export function WorkspaceShell() {
   const commandGroups = useMemo<CommandGroup[]>(() => {
     const groups: CommandGroup[] = [];
     if (filteredRoutes.length) {
-      groups.push({
-        key: "routes",
-        label: "Routes",
-        truncated: false,
-        choices: filteredRoutes.map(route => ({
-          key: `route:${route.path}`,
-          label: route.label,
-          caption: route.caption,
-          icon: route.icon,
-          route,
-        })),
-      });
+      if (isLivingCiv) {
+        const filteredByPath = new Map(filteredRoutes.map(route => [route.path, route]));
+        for (const group of livingCivCommandGroups) {
+          const choices = group.paths
+            .map(path => filteredByPath.get(path))
+            .filter((route): route is (typeof filteredRoutes)[number] => Boolean(route))
+            .map(route => ({
+              key: `route:${route.path}`,
+              label: route.label,
+              caption: route.caption,
+              icon: route.icon,
+              route,
+            }));
+          if (!choices.length) continue;
+          groups.push({
+            key: group.key,
+            label: group.label,
+            truncated: false,
+            choices,
+          });
+        }
+      } else {
+        groups.push({
+          key: "routes",
+          label: "Routes",
+          truncated: false,
+          choices: filteredRoutes.map(route => ({
+            key: `route:${route.path}`,
+            label: route.label,
+            caption: route.caption,
+            icon: route.icon,
+            route,
+          })),
+        });
+      }
     }
     for (const metadata of entityGroupOrder) {
       const group = visibleEntitySearch?.data.groups.find(item => item.kind === metadata.kind);
@@ -226,7 +290,7 @@ export function WorkspaceShell() {
       });
     }
     return groups;
-  }, [filteredRoutes, visibleEntitySearch]);
+  }, [filteredRoutes, isLivingCiv, visibleEntitySearch]);
   const commandChoices = useMemo(
     () => commandGroups.flatMap(group => group.choices),
     [commandGroups],
@@ -258,7 +322,7 @@ export function WorkspaceShell() {
   useEffect(() => setDraftTick(tick === "live" ? "" : tick), [tick]);
   useLayoutEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((activeSegment === "world" || activeSegment === "overview") && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if ((activeSegment === "world" || activeSegment === "overview" || activeSegment === "civilization") && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (commandOpen) closeCommand();
         else openCommand();
@@ -285,10 +349,13 @@ export function WorkspaceShell() {
     if (value) setTick(value);
   };
   const openChoice = (choice: CommandChoice) => {
+    const isUnscopedLive = tick === "live" && !observerState.fork;
     const destination = choice.route
       ? workspaceUrl(choice.route.path)
       : choice.result && runId !== null
-        ? searchResultPath(runId, choice.result, activeSegment === "world" ? cityEvidenceParams(observerState) : search)
+        ? (isLivingCiv && isUnscopedLive && choice.result.kind === "agent"
+          ? `/runs/${encodeURIComponent(runId)}/civilization?agent=${encodeURIComponent(String(choice.result.id))}`
+          : searchResultPath(runId, choice.result, activeSegment === "world" ? cityEvidenceParams(observerState) : search))
         : null;
     if (!destination) return;
     closeCommand();
@@ -301,7 +368,8 @@ export function WorkspaceShell() {
     ));
   };
 
-  return <div className="world-os-shell city-shell min-h-screen text-slate-200">
+  const isCivilization = activeSegment === "civilization";
+  return <div className={`world-os-shell city-shell ${isCivilization ? "city-shell--civilization" : ""} min-h-screen text-slate-200`}>
     <a href="#workspace-main" className="world-os-skip">Skip to workspace</a>
 
 
@@ -309,24 +377,77 @@ export function WorkspaceShell() {
       <header className="world-os-topbar" inert={activeSegment && activeSegment !== "world" && activeSegment !== "overview" && activeSegment !== "civilization" ? true : undefined}>
         <div className="world-os-context city-brand">
           <img src={worldOsEmblem} alt="" />
-          <div><p className="world-os-kicker">Manyworld</p><h1>City</h1><small>{runId ? 'Run '+runId : 'Identifying run…'}</small></div>
+          <div>
+            <p className="world-os-kicker">Manyworld</p>
+            {isCivilization
+              ? <span className="city-brand-name">Foundersburg</span>
+              : <h1>City</h1>}
+            {!isCivilization && <small>{runId ? 'Run '+runId : 'Identifying run…'}</small>}
+          </div>
         </div>
-        <details className="city-tools-menu"><summary>Tools</summary><nav aria-label="City tools">
-          {(hosted ? ['commons'] : ['operations','experiments','commons','investigations']).map(path => {const to=workspaceUrl(path);return to?<Link key={path} to={to} onClick={e=>e.currentTarget.closest('details')?.removeAttribute('open')}>{path==='operations'?'Oracle & diagnostics':path==='experiments'?'Research & experiments':path==='commons'?'Public commons':'Evidence search'}</Link>:null;})}
+        <details
+          className="city-tools-menu"
+          onKeyDown={e => {
+            if (e.key === "Escape" && e.currentTarget.hasAttribute("open")) {
+              e.currentTarget.removeAttribute("open");
+              e.currentTarget.querySelector("summary")?.focus();
+            }
+          }}
+        ><summary>Tools</summary><nav aria-label="City tools">
+          {isLivingCiv ? (
+            livingCivToolGroups.map(group => {
+              const items = group.paths
+                .map(path => ({
+                  path,
+                  to: workspaceUrl(path),
+                  label: path === "operations"
+                    ? "Spend & diagnostics"
+                    : routeByPath.get(path)?.label ?? path,
+                }))
+                .filter(item => item.to !== null);
+              if (!items.length) return null;
+              return (
+                <div className="city-tools-group" key={group.label}>
+                  <p className="city-tools-group-label">{group.label}</p>
+                  {items.map(item => (
+                    <Link
+                      key={item.path}
+                      to={item.to!}
+                      onClick={e => e.currentTarget.closest('details')?.removeAttribute('open')}
+                    >
+                      {item.label}
+                    </Link>
+                  ))}
+                </div>
+              );
+            })
+          ) : (
+            (hosted ? ['season'] : ['operations', 'counterfactual-studio', 'multiverse']).map(path => {
+              const to = workspaceUrl(path);
+              const label = routeByPath.get(path)?.label ?? path;
+              return to ? (
+                <Link key={path} to={to} onClick={e => e.currentTarget.closest('details')?.removeAttribute('open')}>
+                  {label}
+                </Link>
+              ) : null;
+            })
+          )}
         </nav></details>
-        {!hosted && <CitizenMenu
+        {!hosted && !isCivilization && <CitizenMenu
           runId={runId ?? ""}
           navigation={modeQuery.data?.navigation ?? null}
           variant="connections"
         />}
         <div className="world-os-top-actions">
-          <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
-            <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
-            <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
-            <button type="submit" aria-label="Go to tick">Go</button>
-          </form>
-          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Open command menu" aria-haspopup="dialog">
-            <Glyph name="search" /><span>Search</span><kbd>Ctrl K</kbd>
+          {(!isCivilization || tick !== "live") && (
+            <form className="world-os-tick-control" onSubmit={submitTick} aria-label="Simulation tick travel">
+              <button type="button" className={tick === "live" ? "active" : ""} onClick={() => setTick(null)} aria-pressed={tick === "live"}>Live</button>
+              <label><span className="world-os-visually-hidden">Inspect tick</span><input aria-label="Inspect tick" inputMode="numeric" value={draftTick} onChange={event => setDraftTick(event.target.value.replace(/\D/g, ""))} placeholder="Tick" /></label>
+              <button type="submit" aria-label="Go to tick">Go</button>
+            </form>
+          )}
+          <button ref={commandTrigger} className="world-os-command-button" type="button" onClick={event => openCommand(event.currentTarget)} aria-label="Search — open command menu" aria-haspopup="dialog">
+            <Glyph name="search" /><span>Search</span>{!isCivilization && <kbd>Ctrl K</kbd>}
           </button>
           {/*
             * One condition, one place. The shell used to say "stale" three times in
@@ -351,13 +472,15 @@ export function WorkspaceShell() {
             * The duplication it was fixing was specific to `stale`, and that is
             * now handled by the assertive line below, which no workspace repeats.
             */}
-          <FreshnessBadge
-            transport={transport}
-            tick={tick}
-            placement="global"
-          />
+          {!isCivilization && (
+            <FreshnessBadge
+              transport={transport}
+              tick={tick}
+              placement="global"
+            />
+          )}
         </div>
-        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} />}
+        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} compact={isCivilization} />}
       </header>
       {/*
         * The one thing the disclosure above cannot do: interrupt.
@@ -377,7 +500,7 @@ export function WorkspaceShell() {
         projection: {transport.staleReason}.
       </p>}
       <main id="workspace-main" className="world-os-main" tabIndex={-1}>
-        <Outlet context={{ tick, forkId: observerState.fork, transport }} />
+        <Outlet context={{ tick, forkId: observerState.fork, transport, isLivingCiv, modePending }} />
       </main>
     </section>
 
@@ -399,7 +522,7 @@ export function WorkspaceShell() {
               openChoice(commandChoices[activeCommandIndex]);
             }
           }}
-          placeholder="Search routes, people, firms, events…"
+          placeholder="Search routes, people, businesses…"
           role="combobox"
           aria-autocomplete="list"
           aria-expanded="true"

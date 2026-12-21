@@ -12,13 +12,14 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Literal, Mapping, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -550,6 +551,22 @@ def create_app(world: World, *, served_ticks: int | None = None,
         @app.post("/api/run/snapshot-for-replay")
         async def snapshot_for_replay(body: AdvanceOneBody):
             return await controller.snapshot_for_replay(body.expected_run_id, body.expected_tick)
+
+        @app.post("/api/run/retry-failed")
+        async def retry_failed_run(
+            max_ticks: Optional[int] = Query(default=None, ge=1),
+            x_csrf_token: Optional[str] = Header(default=None),
+        ):
+            expected_csrf = getattr(app.state, "operator_csrf_token", None)
+            if (
+                not expected_csrf
+                or not x_csrf_token
+                or not secrets.compare_digest(
+                    x_csrf_token.encode("utf-8"), expected_csrf.encode("utf-8")
+                )
+            ):
+                raise HTTPException(status_code=403, detail="valid CSRF token required")
+            return await controller.retry_failed(max_ticks)
 
     @app.post("/api/run/speed")
     async def set_speed(body: SpeedBody):
@@ -1412,10 +1429,57 @@ def create_app(world: World, *, served_ticks: int | None = None,
             @app.get("/commons", include_in_schema=False)
             @app.get("/commons/{workspace_path:path}", include_in_schema=False)
             async def index(
+                request: Request,
                 run_id: Optional[str] = None,
                 workspace_path: Optional[str] = None,
             ):
-                return FileResponse(str(static_dir / "index.html"))
+                no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+                semantics_version = int(
+                    getattr(getattr(world, "economy", None), "engine_semantics_version", 0) or 0
+                )
+                clean_path = (workspace_path or "").strip("/")
+
+                def _safe_positive_int(raw: str) -> Optional[int]:
+                    if not raw or len(raw) > 18 or not (raw.isascii() and raw.isdigit()):
+                        return None
+                    val = int(raw)
+                    return val if val > 0 else None
+
+                tick_param = (request.query_params.get("tick") or "").strip()
+                fork_param = (request.query_params.get("fork") or "").strip()
+                world_only_params = (
+                    "firm", "place", "project", "household", "institution",
+                    "event", "deltaOverlay", "diffBase", "diffBranch", "diffTick",
+                    "cityType", "cityEntity",
+                )
+                has_scoped_view = (
+                    (bool(tick_param) and tick_param != "live")
+                    or bool(fork_param)
+                    or any((request.query_params.get(k) or "").strip() for k in world_only_params)
+                )
+                if semantics_version >= 29 and run_id and not has_scoped_view:
+                    agent_id = _safe_positive_int((request.query_params.get("agent") or "").strip())
+                    agent_qs = f"?agent={agent_id}" if agent_id is not None else ""
+                    if clean_path in ("world", "live-city"):
+                        return RedirectResponse(
+                            url=f"/runs/{quote(run_id, safe='')}/civilization{agent_qs}",
+                            status_code=307,
+                            headers=no_cache_headers,
+                        )
+                    if clean_path == "people" or clean_path.startswith("people/"):
+                        parts = clean_path.split("/")
+                        path_agent_id = (
+                            _safe_positive_int(parts[1].strip()) if len(parts) == 2 else None
+                        )
+                        resolved_agent_qs = (
+                            f"?agent={path_agent_id}" if path_agent_id is not None else agent_qs
+                        )
+                        return RedirectResponse(
+                            url=f"/runs/{quote(run_id, safe='')}/civilization{resolved_agent_qs}",
+                            status_code=307,
+                            headers=no_cache_headers,
+                        )
+                return FileResponse(str(static_dir / "index.html"), headers=no_cache_headers)
             app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
         reports_dir = Path(str(world.config.get("report_dir", "reports/out")))
         reports_dir.mkdir(parents=True, exist_ok=True)

@@ -1,10 +1,9 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useSearchParams } from 'react-router';
+import { useSearchParams } from 'react-router';
 import { projectionApi } from '../app/api';
 import { validateActivity } from '../app/cityProjection.js';
-import { projectionScopeParams, parseObserverViewState, type ObserverViewPatch } from '../app/observerViewState';
-import { cityEvidenceParams } from '../app/cityNavigation.js';
+import { projectionScopeParams, type ObserverViewPatch } from '../app/observerViewState';
 
 export type ActivityCard = {
   id:number; tick:number; kind:string; title:string; detail:string; category:string; outcome:string;
@@ -40,16 +39,14 @@ export function useCityActivity(map:any, base:any) {
   return { ...query, category, actor, offset, setOffset:(offset:number)=>setPage({scope,offset}) };
 }
 
-export function CityActivityPanel({activity,runId,tick,onSelect}: {
-  activity:ReturnType<typeof useCityActivity>;runId:string;tick:string;onSelect:(patch:ObserverViewPatch)=>void;
+export function CityActivityPanel({activity,tick,onSelect}: {
+  activity:ReturnType<typeof useCityActivity>;runId?:string;tick:string;onSelect:(patch:ObserverViewPatch)=>void;
 }) {
-  const [params] = useSearchParams();
   const day = activity.data?.data as ActivityDay|undefined;
   // Share the City's pending URL state so a quick filter change keeps its latest view and selection.
   const setFilter=(key:'activity'|'actor',value:string)=>onSelect(key==='actor'
     ? {actor:value && value!=='all'?Number(value):null}
     : {activity:value && value!=='all'?value:null});
-  const evidence=(event:ActivityCard)=>{const q=cityEvidenceParams(parseObserverViewState(params));q.set('event',String(event.id));q.set('tick',String(event.tick));return `/runs/${encodeURIComponent(runId)}/investigations?${q}`;};
   return <section className="city-activity" aria-label="City activity">
     <header><div><p className="world-os-kicker">Recorded activity</p><h3>What agents did</h3></div><span>{day ? `Day ${day.tick}` : 'Loading day…'}{tick==='live'?' · latest committed':''}</span></header>
     {tick==='live'&&day&&<button className="city-pin-day" onClick={()=>onSelect({tick:String(day.tick)})}>Inspect this day</button>}
@@ -68,7 +65,7 @@ export function CityActivityPanel({activity,runId,tick,onSelect}: {
     <ol className="city-activity-events">{day?.items.map(event=><li key={event.id}>
       <div><span className={`city-outcome city-outcome--${event.outcome}`}>{event.outcome}</span><small>#{event.id} · {event.kind.replaceAll('_',' ')}</small></div>
       <strong>{event.title}</strong>{event.detail&&<p>{event.detail}</p>}
-      <footer>{event.actors.map(actor=><button key={actor.id} onClick={()=>onSelect({agent:actor.id,population:'all',q:'',layer:'all'})}>Locate {actor.name}</button>)}{event.firm_id&&<button onClick={()=>onSelect({firm:event.firm_id,q:'',layer:'all'})}>Locate {event.firm_name||`business #${event.firm_id}`}</button>}<Link to={evidence(event)}>Evidence ↗</Link></footer>
+      <footer>{event.actors.map(actor=><button key={actor.id} onClick={()=>onSelect({agent:actor.id,population:'all',q:'',layer:'all'})}>Locate {actor.name}</button>)}{event.firm_id&&<button onClick={()=>onSelect({firm:event.firm_id,q:'',layer:'all'})}>Locate {event.firm_name||`business #${event.firm_id}`}</button>}</footer>
     </li>)}</ol>
     {day && day.total>0 && <nav className="city-activity-pages" aria-label="Activity pages"><button disabled={activity.offset===0} onClick={()=>activity.setOffset(Math.max(0,activity.offset-40))}>Previous</button><span>{activity.offset+1}–{activity.offset+day.items.length} of {day.total}</span><button disabled={day.next_offset===null} onClick={()=>day.next_offset!==null&&activity.setOffset(day.next_offset)}>Next</button></nav>}
   </section>;

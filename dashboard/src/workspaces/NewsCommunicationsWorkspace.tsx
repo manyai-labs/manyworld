@@ -135,7 +135,9 @@ export function NewsCommunicationsWorkspace() {
     ? "Enter an agent id to load that agent's authorized view."
     : threadQuery
       ? "No authorized threads match this filter."
-      : "No message-specific records are authorized in this view.";
+      : !hosted && mode === "ordinary"
+        ? "No public-visibility message threads in Ordinary view. Switch to Truth inspector or Agent view above to inspect private citizen threads."
+        : "No message-specific records are authorized in this view.";
 
   return <section>
     <div className="world-os-heading">

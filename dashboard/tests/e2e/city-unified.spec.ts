@@ -26,8 +26,9 @@ test('City is home; full-day pagination, outcomes and actor filters share map se
   await activity.getByRole('button',{name:'Inspect this day'}).click();
   await expect(page).toHaveURL(/tick=2/);
   await expect(page.getByRole('group',{name:'Simulation clock'})).toHaveCount(0);
-  await activity.getByRole('link',{name:'Evidence'}).click();
-  await expect(page.getByRole('dialog',{name:'Evidence in City'})).toBeVisible();
+  await expect(activity.getByRole('link',{name:'Evidence'})).toHaveCount(0);
+  await page.getByRole('navigation',{name:'Explore City details'}).getByRole('link',{name:'Businesses & banks',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'Businesses & banks in City'})).toBeVisible();
   await page.getByRole('button',{name:'Back to City · Esc'}).click();
   await expect(page.getByLabel('Keyboard explorer')).toHaveValue('agent:125');
   await expect(page.getByRole('button',{name:'List',exact:true})).toHaveAttribute('aria-pressed','true');

@@ -41,5 +41,5 @@ export function CityInformationPanel() {
   const requested=Boolean(threadId)||['agent','truth'].includes(params.get('view')||'');
   const [threadsOpen,setThreadsOpen]=useState(requested);
   useEffect(()=>{if(requested)setThreadsOpen(true);},[requested]);
-  return <><UnsealingVault/><div className="city-information-grid"><RecordedInformation kind="conversations"/><RecordedInformation kind="news"/></div><details className="city-secondary" open={threadsOpen} onToggle={event=>setThreadsOpen(event.currentTarget.open)}><summary>Authorized communication threads</summary><NewsCommunicationsWorkspace/></details></>;
+  return <><div className="city-information-grid"><RecordedInformation kind="conversations"/><RecordedInformation kind="news"/></div><UnsealingVault/><details className="city-secondary" open={threadsOpen} onToggle={event=>setThreadsOpen(event.currentTarget.open)}><summary>Authorized communication threads</summary><NewsCommunicationsWorkspace/></details></>;
 }

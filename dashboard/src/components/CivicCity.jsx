@@ -276,11 +276,6 @@ export function CivicCity(props) {
   if (selectedFirm) priceParams.set("price_firm", String(selectedFirm.id));
   const pricesHref = selectedFirm && runId ? `/runs/${encodeURIComponent(runId)}/markets?${priceParams}` : null;
   const peopleHref = cityPersonHref(runId, selected?.id, commonSuffix);
-  const traceParams = new URLSearchParams(commonParams);
-  if (selected?.event) traceParams.set("event", String(selected.event.id));
-  const traceHref = selected?.event && runId
-    ? `/runs/${encodeURIComponent(runId)}/investigations?${traceParams}`
-    : null;
   const worldPlaceParams = new URLSearchParams(commonParams);
   if (selectedPlace) {
     worldPlaceParams.set("place", String(selectedPlace.id));
@@ -1113,9 +1108,6 @@ export function CivicCity(props) {
             {peopleHref && <Link to={peopleHref}>Open citizen dossier <span>↗</span></Link>}
             {employer && <button type="button" onClick={() => changeFirmSelection(employer.id)}>Inspect employer</button>}
             {personHousehold && <button type="button" onClick={() => changeSocietySelection("household", personHousehold.id)}>Inspect household</button>}
-            {traceHref
-              ? <Link className="is-primary" to={traceHref}>Trace this event <span>→</span></Link>
-              : <span className="civic-city__no-trace">Trace unlocks with an actor-linked event.</span>}
           </div>
         </> : <div className="civic-city__lens-empty">
           <span aria-hidden="true">⌖</span>

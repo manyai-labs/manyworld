@@ -37,6 +37,7 @@ DEFAULTS: dict[str, Any] = {
     "study_cost_cents": 5_000,
     "premium_cap_fraction": 0.20,
     "initial_distribution": {"local": 0.50, "flash": 0.40, "premium": 0.10},
+    "stratify_cohorts": False,
 }
 
 ROUTINE_INSTITUTIONAL_ROLES = {
@@ -202,6 +203,7 @@ class CognitionEconomy:
         )
         self.seed = int(seed)
         self.duration_ticks = max(1, int(self.p["duration_ticks"]))
+        self.stratify_cohorts = bool(self.p.get("stratify_cohorts", False))
 
     # -- deterministic seeding -------------------------------------------------
     def seed_world(self, tick: int = 0) -> None:
@@ -304,8 +306,40 @@ class CognitionEconomy:
         order = sorted(PLAN_TIERS, key=lambda tier: (-(raw[tier] - counts[tier]), PLAN_TIERS.index(tier)))
         for tier in order[:remaining]:
             counts[tier] += 1
+        if self.stratify_cohorts:
+            balances: dict[int, int] = {}
+            for acct in self.store.query(
+                "SELECT owner_id, balance_cents FROM accounts "
+                "WHERE owner_type='agent' AND owner_id IS NOT NULL "
+                "AND kind IN ('checking', 'savings')"
+            ):
+                owner_id = int(acct["owner_id"])
+                balances[owner_id] = balances.get(owner_id, 0) + int(acct["balance_cents"] or 0)
+            ranked = sorted(
+                citizens,
+                key=lambda row: (
+                    balances.get(int(row["id"]), 0),
+                    str(row["occupation"] or "").lower(),
+                    self._stable_rank(int(row["id"])),
+                ),
+            )
+            assigned_counts = {tier: 0 for tier in PLAN_TIERS}
+            assigned: dict[int, str] = {}
+            for row in ranked:
+                available = [tier for tier in PLAN_TIERS if assigned_counts[tier] < counts[tier]]
+                chosen = min(
+                    available,
+                    key=lambda tier: (
+                        (assigned_counts[tier] + 0.5) / counts[tier],
+                        PLAN_TIERS.index(tier),
+                    ),
+                )
+                assigned[int(row["id"])] = chosen
+                assigned_counts[chosen] += 1
+            return assigned
+
         ranked = sorted(citizens, key=lambda row: self._stable_rank(int(row["id"])))
-        assigned: dict[int, str] = {}
+        assigned = {}
         offset = 0
         for tier in PLAN_TIERS:
             for row in ranked[offset:offset + counts[tier]]:

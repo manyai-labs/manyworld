@@ -318,9 +318,9 @@ test("fork at Day T, split-timeline diff, 3D City Delta Overlay, and causal trac
   await expect(page.getByText("Improved / survived")).toBeVisible();
   await expect(page.getByText("Distressed / failed")).toBeVisible();
 
-  // Return to Multiverse Diff and click through First-Divergence active base event to Evidence workspace.
+  // Return to Multiverse Diff and confirm First-Divergence trace renders without dead Evidence links.
   await page.getByRole("link", { name: "Back to Multiverse Diff" }).click();
   await expect(page.getByRole("heading", { name: "Multiverse — Git for Worlds" })).toBeVisible();
-  await page.getByRole("link", { name: /Inspect in Evidence workspace/ }).click();
-  await expect(page).toHaveURL(/\/runs\/run-demo\/investigations\?event=41/);
+  await expect(page.getByText("First-Divergence Causal Trace — Day 5")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Inspect in Evidence workspace/ })).toHaveCount(0);
 });

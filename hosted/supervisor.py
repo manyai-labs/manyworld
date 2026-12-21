@@ -1542,7 +1542,9 @@ class HostedRunSupervisor:
                             f"cannot export season archive during in-progress tick {meta_row['active_tick']}"
                         )
                     hashes = canonical_hashes(conn)
-                    broadcast = build_season_broadcast(conn, season_title=season_title)
+                    broadcast = build_season_broadcast(
+                        conn, season_title=season_title, include_citizen_standings=False
+                    )
                     research_tmp = stage / "_research_tmp"
                     research_tmp.mkdir()
                     published_research = export_bundle(conn, research_tmp)

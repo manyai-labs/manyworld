@@ -23,10 +23,8 @@ const CityViewport = lazy(() => import('../city/CityViewport'));
 const TERMINAL = new Set(['completed','failed','finished','halted','stopped']);
 const PANELS = [
   ['civilization','Living Civilization'],
-  ['economy','Economy'],
   ['people','People'],['organizations','Businesses & banks'],['markets','Markets'],
   ['politics-law','Law & civic life'],['news-communications','Conversations & news'],
-  ['investigations','Evidence'],
   ['multiverse','Multiverse'],
   ['season','Season'],
 ];

@@ -4,7 +4,7 @@ import { cityWorkspaceHref } from "../app/cityNavigation.js";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { priceLabFrameMatches, priceLabSelection, priceNumber } from "./priceLabModel.js";
 import { organizationWorkspaceUrl } from "./workspaceRouteState.js";
-import { WorkspaceState, WorkspaceTable, useWorkspaceProjection, workspaceUrl } from "./workspaceShared";
+import { WorkspaceState, WorkspaceTable, useWorkspaceProjection } from "./workspaceShared";
 import "./price-lab.css";
 
 type Observation = { value: number | null; reason: string | null; age_ticks?: number | null;
@@ -132,7 +132,7 @@ export function PriceLab() {
             <ExecutionChart points={observation.series.points} domain="goods" currency={observation.currency} />
             <p className="price-lab__note">Sales alone cannot measure unmet demand. The current run does not record intended purchases.</p>
             {evidence.length > 0 && <details className="price-lab__evidence"><summary>{evidence.length} sale evidence records</summary>
-              <ul>{evidence.map(item => <li key={item.id}><Link to={workspaceUrl(projection.runId, "investigations", projection.observerState, { event: item.id })}>Sale event #{item.id}</Link></li>)}</ul>
+              <ul>{evidence.map(item => <li key={item.id}>Sale event #{item.id}</li>)}</ul>
             </details>}
           </article>
           <article className="world-os-workspace-card" aria-label="Equity price evidence">

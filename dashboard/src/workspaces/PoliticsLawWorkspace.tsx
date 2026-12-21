@@ -4,7 +4,7 @@ import {
   formatRuleValue,
   normalizePoliticsLawWorkspace,
 } from "./politicsLawWorkspaceModel.js";
-import { organizationWorkspaceUrl, workspaceUrl } from "./workspaceRouteState.js";
+import { organizationWorkspaceUrl } from "./workspaceRouteState.js";
 import {
   WorkspaceHeader,
   WorkspaceState,
@@ -100,11 +100,6 @@ export function PoliticsLawWorkspace() {
   const organizationUrl = (id: unknown) => organizationWorkspaceUrl(
     projection.runId, "firm", id, projection.observerState,
   );
-  const eventInvestigationUrl = (eventId: unknown) => (
-    Number.isFinite(Number(eventId)) && Number(eventId) > 0
-      ? workspaceUrl(projection.runId, "investigations", projection.observerState, { event: Number(eventId) })
-      : null
-  );
 
   const markers = model.ruleRevisionMarkers as RuleRevisionMarker[];
   const registryRows = (model.governableParameters as GovernableParameterRow[]).map((param, idx) => ({
@@ -134,7 +129,6 @@ export function PoliticsLawWorkspace() {
       ) : (
         <ol className="world-os-timeline-track">
           {markers.map(marker => {
-            const traceHref = eventInvestigationUrl(marker.causal_event_id);
             const isEffective = marker.kind === "effective";
             return (
               <li
@@ -155,10 +149,8 @@ export function PoliticsLawWorkspace() {
                     +{marker.effective_lag_ticks}t lag · Effective {tick(marker.effective_tick)}
                   </span>
                   <code className="world-os-sha-code">sha256:{shortSha(marker.revision_sha256)}</code>
-                  {traceHref && (
-                    <Link to={traceHref} className="world-os-timeline-trace">
-                      Trace causal chain ↗
-                    </Link>
+                  {Number.isFinite(Number(marker.causal_event_id)) && Number(marker.causal_event_id) > 0 && (
+                    <code className="world-os-sha-code">Event #{String(marker.causal_event_id)}</code>
                   )}
                 </div>
               </li>
@@ -283,12 +275,12 @@ export function PoliticsLawWorkspace() {
                 label: "Causal provenance",
                 render: row => {
                   const targetEvent = row.applied_event_id ?? row.enacted_event_id ?? row.vote_event_id ?? row.introduced_event_id;
-                  const href = eventInvestigationUrl(targetEvent);
+                  const hasEvent = Number.isFinite(Number(targetEvent)) && Number(targetEvent) > 0;
                   const unsealedIds = Array.isArray(row.lobbying_message_ids) ? row.lobbying_message_ids : [];
                   const sealedCount = Number(row.sealed_lobbying_count ?? 0);
                   return (
                     <span className="world-os-provenance-links">
-                      {href ? <Link to={href}>Event #{String(targetEvent)} ↗</Link> : <span>—</span>}
+                      {hasEvent ? <code className="world-os-sha-code">Event #{String(targetEvent)}</code> : <span>—</span>}
                       {unsealedIds.length > 0 && (
                         <span className="world-os-pack-pill">{unsealedIds.length} unsealed DM</span>
                       )}
@@ -343,25 +335,25 @@ export function PoliticsLawWorkspace() {
       </article>}
 
       {view === "legal" && <div className="world-os-politics-stack">
-        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Public agreements</p><h3>Contracts</h3></div></header>
-          <WorkspaceTable caption="Contracts" rows={model.contracts as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No contracts are offered at this tick." : "Legal systems are disabled for this run."} columns={[
-            { key: "title", label: "Contract", render: row => text(row.title, `Contract ${row.id}`) }, { key: "type", label: "Type", render: row => text(row.contract_type) },
-            { key: "jurisdiction", label: "Jurisdiction", render: row => text(row.jurisdiction) }, { key: "status", label: "Status", render: row => text(row.status) },
+        <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Cases</p><h3>Legal matters ({model.matters.length})</h3></div></header>
+          <WorkspaceTable caption="Legal matters" rows={model.matters as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No matters are filed at this tick." : "Legal systems are disabled for this run."} columns={[
+            { key: "type", label: "Matter", render: row => text(row.matter_type) }, { key: "claim", label: "Claim", render: row => text(row.claim_type) },
+            { key: "venue", label: "Venue", render: row => text(row.venue) }, { key: "status", label: "Status", render: row => text(row.status) },
+            { key: "filed", label: "Filed", render: row => tick(row.filed_tick) },
           ]} />
         </article>
         <div className="world-os-politics-grid">
+          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Public agreements</p><h3>Contracts</h3></div></header>
+            <WorkspaceTable caption="Contracts" rows={model.contracts as EvidenceRow[]} empty={model.configuration.legalEnabled ? "No contracts are offered at this tick." : "Legal systems are disabled for this run."} columns={[
+              { key: "title", label: "Contract", render: row => text(row.title, `Contract ${row.id}`) }, { key: "type", label: "Type", render: row => text(row.contract_type) },
+              { key: "jurisdiction", label: "Jurisdiction", render: row => text(row.jurisdiction) }, { key: "status", label: "Status", render: row => text(row.status) },
+            ]} />
+          </article>
           <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Duties</p><h3>Obligations</h3></div></header>
             <WorkspaceTable caption="Obligations" rows={model.obligations as EvidenceRow[]} empty="No obligations are present at this tick." columns={[
               { key: "contract", label: "Contract", render: row => text(row.contract_id) }, { key: "type", label: "Type", render: row => text(row.obligation_type) },
               { key: "due", label: "Due", render: row => tick(row.due_tick) }, { key: "amount", label: "Amount", render: row => amount(row.amount_cents, row.currency_code) },
               { key: "status", label: "Status", render: row => text(row.status) },
-            ]} />
-          </article>
-          <article className="world-os-workspace-card"><header><div><p className="world-os-kicker">Cases</p><h3>Legal matters</h3></div></header>
-            <WorkspaceTable caption="Legal matters" rows={model.matters as EvidenceRow[]} empty="No matters are filed at this tick." columns={[
-              { key: "type", label: "Matter", render: row => text(row.matter_type) }, { key: "claim", label: "Claim", render: row => text(row.claim_type) },
-              { key: "venue", label: "Venue", render: row => text(row.venue) }, { key: "status", label: "Status", render: row => text(row.status) },
-              { key: "filed", label: "Filed", render: row => tick(row.filed_tick) },
             ]} />
           </article>
         </div>

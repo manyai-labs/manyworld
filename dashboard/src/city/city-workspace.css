@@ -12,8 +12,11 @@
 .city-tools-menu { position:relative; font-size:12px; flex-shrink:0; }
 .city-shell .citizen-menu-dropdown { flex-shrink:0; }
 .city-tools-menu > summary { cursor:pointer; padding:9px 14px; border:1px solid var(--ae-border-soft); border-radius:5px; }
-.city-tools-menu nav { position:absolute; top:40px; right:0; z-index:80; min-width:210px; padding:8px; background:var(--ae-surface-1); border:1px solid var(--ae-border-soft); box-shadow:0 8px 28px #17303422; }
-.city-tools-menu a { display:block; padding:10px; color:var(--ae-text); }
+.city-tools-menu nav { position:absolute; top:40px; right:0; z-index:80; min-width:240px; max-height:min(75vh, 520px); overflow-y:auto; padding:8px; border-radius:8px; background:var(--ae-surface-1); border:1px solid var(--ae-border-soft); box-shadow:0 8px 28px #17303422; }
+.city-tools-menu a { display:block; padding:7px 10px; border-radius:5px; color:var(--ae-text); text-decoration:none; }
+.city-tools-menu a:hover, .city-tools-menu a:focus-visible { background:var(--ae-surface-2); color:var(--ae-text-hi); }
+.city-tools-group + .city-tools-group { margin-top:6px; padding-top:6px; border-top:1px solid var(--ae-divider); }
+.city-tools-group-label { margin:0; padding:4px 10px 3px; font-size:10px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--ae-text-2); }
 .city-home { min-width:0; }
 .city-context-actions { display:flex; gap:8px; flex-wrap:wrap; padding:0 0 16px; }
 .city-context-actions a { padding:8px 12px; font-size:12px; color:var(--ae-text); background:var(--ae-surface-1); border:1px solid var(--ae-border-soft); border-radius:5px; }
@@ -75,6 +78,21 @@
 .city-boot { max-width:600px; margin:20vh auto; padding:24px; color:var(--ae-text); }
 .city-boot h1 { font-size:28px; margin-bottom:20px; }
 .city-operator-panels { display:grid; gap:20px; }
+.city-operator-panels .panel { background: var(--ae-surface-1); border: 1px solid var(--ae-border-soft); border-radius: 8px; color: var(--ae-text); box-shadow: none; }
+.city-operator-panels .panel-header { border-bottom-color: var(--ae-divider); }
+.city-operator-panels .eyebrow { color: var(--ae-text-2); }
+.city-operator-panels .bg-ink-950\/50,
+.city-operator-panels .bg-ink-950\/45,
+.city-operator-panels .bg-ink-950 { background: var(--ae-surface-2); border-color: var(--ae-border-soft); }
+.city-operator-panels .text-white,
+.city-operator-panels .text-slate-100,
+.city-operator-panels .text-slate-200,
+.city-operator-panels .text-slate-300 { color: var(--ae-text-hi); }
+.city-operator-panels .text-slate-400,
+.city-operator-panels .text-slate-500,
+.city-operator-panels .text-slate-600 { color: var(--ae-text-2); }
+.city-operator-panels .text-mint-300 { color: var(--ae-pos); }
+.city-operator-panels .border-mint-300\/10 { border-color: var(--ae-divider); }
 .city-information-grid { display:grid; grid-template-columns:1fr 1fr; gap:24px; }
 .city-recorded-information { min-width:0; }
 .city-recorded-information header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding-block:12px; }
@@ -89,7 +107,7 @@
 .city-financial-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
 .city-financial-grid > * { grid-column:auto; min-width:0; }
 @media(max-width:750px) { .city-financial-grid { grid-template-columns:1fr; } }
-.city-shell :focus-visible { outline:2px solid #2457d6; outline-offset:3px; }
+.city-shell :focus-visible { outline:2px solid var(--ae-focus); outline-offset:2px; }
 .civic-city__agent.is-pending { color:#11191a; }
 .civic-city__agent.is-recorded { color:#fff; }
 @media (min-width:1700px) {
@@ -104,9 +122,11 @@
 }
 @media (max-width:600px) {
   .city-shell .world-os-topbar { padding:12px; gap:8px 10px; align-items:center; }
-  .city-brand { flex:1 1 160px; margin-right:0; gap:8px; }
-  .city-brand img { width:30px; height:30px; }
-  .city-brand h1 { font-size:18px; }
+  .city-brand { flex:1 1 120px; margin-right:0; gap:8px; overflow:hidden; }
+  .city-brand > div { flex-direction:column; align-items:flex-start; gap:1px; overflow:hidden; }
+  .city-brand img { width:28px; height:28px; }
+  .city-brand h1 { font-size:17px; }
+  .city-brand small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .city-tools-menu > summary { padding:7px 10px; white-space:nowrap; }
   .city-shell .citizen-menu-dropdown { margin-left:0; }
   .city-shell .world-os-main { padding:12px; }

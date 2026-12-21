@@ -192,7 +192,8 @@ def _exact_localized_recorded_row(
         return None
     candidates = gateway.replay_conn.execute(
         "SELECT * FROM llm_calls WHERE tick=? AND agent_id IS ? "
-        "AND role=? AND purpose=? ORDER BY id",
+        "AND role=? AND purpose=? "
+        "AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
         (req.tick, req.agent_id, req.role, req.purpose),
     ).fetchall()
     if not candidates:
@@ -242,6 +243,224 @@ def _exact_localized_recorded_row(
     return None
 
 
+_PHASE_ORDER = {
+    "NIGHT_CLOSE": 0,
+    "INBOX_DELIVERY": 0,
+    "MORNING": 1,
+    "EXECUTION": 1,
+    "MARKET": 1,
+    "NEWSROOM": 2,
+    "EVENING": 3,
+    "MEMORY": 4,
+    "FINALIZE": 5,
+}
+_PHASE_NAME_BY_RANK = {
+    0: "NIGHT_CLOSE",
+    1: "MORNING",
+    2: "NEWSROOM",
+    3: "EVENING",
+    4: "MEMORY",
+    5: "FINALIZE",
+}
+
+
+def _phase_rank_for_purpose(purpose: str) -> int:
+    p = str(purpose or "").strip().lower()
+    if p in {"reporter", "newsroom", "newsroom_selection"}:
+        return 2
+    if p in {"conversation", "conversation_selection"}:
+        return 3
+    if p in {"memory", "summary", "weekly_summary"}:
+        return 4
+    return 1
+
+
+def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
+    """One-time scan indexing retry-boundary call frontier per (tick, phase_rank).
+
+    Combines both:
+    - Any ``invalidated:%`` rows in ``llm_calls`` (covers legacy DBs without
+      ``settled_max_call_id`` metadata), and
+    - Any ``llm_retry_cleared`` events carrying ``settled_max_call_id``, which
+      captures concurrent sibling successes that settled *after* a failed call
+      in the same phase before the run paused and resumed.
+    """
+    cached = getattr(gateway, "_replay_invalidated_max_id_by_tick", None)
+    if cached is not None:
+        return cached
+    index: dict[tuple[int, int], int] = {}
+    if gateway.replay_conn is not None:
+        placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+        op_purposes = tuple(sorted(REPLAY_OPERATIONAL_PURPOSES))
+        rows = gateway.replay_conn.execute(
+            "SELECT id, tick, purpose FROM llm_calls "
+            "WHERE cache_key LIKE 'invalidated:%' "
+            f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+            op_purposes,
+        ).fetchall()
+        for row in rows:
+            key = (int(row["tick"]), _phase_rank_for_purpose(str(row["purpose"] or "")))
+            cid = int(row["id"])
+            if cid > index.get(key, 0):
+                index[key] = cid
+        try:
+            retry_events = gateway.replay_conn.execute(
+                "SELECT payload_json FROM events WHERE kind='llm_retry_cleared' ORDER BY id"
+            ).fetchall()
+        except sqlite3.Error:
+            retry_events = []
+        for ev in retry_events:
+            try:
+                payload = json.loads(ev["payload_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            try:
+                active_tick = int(payload.get("active_tick", 0))
+                settled_max = int(payload.get("settled_max_call_id", 0))
+            except (TypeError, ValueError):
+                continue
+            if active_tick <= 0 or settled_max <= 0:
+                continue
+            resume_phase_raw = str(payload.get("resume_phase") or "").strip().upper()
+            resume_rank = _PHASE_ORDER.get(resume_phase_raw)
+            frontier_row = gateway.replay_conn.execute(
+                "SELECT id, purpose FROM llm_calls "
+                "WHERE tick=? AND id<=? "
+                f"AND COALESCE(purpose, '') NOT IN ({placeholders}) "
+                "ORDER BY id DESC LIMIT 1",
+                (active_tick, settled_max, *op_purposes),
+            ).fetchone()
+            if frontier_row is None:
+                continue
+            call_rank = _phase_rank_for_purpose(str(frontier_row["purpose"] or ""))
+            if resume_rank is not None and resume_rank > 0:
+                bound_rank = max(resume_rank, call_rank)
+            elif int(payload.get("cleared_count", 0) or 0) > 0:
+                bound_rank = call_rank
+            else:
+                continue
+            key = (active_tick, bound_rank)
+            cid = int(frontier_row["id"])
+            if cid > index.get(key, 0):
+                index[key] = cid
+    gateway._replay_invalidated_max_id_by_tick = index
+    return index
+
+
+def init_replay_inherited_prefix(gateway: Any) -> None:
+    """Seed retry-boundary restoration bookkeeping from an inherited checkpoint prefix.
+
+    When checkpoint-origin replay (e.g. ``open_continuation``) opens a copy of
+    an origin database, ``gateway.store`` already contains the committed
+    ``llm_calls`` prefix from the checkpoint and ``Governor`` has already
+    charged their spend. Mark the verified matching prefix as synced and
+    accounted so later retry boundaries never re-log or double-charge those
+    inherited calls.
+    """
+    if gateway.replay_conn is None:
+        return
+    placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+    op_purposes = tuple(sorted(REPLAY_OPERATIONAL_PURPOSES))
+    local_rows = gateway.store.query(
+        "SELECT * FROM llm_calls "
+        f"WHERE COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+        op_purposes,
+    )
+    if not local_rows:
+        return
+    src_rows = gateway.replay_conn.execute(
+        "SELECT * FROM llm_calls "
+        f"WHERE COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id LIMIT ?",
+        (*op_purposes, len(local_rows)),
+    ).fetchall()
+    if len(src_rows) < len(local_rows):
+        return
+    max_inherited_id = 0
+    for local_row, src_row in zip(local_rows, src_rows):
+        src_id = int(src_row["id"])
+        if int(local_row["id"]) != src_id:
+            break
+        if _logical_replay_call(local_row) != _logical_replay_call(src_row):
+            break
+        gateway._replay_accounted_call_ids.add(src_id)
+        max_inherited_id = src_id
+    gateway._replay_boundary_synced_id = max_inherited_id
+
+
+def sync_replay_retry_boundary(
+    gateway: Any,
+    tick: int,
+    *,
+    phase: Optional[str] = None,
+) -> None:
+    """Restore retry-boundary accounting in strict source-call id order at its phase boundary.
+
+    Only invalidated calls from earlier ticks (``t < tick``) or from phases at
+    or before ``phase`` on ``tick`` are journaled, so a failure in a later phase
+    (e.g. ``EVENING``) never alters ``Governor`` scheduling state during an
+    earlier phase (e.g. ``MORNING``).
+
+    For runs without invalidated calls, this is an O(1) empty-dict check with
+    zero per-call SQL scans.
+    """
+    if gateway.replay_conn is None:
+        return
+    inv_index = _load_invalidated_index(gateway)
+    if not inv_index:
+        return
+    phase_rank = (
+        _PHASE_ORDER.get(str(phase).strip().upper(), 5)
+        if phase is not None
+        else 5
+    )
+    target_max_id = max(
+        (
+            cid
+            for (t, pr), cid in inv_index.items()
+            if t < int(tick) or (t == int(tick) and pr <= phase_rank)
+        ),
+        default=0,
+    )
+    synced_id = int(getattr(gateway, "_replay_boundary_synced_id", 0))
+    if target_max_id <= synced_id:
+        return
+    placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+    rows = gateway.replay_conn.execute(
+        "SELECT * FROM llm_calls WHERE id>? AND id<=? "
+        f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+        (synced_id, target_max_id, *sorted(REPLAY_OPERATIONAL_PURPOSES)),
+    ).fetchall()
+    accounted: set[int] = gateway._replay_accounted_call_ids
+    prelogged: dict[int, int] = gateway._replay_prelogged_call_ids
+    for row in rows:
+        source_call_id = int(row["id"])
+        if source_call_id in accounted or source_call_id in gateway._replay_used_call_ids:
+            continue
+        raw_key = str(row["cache_key"] or "")
+        stub_req = LLMRequest(
+            tick=int(row["tick"]),
+            agent_id=row["agent_id"],
+            role=str(row["role"] or ""),
+            purpose=str(row["purpose"] or ""),
+            system="",
+            user="",
+        )
+        local_call_id = gateway._log_replay_call(stub_req, raw_key, row)
+        accounted.add(source_call_id)
+        # Attest every settled frontier call once in execution stats even if a
+        # higher retry cadence later skips re-requesting a sibling success.
+        gateway._replay_consumed_calls.append((
+            source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
+        ))
+        if raw_key.startswith("invalidated:"):
+            gateway._replay_used_call_ids.add(source_call_id)
+        else:
+            prelogged[source_call_id] = local_call_id
+    gateway._replay_boundary_synced_id = target_max_id
+
+
 def lookup_recorded_call(
     gateway: Any,
     cache_key: str,
@@ -262,6 +481,8 @@ def lookup_recorded_call(
     """
     if gateway.replay_conn is None:
         return None
+    req_phase = _PHASE_NAME_BY_RANK[_phase_rank_for_purpose(req.purpose)]
+    sync_replay_retry_boundary(gateway, int(req.tick), phase=req_phase)
     position = gateway._replay_positions.get(cache_key, 0)
     row = None
     match_mode = "exact_key"
@@ -289,7 +510,8 @@ def lookup_recorded_call(
     if row is None and req.evaluation is None and gateway.allow_compatibility_fallback:
         candidates = gateway.replay_conn.execute(
             "SELECT * FROM llm_calls WHERE tick=? AND agent_id IS ? "
-            "AND role=? AND purpose=? ORDER BY id",
+            "AND role=? AND purpose=? "
+            "AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
             (req.tick, req.agent_id, req.role, req.purpose)).fetchall()
         row = next(
             (candidate for candidate in candidates
@@ -361,8 +583,9 @@ def lookup_recorded_call(
             run_id=gateway.run_id, tick=req.tick, agent_id=req.agent_id,
             role=req.role, purpose=req.purpose,
             source_call_id=source_call_id)
-    gateway._replay_consumed_calls.append((
-        source_call_id, _logical_replay_call(row), str(row["purpose"] or "")))
+    if source_call_id not in gateway._replay_accounted_call_ids:
+        gateway._replay_consumed_calls.append((
+            source_call_id, _logical_replay_call(row), str(row["purpose"] or "")))
     return response, row
 
 
@@ -395,7 +618,9 @@ __all__ = [
     "_logical_replay_digest",
     "compute_replay_execution_stats",
     "event_payload_identity",
+    "init_replay_inherited_prefix",
     "local_event_id_for_replay",
     "localize_replay_event_references",
     "lookup_recorded_call",
+    "sync_replay_retry_boundary",
 ]

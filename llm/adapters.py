@@ -253,6 +253,69 @@ class OpenAICompatAdapter(Adapter):
         self.prompt_cache_mode = normalize_prompt_cache_mode(
             config.get("prompt_cache_mode"),
             legacy_prompt_cache_key=bool(config.get("prompt_cache_key")))
+        self._client: Any = None
+        self._client_loop: Any = None
+
+    @staticmethod
+    def _retire_client(client: Any, owner_loop: Any, current_loop: Any = None) -> None:
+        if client is None or getattr(client, "is_closed", True):
+            return
+        if owner_loop is not None and not owner_loop.is_closed() and owner_loop.is_running():
+            if owner_loop is current_loop:
+                owner_loop.create_task(client.aclose())
+            else:
+                owner_loop.call_soon_threadsafe(owner_loop.create_task, client.aclose())
+            return
+        if current_loop is not None and not current_loop.is_closed() and current_loop.is_running():
+            current_loop.create_task(client.aclose())
+            return
+        import asyncio
+        try:
+            asyncio.run(client.aclose())
+        except Exception:
+            pass
+
+    async def aclose(self) -> None:
+        client = self._client
+        self._client = None
+        self._client_loop = None
+        if client is not None and not getattr(client, "is_closed", True):
+            await client.aclose()
+
+    def close(self) -> None:
+        import asyncio
+        client = self._client
+        owner_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        self._retire_client(client, owner_loop, running_loop)
+
+    def _get_client(self):
+        import asyncio
+        import httpx
+        loop = asyncio.get_running_loop()
+        if (
+            self._client is None
+            or self._client.is_closed
+            or self._client_loop is not loop
+        ):
+            old_client = self._client
+            old_loop = self._client_loop
+            self._client = httpx.AsyncClient(
+                timeout=self.timeout,
+                trust_env=not _is_loopback_url(self.base_url),
+                limits=httpx.Limits(
+                    max_connections=32,
+                    max_keepalive_connections=16,
+                ),
+            )
+            self._client_loop = loop
+            self._retire_client(old_client, old_loop, loop)
+        return self._client
 
     async def complete(self, model, messages, *, purpose="", context=None, max_tokens=700,
                        temperature=0.7, cache_key="") -> AdapterResult:
@@ -283,16 +346,13 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/chat/completions"
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                trust_env=not _is_loopback_url(self.base_url),
-            ) as client:
-                resp = await client.post(endpoint, headers=headers, json=body)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    _raise_http_error(resp, self.base_url, exc)
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.post(endpoint, headers=headers, json=body)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                _raise_http_error(resp, self.base_url, exc)
+            data = resp.json()
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(self.base_url, self.timeout) from exc
         choice = data["choices"][0]
@@ -369,16 +429,13 @@ class OpenAICompatAdapter(Adapter):
             body["prompt_cache_key"] = cache_key
         endpoint = f"{self.base_url}/responses"
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                trust_env=not _is_loopback_url(self.base_url),
-            ) as client:
-                resp = await client.post(endpoint, headers=headers, json=body)
-                try:
-                    resp.raise_for_status()
-                except httpx.HTTPStatusError as exc:
-                    _raise_http_error(resp, self.base_url, exc)
-                data = resp.json()
+            client = self._get_client()
+            resp = await client.post(endpoint, headers=headers, json=body)
+            try:
+                resp.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                _raise_http_error(resp, self.base_url, exc)
+            data = resp.json()
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(self.base_url, self.timeout) from exc
         text = str(data.get("output_text") or "")

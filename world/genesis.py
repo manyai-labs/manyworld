@@ -365,9 +365,13 @@ class Genesis:
             founder = founders[i]
             sector = sectors[i % len(sectors)]
             price = self.prng.randint(300, 900)
+            base_output = self.prng.randint(4, 8)
+            sector_output_overrides = firm_cfg.get("sector_output_per_worker") or {}
+            if sector in sector_output_overrides:
+                base_output = max(1, int(sector_output_overrides[sector]))
             product = {"product": f"{sector}_good", "unit_price_cents": price,
                        "base_input_cost_cents": int(price * 0.4),
-                       "output_per_worker": self.prng.randint(4, 8)}
+                       "output_per_worker": base_output}
             capital = self.prng.randint(cap_min_cents, cap_max_cents)
             capital_per_worker = firm_cfg.get(
                 "opening_capital_per_worker_cents")

@@ -203,7 +203,8 @@ test("world workspace has stable empty and historical normalization", () => {
 test("World OS maps the World route to its canonical workspace", () => {
   const source = readFileSync(new URL("../src/app/WorldOSApp.tsx", import.meta.url), "utf8");
   assert.match(source, /import \{ WorldWorkspace \}/);
-  assert.match(source, /path="world" element=\{<WorldWorkspace \/>\}/);
+  assert.match(source, /path="world" element=\{<CityHost redirectWorld \/>\}/);
+  assert.match(source, /function CityHost\(/);
   assert.doesNotMatch(source, /path="world" element=\{<LegacyWorkspace/);
 });
 
@@ -258,9 +259,9 @@ test("organization filters are deterministic across search, type, region, sector
 test("World OS maps organization list and detail routes to the canonical workspace", () => {
   const source = readFileSync(new URL("../src/app/WorldOSApp.tsx", import.meta.url), "utf8");
   assert.match(source, /import \{ OrganizationsWorkspace \}/);
-  assert.match(source, /path="organizations" element=\{<WorldWorkspace panel="[^"]+"><OrganizationsWorkspace \/><\/WorldWorkspace>\}/);
-  assert.match(source, /path="organizations\/:organizationType\/:organizationId" element=\{<WorldWorkspace panel="[^"]+"><OrganizationsWorkspace \/><\/WorldWorkspace>\}/);
-  assert.match(source, /path="organizations\/:organizationId" element=\{<WorldWorkspace panel="[^"]+"><OrganizationsWorkspace \/><\/WorldWorkspace>\}/);
+  assert.match(source, /path="organizations" element=\{<CityHost panel="[^"]+"><OrganizationsWorkspace \/><\/CityHost>\}/);
+  assert.match(source, /path="organizations\/:organizationType\/:organizationId" element=\{<CityHost panel="[^"]+"><OrganizationsWorkspace \/><\/CityHost>\}/);
+  assert.match(source, /path="organizations\/:organizationId" element=\{<CityHost panel="[^"]+"><OrganizationsWorkspace \/><\/CityHost>\}/);
   assert.doesNotMatch(source, /LegacyWorkspace title="Organizations"/);
 });
 
@@ -302,7 +303,7 @@ test("empty market books are empty evidence, not measured zero activity", () => 
 test("World OS maps Markets to the canonical workspace", () => {
   const source = readFileSync(new URL("../src/app/WorldOSApp.tsx", import.meta.url), "utf8");
   assert.match(source, /import \{ MarketsWorkspace \}/);
-  assert.match(source, /path="markets" element=\{<WorldWorkspace panel="[^"]+"><MarketsWorkspace \/><\/WorldWorkspace>\}/);
+  assert.match(source, /path="markets" element=\{<CityHost panel="[^"]+"><MarketsWorkspace \/><\/CityHost>\}/);
   assert.doesNotMatch(source, /LegacyWorkspace title="Markets"/);
 });
 
@@ -349,7 +350,7 @@ test("World OS maps Politics and Law to the canonical workspace", () => {
   const source = readFileSync(new URL("../src/app/WorldOSApp.tsx", import.meta.url), "utf8");
   const workspace = readFileSync(new URL("../src/workspaces/PoliticsLawWorkspace.tsx", import.meta.url), "utf8");
   assert.match(source, /import \{ PoliticsLawWorkspace \}/);
-  assert.match(source, /path="politics-law" element=\{<WorldWorkspace panel="[^"]+"><PoliticsLawWorkspace \/><\/WorldWorkspace>\}/);
+  assert.match(source, /path="politics-law" element=\{<CityHost panel="[^"]+"><PoliticsLawWorkspace \/><\/CityHost>\}/);
   assert.doesNotMatch(source, /LegacyWorkspace title="Politics & Law"/);
   assert.match(workspace, /row\.disclosure_state/);
   assert.doesNotMatch(workspace, /row\.disclosureState/);
@@ -399,8 +400,8 @@ test("experiment action state requires a paused live observer boundary", () => {
 test("World OS maps experiment routes canonically and has no legacy placeholders", () => {
   const source = readFileSync(new URL("../src/app/WorldOSApp.tsx", import.meta.url), "utf8");
   assert.match(source, /import \{ ExperimentsWorkspace \}/);
-  assert.match(source, /path="experiments" element=\{<WorldWorkspace panel="[^"]+"><ExperimentsWorkspace \/><\/WorldWorkspace>\}/);
-  assert.match(source, /path="experiments\/:experimentId" element=\{<WorldWorkspace panel="[^"]+"><ExperimentsWorkspace \/><\/WorldWorkspace>\}/);
+  assert.match(source, /path="experiments" element=\{<CityHost panel="[^"]+"><ExperimentsWorkspace \/><\/CityHost>\}/);
+  assert.match(source, /path="experiments\/:experimentId" element=\{<CityHost panel="[^"]+"><ExperimentsWorkspace \/><\/CityHost>\}/);
   assert.doesNotMatch(source, /LegacyWorkspace|Canonical route established/);
 });
 

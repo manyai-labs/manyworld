@@ -709,6 +709,8 @@ class World:
                     except asyncio.CancelledError:
                         cancel_after_phase = True
                 elif phase == "MORNING":
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick, phase="MORNING")
                     if self.gateway.governor.should_pause():
                         raise BudgetExceeded("world budget exhausted before MORNING")
                     batch_name = (
@@ -767,6 +769,8 @@ class World:
                     except asyncio.CancelledError:
                         cancel_after_phase = True
                 elif phase == "NEWSROOM":
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick, phase="NEWSROOM")
                     batch_name = (
                         self.store.begin_write_batch(f"tick_{tick}_newsroom_batch")
                         if batch_inference_writes
@@ -799,6 +803,8 @@ class World:
                         await _persist_if_changed(tick, phase, state)
                         await asyncio.sleep(0)
                     pairs = [tuple(pair) for pair in state["conversation_pairs"]]
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick, phase="EVENING")
                     batch_name = (
                         self.store.begin_write_batch(f"tick_{tick}_evening_batch")
                         if batch_inference_writes
@@ -821,6 +827,8 @@ class World:
                     finally:
                         self._invalidate_world_state()
                 elif phase == "MEMORY":
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick, phase="MEMORY")
                     if not state.get("observations_captured"):
                         with self.store.savepoint(f"tick_{tick}_observations"):
                             self.runtime.capture_event_observations(tick)
@@ -849,6 +857,8 @@ class World:
                     finally:
                         self._invalidate_world_state()
                 elif phase == "FINALIZE":
+                    if self.gateway.replay:
+                        self.gateway.sync_replay_retry_boundary(tick, phase="FINALIZE")
                     try:
                         with self.store.savepoint(f"tick_{tick}_finalize"):
                             self._phase_finalize(tick)

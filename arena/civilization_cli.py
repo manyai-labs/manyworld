@@ -81,12 +81,12 @@ def _apply_venice_llm_defaults(llm: dict[str, Any]) -> None:
     llm["concurrency"] = max(1, int(llm.get("concurrency", 8)))
     llm["logical_deadline_s"] = max(180, int(llm.get("logical_deadline_s", 180)))
     llm["institutional_role_purposes"] = True
-    llm["decision_max_tokens"] = max(int(llm.get("decision_max_tokens", 6000)), 6000)
-    llm["conversation_max_tokens"] = max(int(llm.get("conversation_max_tokens", 1400)), 1400)
-    llm["reporter_max_tokens"] = max(int(llm.get("reporter_max_tokens", 2400)), 2400)
-    llm["newsroom_max_tokens"] = max(int(llm.get("newsroom_max_tokens", 2000)), 2000)
-    llm["persona_max_tokens"] = max(int(llm.get("persona_max_tokens", 1600)), 1600)
-    llm["memory_max_tokens"] = max(int(llm.get("memory_max_tokens", 1400)), 1400)
+    llm.setdefault("decision_max_tokens", 6000)
+    llm.setdefault("conversation_max_tokens", 1400)
+    llm.setdefault("reporter_max_tokens", 2400)
+    llm.setdefault("newsroom_max_tokens", 2000)
+    llm.setdefault("persona_max_tokens", 1600)
+    llm.setdefault("memory_max_tokens", 1400)
     pricing = llm.setdefault("pricing", {})
     for model_id, meta in VENICE_MODEL_CATALOG.items():
         pricing.setdefault(model_id, dict(meta["pricing"]))
@@ -169,12 +169,23 @@ def build_founding_town_config(
         meta = VENICE_MODEL_CATALOG.get(venice_model, {})
         supports_effort = bool(meta.get("supports_reasoning_effort", False))
         supports_rf = bool(meta.get("supports_response_format", True))
+        existing_providers = llm.get("providers") if isinstance(llm.get("providers"), dict) else {}
+
+        def _with_preserved_concurrency(name: str, spec: dict[str, Any]) -> dict[str, Any]:
+            prev = existing_providers.get(name)
+            if isinstance(prev, dict) and prev.get("concurrency") is not None:
+                spec["concurrency"] = int(prev["concurrency"])
+            return spec
+
         llm["providers"] = {
-            "venice": _venice_provider_spec(
-                venice_url,
-                reasoning_effort="low" if supports_effort else None,
-                send_response_format=supports_rf,
-                disable_thinking=not supports_effort,
+            "venice": _with_preserved_concurrency(
+                "venice",
+                _venice_provider_spec(
+                    venice_url,
+                    reasoning_effort="low" if supports_effort else None,
+                    send_response_format=supports_rf,
+                    disable_thinking=not supports_effort,
+                ),
             )
         }
         route = {"provider": "venice", "model": venice_model}
@@ -190,12 +201,28 @@ def build_founding_town_config(
         base_m = local_model if local_model in VENICE_MODEL_CATALOG else "qwen-4-35b-a3b"
         mid_m = flash_model if flash_model in VENICE_MODEL_CATALOG else "minimax-m3-1-flash"
         top_m = premium_model if premium_model in VENICE_MODEL_CATALOG else "deepseek-v4-1-flash-1214"
+        existing_providers = llm.get("providers") if isinstance(llm.get("providers"), dict) else {}
+
+        def _with_preserved_multi_concurrency(name: str, spec: dict[str, Any]) -> dict[str, Any]:
+            prev = existing_providers.get(name)
+            if isinstance(prev, dict) and prev.get("concurrency") is not None:
+                spec["concurrency"] = int(prev["concurrency"])
+            return spec
+
         llm["providers"] = {
-            "venice": _venice_provider_spec(venice_url, disable_thinking=True),
-            "venice_plain": _venice_provider_spec(
-                venice_url, send_response_format=False, disable_thinking=True
+            "venice": _with_preserved_multi_concurrency(
+                "venice", _venice_provider_spec(venice_url, disable_thinking=True)
             ),
-            "venice_reasoning": _venice_provider_spec(venice_url, reasoning_effort="low"),
+            "venice_plain": _with_preserved_multi_concurrency(
+                "venice_plain",
+                _venice_provider_spec(
+                    venice_url, send_response_format=False, disable_thinking=True
+                ),
+            ),
+            "venice_reasoning": _with_preserved_multi_concurrency(
+                "venice_reasoning",
+                _venice_provider_spec(venice_url, reasoning_effort="low"),
+            ),
         }
 
         def _venice_route(model_name: str) -> dict[str, str]:

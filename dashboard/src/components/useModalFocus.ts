@@ -61,9 +61,10 @@ export function useModalFocus({
     const dialog = dialogRef.current;
     const hadTabIndex = dialog.hasAttribute("tabindex");
     if (!hadTabIndex) dialog.tabIndex = -1;
-    const previous = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
+    const previous: HTMLElement | SVGElement | null =
+      document.activeElement instanceof HTMLElement || document.activeElement instanceof SVGElement
+        ? document.activeElement
+        : null;
     // A caller-provided target may deliberately have tabIndex=-1 so focus can
     // start on a heading without adding that heading to the Tab sequence. It
     // still has to be a live descendant of this dialog.

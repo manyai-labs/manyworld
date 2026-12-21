@@ -2,6 +2,9 @@ const ORGANIZATION_FIELDS = [
   "id", "name", "type", "status", "active", "sector", "region_id", "region_name",
   "currency_code", "founded_tick", "listed_tick", "bankrupt_tick", "employees",
   "balance_cents", "reserve_cents", "equity_cents", "reserve_requirement_bps",
+  "deposits_cents", "deposit_accounts_count", "reserve_ratio_bps",
+  "loans_count", "loans_principal_cents", "active_loans_count", "loans_outstanding_cents",
+  "avg_trust", "last_trade_price_cents",
   "mandate", "capacity", "leader_agent_id",
 ];
 const CONTRACT_FIELDS = [

@@ -4,7 +4,6 @@ import test from "node:test";
 
 import {
   accessBasisLabel,
-  causalReceiptHref,
   formatLedgerCents,
   formatLedgerTotalsByCurrency,
   receiptStepKindLabel,
@@ -12,6 +11,9 @@ import {
 } from "../src/workspaces/unsealingVaultModel.js";
 import { configureHostedRouting, resolveApiRequest } from "../src/hostedRouting.js";
 
+const vaultModelSource = readFileSync(
+  new URL("../src/workspaces/unsealingVaultModel.js", import.meta.url), "utf8",
+);
 const vaultSource = readFileSync(
   new URL("../src/workspaces/UnsealingVault.tsx", import.meta.url), "utf8",
 );
@@ -73,17 +75,8 @@ test("formatLedgerCents and receipt labels format provenance values deterministi
   assert.equal(receiptStepKindLabel("ledger_transaction"), "Ledger");
 });
 
-test("causalReceiptHref builds an InvestigationsWorkspace message root link", () => {
-  const href = causalReceiptHref("run-42", 17, {
-    tick: "10",
-    fork: null,
-    event: 99,
-    population: "all",
-  });
-  assert.match(href, /^\/runs\/run-42\/investigations\?/);
-  assert.match(href, /kind=message/);
-  assert.match(href, /id=17/);
-  assert.doesNotMatch(href, /event=99/);
+test("unsealingVaultModel contains no dead /investigations URL helpers", () => {
+  assert.doesNotMatch(vaultModelSource, /\/investigations/);
 });
 
 test("UnsealingVault and hosted routing integrate cleanly without exposing truth toggles", () => {
@@ -91,7 +84,8 @@ test("UnsealingVault and hosted routing integrate cleanly without exposing truth
   assert.match(vaultSource, /\/api\/v2\/communications\/unsealing/);
   assert.match(vaultSource, /data\.truncated &&/);
   assert.match(vaultSource, /aria-disabled=\{query\.isFetching\}/);
-  assert.match(vaultSource, /Open causal graph for message #\$\{dossier\.id\}/);
+  assert.match(vaultSource, /Causal receipt · MSG #\{dossier\.id\}/);
+  assert.doesNotMatch(vaultSource, /\/investigations/);
   assert.doesNotMatch(vaultSource, /refetchInterval:\s*observerState\.tick/);
   assert.match(infoPanelSource, /<UnsealingVault\s*\/>/);
   assert.match(worldWorkspaceSource, /city-vault-pill/);

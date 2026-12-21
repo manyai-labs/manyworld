@@ -12,13 +12,17 @@ Serves unified views for the Living Civilization UI:
 """
 from __future__ import annotations
 
+import os
 import re
 import statistics
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 
+from communications.policy import AccessBasis, CommunicationPolicy, Principal
+from communications.projections import public_communication_summary
 from engine.store import load_json
+from server.projections.envelope import lineage, ordinary_principal_for_store
 
 
 _RING_RE = re.compile(r"r(?:ing)?(\d+)", re.IGNORECASE)
@@ -60,6 +64,316 @@ def _tier_display_label(config: dict[str, Any] | None, tier_key: str, default_la
     if model and model.lower() not in {"scripted", "mock"}:
         return f"{tier_key.capitalize()} ({model})"
     return default_label
+
+
+def _resolve_tier_model(config: dict[str, Any] | None, tier_key: str) -> str:
+    llm = (config or {}).get("llm") or {}
+    cohorts = llm.get("citizen_model_cohorts")
+    if isinstance(cohorts, list) and len(cohorts) > 0:
+        return f"{tier_key}-cohort"
+    tier_routes = llm.get("tier_routes") or {}
+    route = tier_routes.get(tier_key)
+    if isinstance(route, dict) and isinstance(route.get("primary"), dict):
+        route = route["primary"]
+    model = str(route.get("model") or "").strip() if isinstance(route, dict) else ""
+    if model:
+        return model
+    default_route = llm.get("default_route") or {}
+    if isinstance(default_route, dict) and default_route.get("model"):
+        return str(default_route["model"]).strip()
+    return "scripted"
+
+
+def _build_curated_presets() -> list[dict[str, Any]]:
+    has_venice = bool(os.environ.get("VENICE_API_KEY"))
+    has_openai = bool(os.environ.get("OPENAI_API_KEY"))
+    return [
+        {
+            "id": "venice-multi-model",
+            "name": "Venice 3-Way Model-IQ",
+            "summary": "Head-to-head stratified tournament: Qwen 4 vs MiniMax M3.1 vs DeepSeek V4.1 with equalized starting wealth.",
+            "models": ["qwen-4-35b-a3b", "minimax-m3-1-flash", "deepseek-v4-1-flash-1214"],
+            "required_env": "VENICE_API_KEY",
+            "env_configured": has_venice,
+            "cli_command": ".venv/bin/python run.py --config runs/venice-multi-model.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
+        },
+        {
+            "id": "venice-deepseek-uncensored",
+            "name": "Venice DeepSeek Uncensored",
+            "summary": "All citizens & institutions powered by deepseek-v4-1-flash-uncensored with faster elections and food headroom.",
+            "models": ["deepseek-v4-1-flash-uncensored"],
+            "required_env": "VENICE_API_KEY",
+            "env_configured": has_venice,
+            "cli_command": ".venv/bin/python run.py --config runs/venice-deepseek-uncensored.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
+        },
+        {
+            "id": "local-inkling-360d",
+            "name": "Local Ollama (Inkling Mini)",
+            "summary": "Zero-API-cost local inference loop on Ollama for long-horizon 360-day civilization runs.",
+            "models": ["inklin-mini-latest"],
+            "required_env": None,
+            "env_configured": True,
+            "cli_command": ".venv/bin/python run.py --config runs/local-inkling-360d.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
+        },
+        {
+            "id": "founding-town",
+            "name": "Scripted Free Baseline",
+            "summary": "Deterministic provider-free mechanics profile for instant local demos and reproducible regression runs.",
+            "models": ["scripted"],
+            "required_env": None,
+            "env_configured": True,
+            "cli_command": ".venv/bin/python run.py --config runs/founding-town.yaml --ticks 30 --serve --host 127.0.0.1 --port 8092",
+        },
+        {
+            "id": "mixed-openai-local-30d",
+            "name": "Mixed OpenAI + Local",
+            "summary": "Hybrid run pairing local baseline citizens with OpenAI frontier elites.",
+            "models": ["local", "openai"],
+            "required_env": "OPENAI_API_KEY",
+            "env_configured": has_openai,
+            "cli_command": ".venv/bin/python run.py --config runs/mixed-openai-local-30d.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
+        },
+    ]
+
+
+def _friendly_place_title(
+    raw_name: str,
+    btype: str,
+    firm_name: str | None,
+    *,
+    is_university: bool = False,
+) -> tuple[str, str]:
+    if is_university:
+        return ("Foundersburg University", firm_name or "Academic Campus")
+    cleaned = re.sub(r"\s+Workplace$", "", str(raw_name or "")).strip()
+    cleaned = re.sub(r"^Foundersburg\s+", "", cleaned).strip()
+    if btype == "residential_district" or cleaned.startswith("Residential District"):
+        return (cleaned or "Residential Block", "Housing Quarter")
+    if btype == "public_commons":
+        return ("Public Commons", "Civic Park & Plaza")
+    if btype == "licensing_office":
+        return ("Permit Office", "City Hall & Registry")
+    if btype == "hospital":
+        return (cleaned or firm_name or "Hospital", "Healthcare District")
+    if btype == "courthouse":
+        return (cleaned or "City Courthouse", "Judicial District")
+    if firm_name:
+        return (firm_name, btype.replace("_", " ").title())
+    return (cleaned or raw_name or "City Landmark", btype.replace("_", " ").title())
+
+
+def _trim_quote(text: object, max_len: int = 180) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= max_len:
+        return clean
+    return clean[: max_len - 1].rstrip() + "…"
+
+
+_RECIPIENT_ACCESS_BASES = {
+    AccessBasis.SENDER,
+    AccessBasis.DIRECT_DELIVERY,
+    AccessBasis.PUBLIC_UNSEALING,
+    AccessBasis.LEGAL_DISCLOSURE,
+    AccessBasis.OPERATOR_TRUTH,
+}
+
+
+def _resolve_comm_principal(
+    world,
+    *,
+    principal: Principal | None = None,
+    truth_audit=None,
+) -> tuple[Principal, Any]:
+    if principal is not None:
+        return principal, truth_audit
+    store = world.store
+    return (
+        ordinary_principal_for_store(
+            store, getattr(world, "config", None), as_of_tick=int(store.tick)
+        ),
+        None,
+    )
+
+
+def _build_communications(
+    store,
+    agent_info: dict[int, dict[str, Any]],
+    *,
+    world_config: dict[str, Any] | None = None,
+    principal: Principal | None = None,
+    truth_audit=None,
+    conv_limit: int = 20,
+    dm_limit: int = 28,
+    total_limit: int = 40,
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    current_tick = int(store.tick)
+
+    if _has_table(store, "conversations") and _has_table(store, "messages"):
+        convs = store.query(
+            "SELECT id, tick, participant_ids, topic FROM conversations "
+            "ORDER BY tick DESC, id DESC LIMIT ?",
+            (int(conv_limit),),
+        )
+        conv_ids = [int(c["id"]) for c in convs]
+        turns_by_conv: dict[int, list[dict[str, Any]]] = {}
+        if conv_ids:
+            placeholders = ",".join("?" for _ in conv_ids)
+            for m in store.query(
+                f"SELECT id, conv_id, tick, agent_id, text, seq FROM messages "
+                f"WHERE conv_id IN ({placeholders}) ORDER BY conv_id, seq, id",
+                tuple(conv_ids),
+            ):
+                aid = int(m["agent_id"])
+                info = agent_info.get(aid, {})
+                turns_by_conv.setdefault(int(m["conv_id"]), []).append({
+                    "id": int(m["id"]),
+                    "agent_id": aid,
+                    "name": str(info.get("name") or f"Citizen #{aid}"),
+                    "tier": str(info.get("model_tier") or "local"),
+                    "occupation": str(info.get("occupation") or "citizen"),
+                    "text": str(m["text"] or ""),
+                    "excerpt": _trim_quote(m["text"], 170),
+                    "tick": int(m["tick"]),
+                    "seq": int(m["seq"] or 0),
+                })
+        for c in convs:
+            cid = int(c["id"])
+            raw_pids = load_json(c["participant_ids"], [])
+            pids = [int(p) for p in raw_pids if isinstance(p, (int, float)) or str(p).isdigit()]
+            participants = [
+                {
+                    "id": pid,
+                    "name": str(agent_info.get(pid, {}).get("name") or f"Citizen #{pid}"),
+                    "tier": str(agent_info.get(pid, {}).get("model_tier") or "local"),
+                    "occupation": str(agent_info.get(pid, {}).get("occupation") or "citizen"),
+                }
+                for pid in pids
+            ]
+            turns = turns_by_conv.get(cid, [])
+            if not turns:
+                continue
+            items.append({
+                "id": f"conv:{cid}",
+                "sort_id": cid,
+                "source": "conversation",
+                "tick": int(c["tick"]),
+                "topic": str(c["topic"] or "City Conversation"),
+                "visibility": "public",
+                "participants": participants,
+                "turns": turns,
+                "excerpt": turns[-1]["excerpt"],
+            })
+
+    if _has_table(store, "comm_messages") and _has_table(store, "comm_threads"):
+        effective_principal = (
+            principal
+            if principal is not None
+            else ordinary_principal_for_store(store, world_config, as_of_tick=current_tick)
+        )
+        comm_policy = CommunicationPolicy(store, truth_audit=truth_audit)
+        scan_limit = max(int(dm_limit) * 8, 200)
+        candidate_rows = store.query(
+            "SELECT id FROM comm_messages WHERE created_tick<=? "
+            "ORDER BY created_tick DESC, id DESC LIMIT ?",
+            (current_tick, scan_limit),
+        )
+        dm_rows: list[dict[str, Any]] = []
+        for crow in candidate_rows:
+            auth_msg = comm_policy.authorized_message(
+                effective_principal,
+                int(crow["id"]),
+                as_of_tick=current_tick,
+                include_body=True,
+            )
+            if auth_msg is None:
+                continue
+            dm_rows.append(auth_msg)
+            if len(dm_rows) >= int(dm_limit):
+                break
+        recipient_allowed_ids = [
+            int(r["id"])
+            for r in dm_rows
+            if r.get("access_basis")
+            and AccessBasis(str(r["access_basis"])) in _RECIPIENT_ACCESS_BASES
+        ]
+        operator_truth_ids = {
+            int(r["id"])
+            for r in dm_rows
+            if r.get("access_basis") == AccessBasis.OPERATOR_TRUTH.value
+        }
+        recipients_by_msg: dict[int, list[int]] = {}
+        if recipient_allowed_ids and _has_table(store, "comm_deliveries"):
+            placeholders = ",".join("?" for _ in recipient_allowed_ids)
+            for dr in store.query(
+                f"SELECT message_id, recipient_agent_id, delivery_tick FROM comm_deliveries "
+                f"WHERE message_id IN ({placeholders}) AND delivery_tick<=? ORDER BY id",
+                (*recipient_allowed_ids, current_tick),
+            ):
+                recipients_by_msg.setdefault(int(dr["message_id"]), []).append(
+                    int(dr["recipient_agent_id"])
+                )
+        if recipient_allowed_ids and _has_table(store, "comm_audiences"):
+            placeholders = ",".join("?" for _ in recipient_allowed_ids)
+            for ar in store.query(
+                f"SELECT message_id, audience_agent_id, resolved_tick FROM comm_audiences "
+                f"WHERE message_id IN ({placeholders}) AND audience_agent_id IS NOT NULL ORDER BY id",
+                tuple(recipient_allowed_ids),
+            ):
+                mid = int(ar["message_id"])
+                resolved_tick = ar["resolved_tick"]
+                if mid not in operator_truth_ids and (
+                    resolved_tick is None or int(resolved_tick) > current_tick
+                ):
+                    continue
+                aid = int(ar["audience_agent_id"])
+                existing = recipients_by_msg.setdefault(mid, [])
+                if aid not in existing:
+                    existing.append(aid)
+
+        for r in dm_rows:
+            mid = int(r["id"])
+            sid = int(r["sender_agent_id"])
+            recs = recipients_by_msg.get(mid, [])
+            part_ids = [sid] + [rid for rid in recs if rid != sid][:3]
+            participants = [
+                {
+                    "id": pid,
+                    "name": str(agent_info.get(pid, {}).get("name") or f"Citizen #{pid}"),
+                    "tier": str(agent_info.get(pid, {}).get("model_tier") or "local"),
+                    "occupation": str(agent_info.get(pid, {}).get("occupation") or "citizen"),
+                }
+                for pid in part_ids
+            ]
+            s_info = agent_info.get(sid, {})
+            body = str(r["body_text"] or "")
+            items.append({
+                "id": f"dm:{mid}",
+                "sort_id": mid,
+                "source": "direct_message",
+                "tick": int(r["created_tick"]),
+                "topic": str(r["subject"] or "Direct Message"),
+                "visibility": str(r["visibility"] or "participants"),
+                "access_basis": r.get("access_basis"),
+                "participants": participants,
+                "turns": [{
+                    "id": mid,
+                    "agent_id": sid,
+                    "name": str(s_info.get("name") or f"Citizen #{sid}"),
+                    "tier": str(s_info.get("model_tier") or "local"),
+                    "occupation": str(s_info.get("occupation") or "citizen"),
+                    "text": body,
+                    "excerpt": _trim_quote(body, 170),
+                    "tick": int(r["created_tick"]),
+                    "seq": 0,
+                }],
+                "excerpt": _trim_quote(body, 170),
+            })
+
+    items.sort(key=lambda it: (int(it["tick"]), int(it["source"] == "conversation"), int(it["sort_id"])), reverse=True)
+    for it in items:
+        it.pop("sort_id", None)
+    return items[: int(total_limit)]
 
 
 def _active_model_tiers(store) -> dict[int, str]:
@@ -153,6 +467,8 @@ def build_civilization_overview(
     *,
     firm_limit: int | None = 30,
     include_deceased: bool = False,
+    principal: Principal | None = None,
+    truth_audit=None,
 ) -> dict[str, Any]:
     store = world.store
     e = world.economy
@@ -187,6 +503,26 @@ def build_civilization_overview(
             parcels.append(p)
 
     # Merge completed/building urban projects + active places for full typed building inventory.
+    world_cfg = getattr(world, "config", None) or {}
+    edu_school_firm_ids: set[int] = set()
+    for sc in ((world_cfg.get("education") or {}).get("schools") or []):
+        if isinstance(sc, dict) and sc.get("firm_id") is not None:
+            edu_school_firm_ids.add(int(sc["firm_id"]))
+    if _has_table(store, "education_schools"):
+        for sc in store.query("SELECT firm_id FROM education_schools WHERE firm_id IS NOT NULL AND closed_tick IS NULL"):
+            edu_school_firm_ids.add(int(sc["firm_id"]))
+
+    firm_meta_by_id: dict[int, dict[str, Any]] = {}
+    for frow in store.query("SELECT id, name, sector, status, inventory, region_id FROM firms"):
+        firm_meta_by_id[int(frow["id"])] = {
+            "name": str(frow["name"]),
+            "sector": str(frow["sector"] or "services"),
+            "status": str(frow["status"] or "private"),
+            "inventory": int(frow["inventory"] or 0),
+            "region_id": int(frow["region_id"]) if frow["region_id"] is not None else None,
+        }
+    firm_prices_early = _latest_firm_prices(store)
+
     seen_place_ids: set[int] = set()
     if _has_table(store, "urban_construction_projects"):
         for idx, row in enumerate(store.query(
@@ -198,22 +534,52 @@ def build_civilization_overview(
             b = dict(row)
             if b.get("place_id") is not None:
                 seen_place_ids.add(int(b["place_id"]))
+            fid = int(b["firm_id"])
+            finfo = firm_meta_by_id.get(fid, {})
+            is_univ = fid in edu_school_firm_ids
+            btype = "university" if is_univ else str(b["template_key"])
+            fname = finfo.get("name") or firm_names.get(fid)
+            display_name, subtitle = _friendly_place_title(fname or btype, btype, fname, is_university=is_univ)
+            status_val = str(b["status"])
+            req_tick = int(b["requested_tick"]) if b.get("requested_tick") is not None else None
+            comp_tick = int(b["completion_tick"]) if b.get("completion_tick") is not None else None
+            if status_val == "completed":
+                construction_progress = 1.0
+            elif req_tick is not None and comp_tick is not None:
+                construction_progress = round(
+                    max(0.08, min(0.95, (tick - req_tick) / max(1, comp_tick - req_tick))),
+                    2,
+                )
+            else:
+                construction_progress = 0.35
             buildings.append({
                 "id": f"project:{b['id']}",
                 "project_id": int(b["id"]),
                 "place_id": int(b["place_id"]) if b.get("place_id") is not None else None,
                 "parcel_id": int(b["parcel_id"]),
                 "region_id": int(b["region_id"]),
-                "building_type": str(b["template_key"]),
-                "name": firm_names.get(int(b["firm_id"]), str(b["template_key"]).replace("_", " ").title()),
-                "firm_id": int(b["firm_id"]),
-                "firm_name": firm_names.get(int(b["firm_id"])),
-                "status": str(b["status"]),
+                "building_type": btype,
+                "name": fname or str(b["template_key"]).replace("_", " ").title(),
+                "display_name": display_name,
+                "subtitle": subtitle,
+                "firm_id": fid,
+                "firm_name": fname,
+                "firm_status": finfo.get("status"),
+                "firm_sector": finfo.get("sector"),
+                "firm_inventory": finfo.get("inventory"),
+                "last_price_cents": firm_prices_early.get(fid),
+                "is_university": is_univ,
+                "status": status_val,
+                "requested_tick": req_tick,
+                "completion_tick": comp_tick,
+                "construction_progress": construction_progress,
                 "zone_key": str(b["zone_key"]),
                 "ring": _parcel_ring(str(b.get("parcel_key") or "")),
                 "slot_index": idx % 12,
                 "x": float(b["x"]),
                 "y": float(b["y"]),
+                "occupant_count": 0,
+                "occupant_ids": [],
             })
 
     if _has_table(store, "places"):
@@ -230,18 +596,23 @@ def build_civilization_overview(
                 if str(rdict.get("owner_type") or "") == "firm" and rdict.get("owner_id") is not None
                 else None
             )
+            finfo = firm_meta_by_id.get(firm_id, {}) if firm_id is not None else {}
+            is_univ = bool(firm_id is not None and firm_id in edu_school_firm_ids)
             if firm_id is not None:
-                f_row = store.query_one("SELECT sector FROM firms WHERE id=?", (firm_id,))
-                if f_row is not None:
-                    sec = str(f_row["sector"] or "").lower()
-                    if sec == "health":
-                        btype = "hospital"
-                    elif sec == "education":
-                        btype = "university"
-                    elif sec == "media":
-                        btype = "media_house"
-                    elif sec in {"retail", "consumer", "food", "grocery"}:
-                        btype = "retail"
+                sec = str(finfo.get("sector") or "").lower()
+                if is_univ:
+                    btype = "university"
+                elif sec == "health":
+                    btype = "hospital"
+                elif sec == "education":
+                    btype = "university"
+                elif sec == "media":
+                    btype = "media_house"
+                elif sec in {"retail", "consumer", "food", "grocery"}:
+                    btype = "retail"
+            fname = finfo.get("name") if firm_id is not None else None
+            raw_name = str(rdict.get("name") or btype.replace("_", " ").title())
+            display_name, subtitle = _friendly_place_title(raw_name, btype, fname, is_university=is_univ)
             buildings.append({
                 "id": f"place:{pid}",
                 "project_id": None,
@@ -249,15 +620,60 @@ def build_civilization_overview(
                 "parcel_id": None,
                 "region_id": int(rdict["region_id"]) if rdict.get("region_id") is not None else (int(regions_rows[0]["id"]) if regions_rows else 1),
                 "building_type": btype,
-                "name": str(rdict.get("name") or btype.replace("_", " ").title()),
+                "name": raw_name,
+                "display_name": display_name,
+                "subtitle": subtitle,
                 "firm_id": firm_id,
-                "firm_name": firm_names.get(firm_id) if firm_id is not None else None,
+                "firm_name": fname,
+                "firm_status": finfo.get("status") if firm_id is not None else None,
+                "firm_sector": finfo.get("sector") if firm_id is not None else None,
+                "firm_inventory": finfo.get("inventory") if firm_id is not None else None,
+                "last_price_cents": firm_prices_early.get(firm_id) if firm_id is not None else None,
+                "is_university": is_univ,
                 "status": "completed",
-                "zone_key": "civic" if btype in {"civic_hall", "courthouse", "hospital", "university", "public_commons"} else ("residential" if btype in {"housing", "residential_district"} else "commercial"),
+                "zone_key": "civic" if btype in {"civic_hall", "courthouse", "hospital", "university", "public_commons", "licensing_office"} else ("residential" if btype in {"housing", "residential_district"} else "commercial"),
                 "ring": 0,
                 "slot_index": pid % 12,
                 "x": float(rdict["x"]) if rdict.get("x") is not None else 0.5,
                 "y": float(rdict["y"]) if rdict.get("y") is not None else 0.5,
+                "occupant_count": 0,
+                "occupant_ids": [],
+            })
+
+    # Include bankrupt firm buildings as visible landmarks so crises show on the city map!
+    existing_firm_ids = {int(b["firm_id"]) for b in buildings if b.get("firm_id") is not None}
+    for fid, finfo in firm_meta_by_id.items():
+        if finfo["status"] == "bankrupt" and fid not in existing_firm_ids:
+            display_name, subtitle = _friendly_place_title(finfo["name"], "retail", finfo["name"])
+            buildings.append({
+                "id": f"bankrupt:{fid}",
+                "project_id": None,
+                "place_id": None,
+                "parcel_id": None,
+                "region_id": (
+                    int(finfo["region_id"])
+                    if finfo.get("region_id") is not None
+                    else (int(regions_rows[0]["id"]) if regions_rows else 1)
+                ),
+                "building_type": "retail" if finfo["sector"] in {"retail", "food", "grocery"} else "office",
+                "name": f"{finfo['name']} (Bankrupt)",
+                "display_name": display_name,
+                "subtitle": "Closed · Bankrupt",
+                "firm_id": fid,
+                "firm_name": finfo["name"],
+                "firm_status": "bankrupt",
+                "firm_sector": finfo["sector"],
+                "firm_inventory": 0,
+                "last_price_cents": firm_prices_early.get(fid),
+                "is_university": False,
+                "status": "bankrupt",
+                "zone_key": "commercial",
+                "ring": 0,
+                "slot_index": fid % 12,
+                "x": 0.35,
+                "y": 0.45,
+                "occupant_count": 0,
+                "occupant_ids": [],
             })
 
     # 3. Citizens & Model-IQ Leaderboard
@@ -318,13 +734,102 @@ def build_civilization_overview(
                 if outcome == "respondent":
                     st[0] += 1
 
+    home_place_by_agent: dict[int, int] = {}
+    biz_place_by_agent: dict[int, tuple[int, str]] = {}
+    if _has_table(store, "effective_presence"):
+        latest_ep_tick = store.scalar("SELECT MAX(tick) FROM effective_presence", default=None)
+        if latest_ep_tick is not None:
+            for epr in store.query(
+                "SELECT agent_id, slot, place_id, source_type FROM effective_presence WHERE tick=?",
+                (int(latest_ep_tick),),
+            ):
+                ep_aid = int(epr["agent_id"])
+                ep_slot = str(epr["slot"] or "")
+                ep_pid = int(epr["place_id"])
+                if ep_slot in {"morning", "evening"} and ep_aid not in home_place_by_agent:
+                    home_place_by_agent[ep_aid] = ep_pid
+                elif ep_slot == "business":
+                    biz_place_by_agent[ep_aid] = (ep_pid, str(epr["source_type"] or "public_commons"))
+
+    work_place_by_firm: dict[int, int] = {}
+    for b in buildings:
+        if b.get("firm_id") is not None and b.get("place_id") is not None:
+            work_place_by_firm.setdefault(int(b["firm_id"]), int(b["place_id"]))
+
+    active_enrollment_agents: set[int] = set()
+    if _has_table(store, "education_enrollments"):
+        for er in store.query("SELECT DISTINCT student_id FROM education_enrollments WHERE status='active'"):
+            active_enrollment_agents.add(int(er["student_id"]))
+
+    open_litigant_ids: set[int] = set()
+    if _has_table(store, "legal_matters"):
+        for lr in store.query(
+            "SELECT claimant_type, claimant_id, respondent_type, respondent_id FROM legal_matters "
+            "WHERE status IN ('filed','pleading','hearing','settlement_offered')"
+        ):
+            if str(lr["claimant_type"]) == "agent" and lr["claimant_id"] is not None:
+                open_litigant_ids.add(int(lr["claimant_id"]))
+            if str(lr["respondent_type"]) == "agent" and lr["respondent_id"] is not None:
+                open_litigant_ids.add(int(lr["respondent_id"]))
+
     all_citizens_rows = store.query(
         "SELECT id, name, kind, occupation, role, age, health, retired, alive, region_id, "
         "employer_id, model_tier, arrived_tick, died_tick "
         "FROM agents WHERE kind='citizen' ORDER BY id"
     )
+    agent_info_map: dict[int, dict[str, Any]] = {}
+    for row in all_citizens_rows:
+        aid = int(row["id"])
+        agent_info_map[aid] = {
+            "name": str(row["name"]),
+            "occupation": str(row["occupation"] or "citizen"),
+            "model_tier": plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"]),
+        }
+    for row in store.query("SELECT id, name, occupation, model_tier FROM agents WHERE kind<>'citizen'"):
+        aid = int(row["id"])
+        agent_info_map[aid] = {
+            "name": str(row["name"]),
+            "occupation": str(row["occupation"] or "staff"),
+            "model_tier": plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"]),
+        }
+
+    comm_principal, comm_audit = _resolve_comm_principal(
+        world, principal=principal, truth_audit=truth_audit
+    )
+    active_conversations = _build_communications(
+        store,
+        agent_info_map,
+        world_config=getattr(world, "config", None),
+        principal=comm_principal,
+        truth_audit=comm_audit,
+        conv_limit=10,
+        dm_limit=10,
+        total_limit=16,
+    )
+    recent_speaker_ids: set[int] = set()
+    last_quote_by_agent: dict[int, dict[str, Any]] = {}
+    for conv in active_conversations:
+        is_fresh = int(conv["tick"]) >= max(0, tick - 2)
+        parts = conv["participants"]
+        for turn in reversed(conv["turns"]):
+            tid = int(turn["agent_id"])
+            if is_fresh:
+                recent_speaker_ids.add(tid)
+                for p in parts:
+                    recent_speaker_ids.add(int(p["id"]))
+            if tid not in last_quote_by_agent:
+                partner = next((p for p in parts if int(p["id"]) != tid), None)
+                last_quote_by_agent[tid] = {
+                    "text": turn["excerpt"],
+                    "tick": int(turn["tick"]),
+                    "partner_id": int(partner["id"]) if partner else None,
+                    "partner_name": str(partner["name"]) if partner else None,
+                    "source": conv["source"],
+                }
+
     citizens: list[dict[str, Any]] = []
     tier_buckets: dict[str, list[dict[str, Any]]] = {"local": [], "flash": [], "premium": []}
+    place_occupants: dict[int, list[int]] = {}
 
     for row in all_citizens_rows:
         aid = int(row["id"])
@@ -337,13 +842,47 @@ def build_civilization_overview(
         emp_id = int(row["employer_id"]) if row["employer_id"] is not None else None
         lp = life_plans_by_agent.get(aid)
         wins, cases = court_stats_by_agent.get(aid, [0, 0])
+        degs = degrees_by_agent.get(aid, [])
+        health_str = str(row["health"] or "healthy")
+        emp_status = firm_meta_by_id.get(emp_id, {}).get("status") if emp_id is not None else None
+
+        home_pid = home_place_by_agent.get(aid)
+        biz_entry = biz_place_by_agent.get(aid)
+        work_pid = (
+            biz_entry[0]
+            if biz_entry and biz_entry[1] in {"routine_work", "agency_assignment"}
+            else (work_place_by_firm.get(emp_id) if emp_id is not None else None)
+        )
+        current_pid = biz_entry[0] if biz_entry else (work_pid or home_pid)
+        presence_src = biz_entry[1] if biz_entry else ("routine_work" if work_pid else "routine_home")
+
+        if aid in recent_speaker_ids:
+            activity = "conversing"
+        elif aid in open_litigant_ids:
+            activity = "litigating"
+        elif health_str != "healthy" or emp_status == "bankrupt" or cash_cents < 5000:
+            activity = "distressed"
+        elif aid in active_enrollment_agents:
+            activity = "studying"
+        elif aid in legislator_ids:
+            activity = "governing"
+        elif firms_founded_by_agent.get(aid, 0) > 0:
+            activity = "founder"
+        elif emp_id is not None and emp_status != "bankrupt":
+            activity = "working"
+        else:
+            activity = "commons"
+
+        if bool(row["alive"]) and current_pid is not None:
+            place_occupants.setdefault(current_pid, []).append(aid)
+
         entry = {
             "id": aid,
             "name": str(row["name"]),
             "occupation": str(row["occupation"] or "citizen"),
             "role": str(row["role"] or "citizen"),
             "age": int(row["age"] or 0),
-            "health": str(row["health"] or "healthy"),
+            "health": health_str,
             "retired": bool(row["retired"]),
             "alive": bool(row["alive"]),
             "arrived_tick": int(row["arrived_tick"] or 0),
@@ -356,7 +895,8 @@ def build_civilization_overview(
             "net_worth_cents": net_worth,
             "employer_id": emp_id,
             "employer_name": firm_names.get(emp_id) if emp_id is not None else None,
-            "degrees": degrees_by_agent.get(aid, []),
+            "degrees": degs,
+            "degree_count": len(degs),
             "firms_founded": firms_founded_by_agent.get(aid, 0),
             "court_wins": wins,
             "court_cases": cases,
@@ -364,13 +904,25 @@ def build_civilization_overview(
             "is_external": aid in external_ids,
             "has_life_plan": lp is not None,
             "career_goal": str(lp["career_goal"]) if lp else None,
+            "home_place_id": home_pid,
+            "work_place_id": work_pid,
+            "current_place_id": current_pid,
+            "presence_source": presence_src,
+            "activity_state": activity,
+            "last_quote": last_quote_by_agent.get(aid),
         }
         tier_buckets[tier].append(entry)
         if entry["alive"] or include_deceased:
             citizens.append(entry)
 
+    for b in buildings:
+        pid = b.get("place_id")
+        if pid is not None:
+            occ = place_occupants.get(int(pid), [])
+            b["occupant_count"] = len(occ)
+            b["occupant_ids"] = occ[:16]
+
     # Model-IQ Leaderboard summary
-    world_cfg = getattr(world, "config", None)
     leaderboard: list[dict[str, Any]] = []
     for tier_key, default_label in (
         ("local", "Local (Ollama)"),
@@ -513,12 +1065,42 @@ def build_civilization_overview(
         else 0
     )
     total_firms = int(store.scalar("SELECT COUNT(*) FROM firms WHERE status<>'bankrupt'", default=0))
+    total_spend_usd = (
+        round(float(store.scalar("SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls", default=0.0)), 4)
+        if _has_table(store, "llm_calls")
+        else 0.0
+    )
+    total_conversations = (
+        int(store.scalar("SELECT COUNT(*) FROM conversations", default=0))
+        if _has_table(store, "conversations")
+        else 0
+    )
+    if _has_table(store, "comm_messages") and _has_table(store, "comm_audiences"):
+        comm_summary = public_communication_summary(
+            store,
+            as_of_tick=tick,
+            unseal_lag_ticks=comm_principal.unseal_lag_ticks,
+        )
+        public_dm_count = int(comm_summary["published"]) + int(
+            comm_summary.get("unsealed_total", 0)
+        )
+        authorized_dm_count = sum(
+            1 for item in active_conversations if item["source"] == "direct_message"
+        )
+        total_direct_messages = max(public_dm_count, authorized_dm_count)
+    else:
+        total_direct_messages = 0
+    routed_models = {
+        tier_key: _resolve_tier_model(world_cfg, tier_key)
+        for tier_key in ("local", "flash", "premium")
+    }
 
     return {
         "meta": {
             "run_id": run_id,
             "tick": tick,
             "status": str(getattr(world, "status", "idle")),
+            "pause_reason": getattr(world, "last_pause_reason", None),
             "semantics_version": int(e.engine_semantics_version),
             "living_citizens": sum(1 for c in citizens if c["alive"]),
             "cities_count": len(cities),
@@ -528,6 +1110,11 @@ def build_civilization_overview(
             "universities_count": len(universities),
             "open_court_cases": open_court_cases,
             "enacted_bills": enacted_bills,
+            "total_conversations": total_conversations,
+            "total_direct_messages": total_direct_messages,
+            "total_spend_usd": total_spend_usd,
+            "routed_models": routed_models,
+            "presets": _build_curated_presets(),
             "ledger_conserved": bool(reconciled_ok and grand_sum_cents == 0),
             "grand_sum_cents": grand_sum_cents,
         },
@@ -536,13 +1123,20 @@ def build_civilization_overview(
         "parcels": parcels,
         "buildings": buildings,
         "citizens": citizens,
+        "active_conversations": active_conversations,
         "model_iq_leaderboard": leaderboard,
         "stock_market": stock_market,
         "universities": universities,
     }
 
 
-def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
+def build_citizen_biography(
+    world,
+    agent_id: int,
+    *,
+    principal: Principal | None = None,
+    truth_audit=None,
+) -> dict[str, Any]:
     store = world.store
     if agent_id < 1 or agent_id > 9_223_372_036_854_775_807:
         raise HTTPException(status_code=404, detail=f"Citizen #{agent_id} not found")
@@ -726,6 +1320,90 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
             )
         ]
 
+    current_place_name: str | None = None
+    if _has_table(store, "effective_presence") and _has_table(store, "places"):
+        p_row = store.query_one(
+            "SELECT p.name FROM effective_presence ep JOIN places p ON p.id=ep.place_id "
+            "WHERE ep.agent_id=? ORDER BY ep.tick DESC, (ep.slot='business') DESC LIMIT 1",
+            (aid,),
+        )
+        if p_row is not None:
+            current_place_name = re.sub(r"\s+Workplace$", "", str(p_row["name"] or "")).strip() or None
+
+    bio_agent_names = {
+        int(r["id"]): str(r["name"])
+        for r in store.query("SELECT id, name FROM agents")
+    }
+    recent_conversations: list[dict[str, Any]] = []
+    if _has_table(store, "messages") and _has_table(store, "conversations"):
+        for mr in store.query(
+            "SELECT m.id, m.conv_id, m.tick, m.agent_id, m.text, c.topic, c.participant_ids "
+            "FROM messages m JOIN conversations c ON c.id=m.conv_id "
+            "WHERE m.agent_id=? OR ("
+            "  json_valid(c.participant_ids) AND EXISTS ("
+            "    SELECT 1 FROM json_each(c.participant_ids) je WHERE CAST(je.value AS INTEGER)=?"
+            "  )"
+            ") "
+            "ORDER BY m.tick DESC, m.id DESC LIMIT 10",
+            (aid, aid),
+        ):
+            raw_pids = load_json(mr["participant_ids"], [])
+            pids = [int(p) for p in raw_pids if isinstance(p, (int, float)) or str(p).isdigit()]
+            if aid not in pids and int(mr["agent_id"]) != aid:
+                continue
+            speaker_id = int(mr["agent_id"])
+            partner_id = next((p for p in pids if p != aid), None)
+            recent_conversations.append({
+                "id": f"conv:{mr['conv_id']}:m:{mr['id']}",
+                "source": "conversation",
+                "tick": int(mr["tick"]),
+                "topic": str(mr["topic"] or "Conversation"),
+                "speaker_id": speaker_id,
+                "speaker_name": bio_agent_names.get(speaker_id, f"Citizen #{speaker_id}"),
+                "partner_id": partner_id,
+                "partner_name": bio_agent_names.get(partner_id, f"Citizen #{partner_id}") if partner_id else None,
+                "text": str(mr["text"] or ""),
+            })
+    if _has_table(store, "comm_messages") and _has_table(store, "comm_threads"):
+        current_tick = int(store.tick)
+        comm_principal, comm_audit = _resolve_comm_principal(
+            world, principal=principal, truth_audit=truth_audit
+        )
+        comm_policy = CommunicationPolicy(store, truth_audit=comm_audit)
+        dm_added = 0
+        for dm in store.query(
+            "SELECT id FROM comm_messages "
+            "WHERE sender_agent_id=? AND created_tick<=? "
+            "ORDER BY created_tick DESC, id DESC LIMIT 48",
+            (aid, current_tick),
+        ):
+            auth_msg = comm_policy.authorized_message(
+                comm_principal,
+                int(dm["id"]),
+                as_of_tick=current_tick,
+                include_body=True,
+            )
+            if auth_msg is None:
+                continue
+            recent_conversations.append({
+                "id": f"dm:{auth_msg['id']}",
+                "source": "direct_message",
+                "tick": int(auth_msg["created_tick"]),
+                "topic": str(auth_msg["subject"] or "Direct Message"),
+                "visibility": str(auth_msg["visibility"] or "participants"),
+                "access_basis": auth_msg.get("access_basis"),
+                "speaker_id": aid,
+                "speaker_name": agent_name,
+                "partner_id": None,
+                "partner_name": None,
+                "text": str(auth_msg["body_text"] or ""),
+            })
+            dm_added += 1
+            if dm_added >= 6:
+                break
+    recent_conversations.sort(key=lambda it: int(it["tick"]), reverse=True)
+    recent_conversations = recent_conversations[:10]
+
     return {
         "profile": {
             "id": aid,
@@ -742,6 +1420,7 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
             "is_external": is_external,
             "arrived_tick": int(agent["arrived_tick"] or 0),
             "died_tick": int(agent["died_tick"]) if agent["died_tick"] is not None else None,
+            "current_place_name": current_place_name,
         },
         "finances": {
             "cash_cents": cash_cents,
@@ -762,6 +1441,7 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
         "legislator": legislator,
         "promises": promises,
         "recent_events": recent_events,
+        "recent_conversations": recent_conversations,
         "news_mentions": news_mentions,
     }
 
@@ -771,6 +1451,8 @@ def build_civilization_pulse(
     *,
     article_limit: int | None = 25,
     trial_limit: int | None = 20,
+    principal: Principal | None = None,
+    truth_audit=None,
 ) -> dict[str, Any]:
     store = world.store
 
@@ -878,6 +1560,29 @@ def build_civilization_pulse(
             )
         ]
 
+    pulse_plan_tiers = _active_model_tiers(store)
+    pulse_agent_info = {
+        int(r["id"]): {
+            "name": str(r["name"]),
+            "occupation": str(r["occupation"] or "citizen"),
+            "model_tier": pulse_plan_tiers.get(int(r["id"])) or _normalize_model_tier(None, r["model_tier"]),
+        }
+        for r in store.query("SELECT id, name, occupation, model_tier FROM agents")
+    }
+    comm_principal, comm_audit = _resolve_comm_principal(
+        world, principal=principal, truth_audit=truth_audit
+    )
+    communications = _build_communications(
+        store,
+        pulse_agent_info,
+        world_config=getattr(world, "config", None),
+        principal=comm_principal,
+        truth_audit=comm_audit,
+        conv_limit=24,
+        dm_limit=24,
+        total_limit=44,
+    )
+
     return {
         "tick": int(store.tick),
         "articles": articles,
@@ -886,6 +1591,7 @@ def build_civilization_pulse(
         "legislators": legislators,
         "bills": bills,
         "promises": promises,
+        "communications": communications,
     }
 
 
@@ -894,22 +1600,75 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
 
     Fails closed in hosted_safe mode because overview and citizen biography
     projections expose private account balances, portfolios, and LifePlans.
+    Communication fields always pass through CommunicationPolicy; private
+    communications require an explicit truth=true request with a recorded
+    operator_workspace inspection audit.
     """
     if hosted_safe:
         return
 
     router = APIRouter(prefix="/api/v2/civilization", tags=["living-civilization"])
 
+    def _route_comm_principal(
+        *, truth: bool = False, owner_id: str = "local-operator"
+    ) -> tuple[Principal, Any]:
+        store = world.store
+        if not truth:
+            return (
+                ordinary_principal_for_store(
+                    store, getattr(world, "config", None), as_of_tick=int(store.tick)
+                ),
+                None,
+            )
+        workspace = getattr(app.state, "operator_workspace", None)
+        if workspace is None:
+            raise HTTPException(
+                status_code=403,
+                detail="operator truth inspection requires an active audit workspace",
+            )
+        run_lineage = lineage(store)
+        audit = workspace.truth_audit(
+            owner_id=owner_id,
+            run_id=run_lineage["run_id"],
+            fork_id=run_lineage["fork_id"],
+        )
+        return Principal(f"operator:{owner_id}", operator_truth=True), audit
+
     @router.get("/overview")
-    async def civilization_overview():
-        return build_civilization_overview(world)
+    async def civilization_overview(
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_civilization_overview(
+            world, principal=comm_principal, truth_audit=comm_audit
+        )
 
     @router.get("/citizen/{agent_id}")
-    async def civilization_citizen_biography(agent_id: int):
-        return build_citizen_biography(world, agent_id)
+    async def civilization_citizen_biography(
+        agent_id: int,
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_citizen_biography(
+            world, agent_id, principal=comm_principal, truth_audit=comm_audit
+        )
 
     @router.get("/pulse")
-    async def civilization_pulse():
-        return build_civilization_pulse(world)
+    async def civilization_pulse(
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_civilization_pulse(
+            world, principal=comm_principal, truth_audit=comm_audit
+        )
 
     app.include_router(router)
