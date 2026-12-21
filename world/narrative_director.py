@@ -1668,6 +1668,7 @@ def build_season_broadcast(
     leaderboard_limit: int = 50,
     season_title: str | None = None,
     include_canonical_hash: bool = True,
+    include_citizen_standings: bool = True,
 ) -> dict[str, Any]:
     """Build the complete read-only AgentsCity live season broadcast projection."""
     store, should_close = _open_read_only(database)
@@ -1726,13 +1727,17 @@ def build_season_broadcast(
         has_active_tick = (
             "active_tick" in meta.keys() and meta["active_tick"] is not None
         )
-        citizen_standings = _build_citizen_standings(
-            store,
-            as_of_tick=tick,
-            committed_tick=committed_tick,
-            reconciled=reconciled,
-            has_active_tick=has_active_tick,
-            limit=min(15, leaderboard_limit),
+        citizen_standings = (
+            _build_citizen_standings(
+                store,
+                as_of_tick=tick,
+                committed_tick=committed_tick,
+                reconciled=reconciled,
+                has_active_tick=has_active_tick,
+                limit=min(15, leaderboard_limit),
+            )
+            if include_citizen_standings
+            else []
         )
         press_dispatches = _build_press_dispatches(
             store,
@@ -1814,6 +1819,7 @@ class NarrativeDirector:
         story_limit: int = 12,
         leaderboard_limit: int = 50,
         include_canonical_hash: bool = True,
+        include_citizen_standings: bool = True,
     ) -> dict[str, Any]:
         return build_season_broadcast(
             self.database,
@@ -1823,4 +1829,5 @@ class NarrativeDirector:
             leaderboard_limit=leaderboard_limit,
             season_title=self.season_title,
             include_canonical_hash=include_canonical_hash,
+            include_citizen_standings=include_citizen_standings,
         )

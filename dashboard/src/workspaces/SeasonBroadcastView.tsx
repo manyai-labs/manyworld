@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { projectionApi } from "../app/api";
@@ -157,17 +158,23 @@ export function SeasonBroadcastView({
   const params = useParams();
   const runId = publicSpectator ? null : (params.runId || "run");
   const [observerState] = useObserverViewState();
+  const [includeCanonicalHash, setIncludeCanonicalHash] = useState(false);
 
   const query = useQuery({
     queryKey: publicSpectator
-      ? ["public-spectator", "season-broadcast", publicSpectator.broadcastPath]
-      : ["world-os", runId, observerState.fork, "season-broadcast", observerState.tick],
+      ? ["public-spectator", "season-broadcast", publicSpectator.broadcastPath, includeCanonicalHash]
+      : ["world-os", runId, observerState.fork, "season-broadcast", observerState.tick, includeCanonicalHash],
     queryFn: async ({ signal }) => {
       if (publicSpectator) {
-        const raw = await fetchPublicBroadcast(publicSpectator.broadcastPath, signal);
+        const sep = publicSpectator.broadcastPath.includes("?") ? "&" : "?";
+        const url = includeCanonicalHash
+          ? `${publicSpectator.broadcastPath}${sep}include_canonical_hash=true`
+          : publicSpectator.broadcastPath;
+        const raw = await fetchPublicBroadcast(url, signal);
         return normalizeSeasonBroadcast(raw);
       }
       const qs = projectionScopeParams(observerState);
+      if (includeCanonicalHash) qs.set("include_canonical_hash", "true");
       const env = await projectionApi<any>(`/api/v2/season/broadcast?${qs}`, signal);
       return normalizeSeasonBroadcast(env);
     },
@@ -215,6 +222,7 @@ export function SeasonBroadcastView({
     publicSpectator,
     routing: apiRouting(),
     tick: season?.tick ?? observerState.tick,
+    includeCanonicalHash,
   });
 
   return (
@@ -255,6 +263,14 @@ export function SeasonBroadcastView({
               )}
             </>
           )}
+          <button
+            type="button"
+            className="season-broadcast__button"
+            aria-pressed={includeCanonicalHash}
+            onClick={() => setIncludeCanonicalHash((v) => !v)}
+          >
+            {includeCanonicalHash ? "SHA Included ✓" : "Verify SHA"}
+          </button>
           <a
             className="season-broadcast__button"
             href={dossierHtmlHref}

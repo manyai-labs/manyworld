@@ -550,5 +550,16 @@ def test_partial_tick_gates_current_bank_fields_and_historical_broadcast_sanitiz
         grounded = build_season_broadcast(store, as_of_tick=5, include_canonical_hash=False)
         assert grounded["press_dispatches"]
         assert "987654321" not in json.dumps(grounded["press_dispatches"])
+
+        # Hosted mode must omit named simulated citizens' cash balances from Season Broadcast.
+        hosted_client = TestClient(create_app(world, hosted_safe=True))
+        hosted_resp = hosted_client.get("/api/v2/season/broadcast")
+        assert hosted_resp.status_code == 200, hosted_resp.text
+        assert hosted_resp.json()["data"]["citizen_standings"] == []
+
+        local_client = TestClient(create_app(world, hosted_safe=False))
+        local_resp = local_client.get("/api/v2/season/broadcast")
+        assert local_resp.status_code == 200, local_resp.text
+        assert len(local_resp.json()["data"]["citizen_standings"]) > 0
     finally:
         world.close()

@@ -23,17 +23,24 @@ export function normalizeSeasonBroadcast(raw) {
  *   publicSpectator?: { dossierHtmlPath?: string | null } | null;
  *   routing?: { hosted?: boolean; tenantId?: string | null; runId?: string | null } | null;
  *   tick?: string | number | null;
+ *   includeCanonicalHash?: boolean;
  * }} [options]
  */
-export function buildDossierHtmlHref({ publicSpectator = null, routing = null, tick = "latest" } = {}) {
+export function buildDossierHtmlHref({
+  publicSpectator = null,
+  routing = null,
+  tick = "latest",
+  includeCanonicalHash = false,
+} = {}) {
   const encodedTick = encodeURIComponent(String(tick ?? "latest"));
+  const hashParam = includeCanonicalHash ? "&include_canonical_hash=true" : "";
   if (publicSpectator?.dossierHtmlPath) {
-    return `${publicSpectator.dossierHtmlPath}?tick=${encodedTick}`;
+    return `${publicSpectator.dossierHtmlPath}?tick=${encodedTick}${hashParam}`;
   }
   if (routing?.hosted && routing.tenantId && routing.runId) {
-    return `/api/v2/tenants/${encodeURIComponent(String(routing.tenantId))}/runs/${encodeURIComponent(String(routing.runId))}/season/dossier.html?tick=${encodedTick}`;
+    return `/api/v2/tenants/${encodeURIComponent(String(routing.tenantId))}/runs/${encodeURIComponent(String(routing.runId))}/season/dossier.html?tick=${encodedTick}${hashParam}`;
   }
-  return `/api/v2/season/dossier?format=html&tick=${encodedTick}`;
+  return `/api/v2/season/dossier?format=html&tick=${encodedTick}${hashParam}`;
 }
 
 export function formatCents(cents, { signed = false } = {}) {

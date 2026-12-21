@@ -145,4 +145,8 @@ test("buildDossierHtmlHref routes local, hosted signed-in, and public spectator 
     }),
     "/api/v2/public/season/dossier.html?tick=7",
   );
+  assert.equal(
+    buildDossierHtmlHref({ tick: 7, includeCanonicalHash: true }),
+    "/api/v2/season/dossier?format=html&tick=7&include_canonical_hash=true",
+  );
 });

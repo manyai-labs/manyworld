@@ -406,6 +406,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
                 story_limit=story_limit,
                 leaderboard_limit=leaderboard_limit,
                 include_canonical_hash=include_canonical_hash,
+                include_citizen_standings=not bool(controller.hosted_safe),
             )
             return build_envelope(
                 store, principal, "season.broadcast", data, as_of_tick=as_of_tick

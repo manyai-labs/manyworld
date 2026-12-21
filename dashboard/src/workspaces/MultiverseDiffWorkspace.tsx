@@ -380,7 +380,7 @@ export function MultiverseDiffWorkspace() {
       if (compareTickParam !== "live") {
         q.set("diffTick", compareTickParam);
         q.set("tick", diffData ? String(diffData.compare_tick) : compareTickParam);
-      } else if (diffData && activeBranch && diffData.compare_tick < activeBranch.tick) {
+      } else if (diffData) {
         q.set("tick", String(diffData.compare_tick));
       } else if (observerState.tick !== "live") {
         q.set("tick", observerState.tick);

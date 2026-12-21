@@ -561,7 +561,9 @@ def create_app(world: World, *, served_ticks: int | None = None,
             if (
                 not expected_csrf
                 or not x_csrf_token
-                or not secrets.compare_digest(x_csrf_token, expected_csrf)
+                or not secrets.compare_digest(
+                    x_csrf_token.encode("utf-8"), expected_csrf.encode("utf-8")
+                )
             ):
                 raise HTTPException(status_code=403, detail="valid CSRF token required")
             return await controller.retry_failed(max_ticks)
