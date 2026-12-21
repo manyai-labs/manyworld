@@ -88,25 +88,27 @@ def export_sparse_deltas(
     deltas: dict[str, dict[str, Any]] = {}
     prev_state: dict[str, list[int | None]] = {}
     for t in range(0, max_tick + 1):
-        cur_tick_rows = by_tick_presence.get(t, {})
-        merged = dict(prev_state)
-        for aid_key, triple in cur_tick_rows.items():
-            merged[aid_key] = list(triple)
+        cur_state: dict[str, list[int | None]] = {
+            aid_key: list(triple) for aid_key, triple in by_tick_presence.get(t, {}).items()
+        }
         events = by_tick_events.get(t, [])
         if t % keyframe_interval_ticks == 0:
             keyframes[str(t)] = {
-                "presence": {k: list(v) for k, v in sorted(merged.items())},
+                "presence": {k: list(v) for k, v in sorted(cur_state.items())},
                 "events": events,
             }
         else:
-            changed = {
+            changed: dict[str, list[int | None] | None] = {
                 k: list(v)
-                for k, v in sorted(cur_tick_rows.items())
+                for k, v in sorted(cur_state.items())
                 if prev_state.get(k) != v
             }
+            for removed_key in sorted(prev_state.keys()):
+                if removed_key not in cur_state:
+                    changed[removed_key] = None
             if changed or events:
                 deltas[str(t)] = {"presence": changed, "events": events}
-        prev_state = merged
+        prev_state = cur_state
 
     doc = {
         "schema": "manyworld-sparse-delta-v1",
@@ -137,5 +139,8 @@ def reconstruct_presence_at_tick(doc: dict[str, Any], tick: int) -> dict[str, li
         if not d:
             continue
         for k, v in (d.get("presence") or {}).items():
-            state[k] = list(v)
+            if v is None:
+                state.pop(k, None)
+            else:
+                state[k] = list(v)
     return state

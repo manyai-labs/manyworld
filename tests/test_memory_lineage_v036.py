@@ -262,6 +262,43 @@ def test_quantized_embeddings_cache_isolation_and_config_validation(tmp_path: Pa
         store.close()
 
 
+def test_observe_many_captures_embeddings_for_8_and_10_tuples(tmp_path: Path):
+    def fake_encoder(text: str) -> list[float]:
+        vec = [0.0] * 32
+        vec[0 if "bank" in text else 1] = 1.0
+        return vec
+
+    store, cfg = _sem30_store(
+        tmp_path,
+        "emb_many.db",
+        embeddings={
+            "enabled": True,
+            "model_id": "test-q15-v1",
+            "dimensions": 32,
+            "hybrid_weights": {"recency": 2000, "importance": 1000, "relevance": 7000},
+            "top_k_multiplier": 5,
+        },
+    )
+    try:
+        aid = _make_agent(store, "Alice")
+        mem = Memory(store, cfg, embedding_encoder=fake_encoder)
+        # 8-tuple legacy batch
+        mem.observe_many([
+            (aid, 1, "observation", "bank wire arrived", 1.0, "[]", 1, 0),
+            (aid, 1, "observation", "bought apples", 1.0, "[]", 1, 0),
+        ])
+        # 10-tuple lineage batch
+        mem.observe_many([
+            (aid, 2, "summary", "bank weekly summary", 1.5, '["bank:1"]', 2, 0, "[]", 1),
+        ])
+        assert int(store.scalar("SELECT COUNT(*) FROM memory_embeddings")) == 3
+        res = mem.retrieve(aid, 3, k=3, query_text="bank transfer", mark_access=False)
+        assert "bank" in res[0]["text"]
+        assert "bank" in res[1]["text"]
+    finally:
+        store.close()
+
+
 def test_schema_v35_readonly_compatibility(tmp_path: Path, monkeypatch):
     db_path = tmp_path / "old35.db"
     original = migration_registry._MIGRATIONS

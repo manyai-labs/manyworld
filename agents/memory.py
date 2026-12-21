@@ -424,7 +424,28 @@ class Memory:
         """Bulk-insert observation tuples (8-tuple legacy or 10-tuple with lineage)."""
         if not rows:
             return
-        if len(rows[0]) == 10 and self._has_lineage_cols():
+        use_lineage = len(rows[0]) == 10 and self._has_lineage_cols()
+        capture_embeddings = bool(self.embeddings_cfg["enabled"] and self.embedding_encoder is not None)
+        if capture_embeddings:
+            for row in rows:
+                if use_lineage:
+                    mem_id = self.store.insert(
+                        "memories",
+                        agent_id=row[0], tick=row[1], kind=row[2], text=row[3],
+                        importance=row[4], entities_json=row[5],
+                        last_accessed_tick=row[6], demoted=row[7],
+                        parent_memory_ids_json=row[8], depth=row[9],
+                    )
+                else:
+                    mem_id = self.store.insert(
+                        "memories",
+                        agent_id=row[0], tick=row[1], kind=row[2], text=row[3],
+                        importance=row[4], entities_json=row[5],
+                        last_accessed_tick=row[6], demoted=row[7],
+                    )
+                self._encode_and_store_embedding(mem_id, int(row[0]), int(row[1]), str(row[3]))
+            return
+        if use_lineage:
             self.store.executemany(
                 "INSERT INTO memories (agent_id, tick, kind, text, importance, "
                 "entities_json, last_accessed_tick, demoted, parent_memory_ids_json, depth) "

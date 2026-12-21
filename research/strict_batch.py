@@ -198,5 +198,30 @@ def verify_completed_runs(batch_dir: str | Path) -> list[Path]:
             raise ValueError(f"resumed attempt disqualified from strict batch: seed={seed} attempt={attempt_name}")
         if str(comp.get("code_identity_sha256", "")) != plan.code_identity_sha256:
             raise ValueError(f"code_identity_sha256 mismatch for seed {seed}")
+        if plan.require_gates:
+            from research.analysis_gates import PHASE_ORDER
+
+            gates_path = attempt_dir / "analysis_gates.json"
+            _reject_symlink(gates_path, f"runs/{seed}/{attempt_name}/analysis_gates.json")
+            if not gates_path.is_file():
+                raise ValueError(f"missing required analysis_gates.json for seed {seed}")
+            try:
+                gates_doc = json.loads(gates_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, json.JSONDecodeError) as exc:
+                raise ValueError(f"invalid analysis_gates.json for seed {seed}") from exc
+            gates_map = gates_doc.get("gates") if isinstance(gates_doc, dict) else None
+            if not isinstance(gates_map, dict):
+                raise ValueError(f"analysis_gates.json missing gates map for seed {seed}")
+            for phase in PHASE_ORDER:
+                cp = gates_map.get(phase)
+                if not (
+                    isinstance(cp, dict)
+                    and cp.get("structural_pass") is True
+                    and cp.get("attestation_pass") is True
+                    and cp.get("gate_pass") is True
+                ):
+                    raise ValueError(
+                        f"required analysis gate failed or missing for seed {seed}: phase={phase}"
+                    )
         verified.append(attempt_dir)
     return verified

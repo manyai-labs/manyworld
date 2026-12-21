@@ -126,3 +126,35 @@ def test_mm_guard_and_skew_formula_and_semantics_rejection(tmp_path: Path):
     assert q_flat is not None and q_long is not None
     assert q_long[0] < q_flat[0] and q_long[1] < q_flat[1]
     assert compute_mm_skew_quotes(1, 0, spread_bps=1) is None
+
+
+def test_call_auction_two_sided_stp_maximizes_volume_and_respects_priority(tmp_path: Path):
+    store, ledger, ex, fid, (a0, a1, a2) = _setup_market(tmp_path, "stp_maxflow.db", clearing_mode="call_auction")
+    try:
+        # Two-sided book: buys [a0:1 @ 100, a1:1 @ 100], sells [a2:1 @ 100, a1:1 @ 100].
+        # Greedy matching pairs a0 with a2 and strands a1 vs a1 (volume=1);
+        # exact STP matching pairs a0->a1 and a1->a2 (volume=2, zero self-trades).
+        ex.place_order(1, a0, fid, "buy", 1, 100)
+        ex.place_order(1, a1, fid, "buy", 1, 100)
+        ex.place_order(1, a2, fid, "sell", 1, 100)
+        ex.place_order(1, a1, fid, "sell", 1, 100)
+        fills = ex.match_firm(1, fid)
+        assert sum(f.qty for f in fills) == 2
+        assert all(f.buyer_id != f.seller_id for f in fills)
+        assert {(f.buyer_id, f.seller_id) for f in fills} == {(a0, a1), (a1, a2)}
+        ex.expire_session(1)
+
+        # Priority preservation: buys [a0 @ 200, a1 @ 150, a2 @ 100] vs sells [a2 @ 100, a1 @ 100].
+        # Max volume is 2; top-priority buyers a0 and a1 MUST fill (not a2).
+        ex.place_order(2, a0, fid, "buy", 1, 200)
+        ex.place_order(2, a1, fid, "buy", 1, 150)
+        ex.place_order(2, a2, fid, "buy", 1, 100)
+        ex.place_order(2, a2, fid, "sell", 1, 100)
+        ex.place_order(2, a1, fid, "sell", 1, 100)
+        fills2 = ex.match_firm(2, fid)
+        assert sum(f.qty for f in fills2) == 2
+        assert all(f.buyer_id != f.seller_id for f in fills2)
+        assert {f.buyer_id for f in fills2} == {a0, a1}
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()

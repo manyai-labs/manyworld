@@ -60,3 +60,33 @@ def test_sparse_delta_missing_table_degrades_gracefully(tmp_path: Path, monkeypa
     doc = export_sparse_deltas(db_path, tmp_path / "out.json")
     assert doc["presence_available"] is False
     assert doc["keyframes"] == {}
+
+
+def test_sparse_delta_encodes_agent_removals_and_fresh_keyframes(tmp_path: Path):
+    db_path = tmp_path / "sd_remove.db"
+    store = Store(str(db_path))
+    a1 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','A1',30,'healthy',1)").lastrowid)
+    a2 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','A2',30,'healthy',1)").lastrowid)
+    p1 = int(store.execute("INSERT INTO places(place_key,name,kind,owner_type,x,y) VALUES('home-1','Home','residential_district','government',0.2,0.2)").lastrowid)
+    lease_id = int(store.execute(
+        "INSERT INTO occupancy_leases(dedupe_key,agent_id,place_id,slot,start_tick,end_tick,priority,source_type,created_tick) "
+        "VALUES(?, ?, ?, 'morning', 0, 5, 1, 'routine_home', 0)",
+        ("b" * 64, a1, p1),
+    ).lastrowid)
+    # Tick 0: both a1 and a2 are present.
+    for aid in (a1, a2):
+        store.execute("INSERT INTO effective_presence(tick,agent_id,slot,place_id,lease_id,priority,source_type) VALUES(0,?,'morning',?,?,1,'routine_home')", (aid, p1, lease_id))
+    # Ticks 1..5: only a1 remains (a2 died / has no presence).
+    for t in range(1, 6):
+        store.execute("INSERT INTO effective_presence(tick,agent_id,slot,place_id,lease_id,priority,source_type) VALUES(?,?,'morning',?,?,1,'routine_home')", (t, a1, p1, lease_id))
+    store.commit()
+    store.close()
+
+    doc = export_sparse_deltas(db_path, tmp_path / "out_remove.json", keyframe_interval_ticks=5)
+    assert str(a2) in doc["keyframes"]["0"]["presence"]
+    assert doc["deltas"]["1"]["presence"][str(a2)] is None
+    assert str(a2) not in reconstruct_presence_at_tick(doc, 1)
+    assert str(a2) not in reconstruct_presence_at_tick(doc, 3)
+    # Keyframe at tick 5 must also reflect authoritative tick-5 presence (no dead a2 carried forward).
+    assert str(a2) not in doc["keyframes"]["5"]["presence"]
+    assert reconstruct_presence_at_tick(doc, 5) == {str(a1): [p1, None, None]}

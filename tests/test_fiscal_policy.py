@@ -125,3 +125,79 @@ def test_rebate_conservation_and_payroll_only_base(tmp_path: Path):
         assert ledger.reconcile()[0] is True
     finally:
         store.close()
+
+
+def test_fiscal_rebate_persists_last_tick_across_government_restart(tmp_path: Path):
+    from engine.government import Government, SYS_GOV
+
+    store = Store(str(tmp_path / "rebate_restart.db"))
+    try:
+        ledger = Ledger(store)
+        treasury = ledger.system_account("sys:treasury", currency_code="USD")
+        gov_acct = ledger.system_account(SYS_GOV, currency_code="USD")
+        ledger.transfer(0, treasury, gov_acct, 50_000, kind="seed")
+
+        aid = int(store.execute(
+            "INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Alice',30,'healthy',1)"
+        ).lastrowid)
+        chk = ledger.create_account("agent", aid, "checking", currency_code="USD")
+        store.update("agents", aid, checking_account_id=chk)
+
+        fid = int(store.execute(
+            "INSERT INTO firms(name,sector,status,currency_code,shares_outstanding,product_json,inventory,founded_tick) "
+            "VALUES('Mill','mfg','private','USD',10,'{\"product\":\"flour\",\"unit_price_cents\":100}',0,0)"
+        ).lastrowid)
+        facct = ledger.create_account("firm", fid, "checking", currency_code="USD")
+        store.update("firms", fid, account_id=facct)
+        ledger.transfer(0, treasury, facct, 50_000, kind="seed")
+
+        emp_id = int(store.execute(
+            "INSERT INTO employments(firm_id,agent_id,title,wage_cents,start_tick,status,pay_interval_ticks,next_pay_tick) "
+            "VALUES(?,?,'worker',10000,0,'active',7,7)",
+            (fid, aid),
+        ).lastrowid)
+        claim_id = int(store.execute(
+            "INSERT INTO wage_claims(employment_id,employee_id,firm_id,currency_code,payable_account_id,denominator,remainder_numerator,accrued_cents,paid_cents,written_off_cents,opened_tick) "
+            "VALUES(?,?,?,'USD',?,1,0,10000,10000,0,1)",
+            (emp_id, aid, fid, facct),
+        ).lastrowid)
+        holder_id = int(store.execute(
+            "INSERT INTO wage_claim_holders(claim_id,owner_type,owner_id,receivable_account_id,started_tick) "
+            "VALUES(?,'agent',?,?,1)",
+            (claim_id, aid, chk),
+        ).lastrowid)
+        txn1 = ledger.transfer(3, facct, gov_acct, 1000, kind="payroll_tax")
+        store.execute(
+            "INSERT INTO wage_settlements(tick,claim_id,holder_id,kind,gross_cents,tax_cents,transaction_id) "
+            "VALUES(3,?,?,'payment',10000,1000,?)",
+            (claim_id, holder_id, txn1),
+        )
+        store.commit()
+
+        cfg = {"rebate_mode": "largest_remainder"}
+        gov1 = Government(store, ledger, {"enabled": True}, engine_semantics_version=30, fiscal_policy_cfg=cfg)
+        gov1._pay_fiscal_rebates(7)
+        assert ledger.balance(chk) == 1000
+        # Calling again at the same tick is a no-op.
+        gov1._pay_fiscal_rebates(7)
+        assert ledger.balance(chk) == 1000
+
+        # Reconstructing Government (e.g. after checkpoint resume) MUST NOT re-pay tick 3 payroll tax!
+        gov2 = Government(store, ledger, {"enabled": True}, engine_semantics_version=30, fiscal_policy_cfg=cfg)
+        assert gov2._last_rebate_tick == 7
+        gov2._pay_fiscal_rebates(14)
+        assert ledger.balance(chk) == 1000
+
+        # Only NEW payroll tax after tick 7 is rebated at tick 21.
+        txn2 = ledger.transfer(18, facct, gov_acct, 500, kind="payroll_tax")
+        store.execute(
+            "INSERT INTO wage_settlements(tick,claim_id,holder_id,kind,gross_cents,tax_cents,transaction_id) "
+            "VALUES(18,?,?,'payment',5000,500,?)",
+            (claim_id, holder_id, txn2),
+        )
+        store.commit()
+        gov2._pay_fiscal_rebates(21)
+        assert ledger.balance(chk) == 1500
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()

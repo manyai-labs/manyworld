@@ -65,6 +65,36 @@ def test_buy_goods_batch_conservation_and_exclusion(tmp_path: Path):
         store.close()
 
 
+def test_buy_goods_batch_duplicate_buyer_respects_total_affordability(tmp_path: Path):
+    store = Store(str(tmp_path / "dup_batch.db"))
+    try:
+        ledger = Ledger(store)
+        treasury = ledger.system_account("sys:treasury", currency_code="USD")
+        firms = Firms(store, ledger, engine_semantics_version=30)
+        a1 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','A1',30,'healthy',1)").lastrowid)
+        chk = ledger.create_account("agent", a1, "checking", currency_code="USD")
+        store.update("agents", a1, checking_account_id=chk)
+        # Can afford at most 1 unit at 100 cents.
+        ledger.transfer(0, treasury, chk, 100, kind="seed")
+        fid = int(store.execute(
+            "INSERT INTO firms(name,sector,status,currency_code,shares_outstanding,product_json,inventory,founded_tick) "
+            "VALUES('Bakery','food','private','USD',100,'{\"product\":\"bread\",\"unit_price_cents\":100}',5,0)"
+        ).lastrowid)
+        facct = ledger.create_account("firm", fid, "checking", currency_code="USD")
+        store.update("firms", fid, account_id=facct)
+        store.commit()
+
+        # Duplicate requests [(a1, 1), (a1, 1)] must NOT exceed total affordability or raise LedgerError.
+        res = firms.buy_goods_batch(1, fid, [(a1, 1), (a1, 1)])
+        assert res[0]["ok"] is True and res[0]["qty"] == 1
+        assert res[1]["ok"] is False and res[1]["reason"] == "insufficient funds"
+        assert int(store.scalar("SELECT inventory FROM firms WHERE id=?", (fid,))) == 4
+        assert ledger.balance(chk) == 0
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()
+
+
 class _FakeNetEconomy:
     def __init__(self, store: Store):
         self.store = store

@@ -443,12 +443,14 @@ class Firms:
         results: dict[int, dict] = {}
         capped: dict[int, int] = {}
         accts: dict[int, int] = {}
+        requested_by_buyer: dict[int, int] = {}
         for buyer_id_raw, qty_raw in requests:
             bid = int(buyer_id_raw)
             qty = int(qty_raw)
             if qty <= 0:
-                results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "qty must be positive"}
                 continue
+            requested_by_buyer[bid] = requested_by_buyer.get(bid, 0) + qty
+        for bid, total_qty in requested_by_buyer.items():
             acct = self.ledger.agent_checking_id(bid)
             if acct is None:
                 results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "no account"}
@@ -460,12 +462,12 @@ class Firms:
             if str(acct_row["currency_code"] or "USD") != firm_ccy:
                 results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "cross-border purchases require a trade shipment and FX"}
                 continue
-            affordable = int(acct_row["balance_cents"]) // price if price > 0 else qty
-            cap = min(qty, affordable)
+            affordable = int(acct_row["balance_cents"]) // price if price > 0 else total_qty
+            cap = min(total_qty, affordable)
             if cap <= 0:
                 results[bid] = {"ok": False, "buyer_agent_id": bid, "reason": "insufficient funds"}
                 continue
-            capped[bid] = capped.get(bid, 0) + cap
+            capped[bid] = cap
             accts[bid] = int(acct)
         alloc = allocate_largest_remainder(stock, capped) if capped else {}
         new_stock = stock
@@ -492,7 +494,36 @@ class Firms:
                 }
             if new_stock != stock:
                 self.store.update("firms", firm_id, inventory=new_stock)
-        return [results[int(b)] for b, _ in requests]
+        remaining_alloc = {bid: int(qty) for bid, qty in alloc.items()}
+        out: list[dict] = []
+        for buyer_id_raw, qty_raw in requests:
+            bid = int(buyer_id_raw)
+            req_qty = int(qty_raw)
+            if req_qty <= 0:
+                out.append({"ok": False, "buyer_agent_id": bid, "reason": "qty must be positive"})
+                continue
+            if bid not in alloc:
+                out.append(dict(results[bid]))
+                continue
+            rem = remaining_alloc.get(bid, 0)
+            granted = min(req_qty, rem)
+            if granted > 0:
+                remaining_alloc[bid] = rem - granted
+                out.append({
+                    "ok": True,
+                    "buyer_agent_id": bid,
+                    "qty": granted,
+                    "total_cents": granted * price,
+                    "unit_price_cents": price,
+                })
+            else:
+                shortfall_reason = (
+                    "insufficient funds"
+                    if capped.get(bid, 0) < requested_by_buyer.get(bid, 0)
+                    else "out of stock"
+                )
+                out.append({"ok": False, "buyer_agent_id": bid, "reason": shortfall_reason})
+        return out
 
     # ── payroll (NIGHT_CLOSE on paydays) ─────────────────────────────────────
     def process_payroll(self, tick: int) -> None:

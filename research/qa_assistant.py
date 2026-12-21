@@ -77,17 +77,21 @@ class ReadOnlySimQA:
     def get_public_config(self) -> dict[str, Any]:
         return _redact_config(self.config)
 
+    def _committed_tick(self, ro) -> int:
+        meta = ro.query_one("SELECT tick FROM run_meta WHERE id=1")
+        if meta is not None and meta["tick"] is not None:
+            return max(0, int(meta["tick"]))
+        return max(0, int(ro.scalar("SELECT COALESCE(MAX(tick), 0) FROM events") or 0))
+
     def get_state_summary(self, as_of_tick: int | None = None) -> dict[str, Any]:
+        ro = _open_dedicated_ro_file(self.db_path)
+        try:
+            committed = self._committed_tick(ro)
+        finally:
+            ro.close()
+        tick = committed if as_of_tick is None else min(max(0, int(as_of_tick)), committed)
         director = NarrativeDirector(str(self.db_path))
         try:
-            if as_of_tick is None:
-                ro = _open_dedicated_ro_file(self.db_path)
-                try:
-                    tick = int(ro.scalar("SELECT COALESCE(MAX(tick), 0) FROM events") or 0)
-                finally:
-                    ro.close()
-            else:
-                tick = int(as_of_tick)
             return director.daily_dossier(tick)
         finally:
             if hasattr(director, "close"):
@@ -106,7 +110,8 @@ class ReadOnlySimQA:
             )
             if has_table is None:
                 return []
-            tick = int(as_of_tick if as_of_tick is not None else (ro.scalar("SELECT COALESCE(MAX(tick),0) FROM events") or 0))
+            committed = self._committed_tick(ro)
+            tick = committed if as_of_tick is None else min(max(0, int(as_of_tick)), committed)
             policy = CommunicationPolicy(ro)
             results: list[dict[str, Any]] = []
             for mid_raw in message_ids:

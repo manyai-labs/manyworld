@@ -478,44 +478,90 @@ class Exchange:
             demand = sum(q for _, q in buy_work)
             supply = sum(q for _, q in sell_work)
             imbalance = abs(demand - supply)
-            # Pre-pricing STP greedy non-self-trade matching.
-            bi = si = 0
-            b_rem = buy_work[0][1] if buy_work else 0
-            s_rem = sell_work[0][1] if sell_work else 0
-            plan: list[tuple[dict, dict, int]] = []
-            exec_vol = 0
+            # Pre-pricing STP exact maximum-volume bipartite matching via
+            # sequential price-time buy augmentation (transversal matroid
+            # optimal): guarantees global max non-self-trade volume AND
+            # lexicographic buy price-time priority, so two-sided agents
+            # (e.g. A/B buys vs C/B sells) never strand valid volume.
+            n_b = len(buy_work)
+            n_s = len(sell_work)
+            if n_b == 0 or n_s == 0:
+                return 0, imbalance, demand, supply, 0, []
+            s_off = n_b
+            snk = n_b + n_s
+            n_nodes = snk + 1
+            adj: list[list[list[int]]] = [[] for _ in range(n_nodes)]
+
+            def _add_edge(u: int, v: int, cap: int) -> list[int]:
+                fwd = [v, cap, len(adj[v])]
+                rev = [u, 0, len(adj[u])]
+                adj[u].append(fwd)
+                adj[v].append(rev)
+                return fwd
+
+            for sj, (_so, sq) in enumerate(sell_work):
+                _add_edge(s_off + sj, snk, sq)
+
             skipped_stp = 0
-            # Track per-sell remaining pointer so skipping a self-trade doesn't drop a valid later seller.
-            s_caps = [q for _, q in sell_work]
-            while bi < len(buy_work):
-                buy_ord, _ = buy_work[bi]
+            pair_edges: list[tuple[int, int, int, list[int]]] = []
+            for bi, (buy_ord, bq) in enumerate(buy_work):
                 b_aid = int(buy_ord["agent_id"])
                 b_acct = acct_by_order[int(buy_ord["id"])]
-                cur_b_rem = b_rem
-                found_any = False
-                for sj in range(si, len(sell_work)):
-                    if cur_b_rem <= 0:
-                        break
-                    if s_caps[sj] <= 0:
-                        continue
-                    sell_ord, _ = sell_work[sj]
+                for sj, (sell_ord, sq) in enumerate(sell_work):
                     s_aid = int(sell_ord["agent_id"])
                     s_acct = acct_by_order[int(sell_ord["id"])]
                     if b_aid == s_aid or b_acct == s_acct:
                         skipped_stp += 1
                         continue
-                    q = min(cur_b_rem, s_caps[sj])
-                    plan.append((buy_ord, sell_ord, q))
-                    cur_b_rem -= q
-                    s_caps[sj] -= q
-                    exec_vol += q
-                    found_any = True
-                bi += 1
-                if bi < len(buy_work):
-                    b_rem = buy_work[bi][1]
-                while si < len(sell_work) and s_caps[si] <= 0:
-                    si += 1
-                _ = found_any
+                    cap = min(bq, sq)
+                    fwd = _add_edge(bi, s_off + sj, cap)
+                    pair_edges.append((bi, sj, cap, fwd))
+
+            exec_vol = 0
+            rem_b = [bq for _, bq in buy_work]
+            for bi in range(n_b):
+                while rem_b[bi] > 0:
+                    parent_node = [-1] * n_nodes
+                    parent_edge_idx = [-1] * n_nodes
+                    parent_node[bi] = bi
+                    queue = [bi]
+                    head = 0
+                    while head < len(queue) and parent_node[snk] == -1:
+                        u = queue[head]
+                        head += 1
+                        for ei, edge in enumerate(adj[u]):
+                            v, cap, _rev = edge
+                            if cap > 0 and parent_node[v] == -1:
+                                parent_node[v] = u
+                                parent_edge_idx[v] = ei
+                                if v == snk:
+                                    break
+                                queue.append(v)
+                    if parent_node[snk] == -1:
+                        break
+                    bottleneck = rem_b[bi]
+                    v = snk
+                    while v != bi:
+                        u = parent_node[v]
+                        ei = parent_edge_idx[v]
+                        bottleneck = min(bottleneck, adj[u][ei][1])
+                        v = u
+                    v = snk
+                    while v != bi:
+                        u = parent_node[v]
+                        ei = parent_edge_idx[v]
+                        edge = adj[u][ei]
+                        edge[1] -= bottleneck
+                        adj[v][edge[2]][1] += bottleneck
+                        v = u
+                    rem_b[bi] -= bottleneck
+                    exec_vol += bottleneck
+
+            plan: list[tuple[dict, dict, int]] = []
+            for bi, sj, init_cap, fwd in pair_edges:
+                flow = init_cap - fwd[1]
+                if flow > 0:
+                    plan.append((buy_work[bi][0], sell_work[sj][0], flow))
             return exec_vol, imbalance, demand, supply, skipped_stp, plan
 
         best: tuple[int, int, int, int, int, int, list[tuple[dict, dict, int]]] | None = None

@@ -54,7 +54,17 @@ class Government:
             fiscal_policy_cfg,
             engine_semantics_version=engine_semantics_version,
         )
-        self._last_rebate_tick = 0
+        self._last_rebate_tick = self._durable_last_rebate_tick()
+
+    def _durable_last_rebate_tick(self) -> int:
+        try:
+            row = self.store.scalar(
+                "SELECT COALESCE(MAX(tick), 0) FROM events WHERE kind='fiscal_rebate_paid'",
+                default=0,
+            )
+            return max(0, int(row or 0))
+        except Exception:
+            return 0
 
     # ── fiscal state (metrics-backed, like policy_rate) ──────────────────────
     def tax_rate_bps(self) -> int:
@@ -109,6 +119,10 @@ class Government:
         mode = self.fiscal_policy.cfg["rebate_mode"]
         if mode == "none":
             return
+        last_tick = max(self._last_rebate_tick, self._durable_last_rebate_tick())
+        if int(tick) <= last_tick:
+            self._last_rebate_tick = last_tick
+            return
         rows = self.store.query_tuples(
             "SELECT ws.tax_cents, COALESCE(ac.currency_code, 'USD') "
             "FROM wage_settlements ws "
@@ -116,7 +130,7 @@ class Government:
             "LEFT JOIN firms f ON f.id=wc.firm_id "
             "LEFT JOIN accounts ac ON ac.id=f.account_id "
             "WHERE ws.kind='payment' AND ws.tick > ? AND ws.tick <= ? AND ws.tax_cents > 0",
-            (self._last_rebate_tick, int(tick)),
+            (last_tick, int(tick)),
         )
         self._last_rebate_tick = int(tick)
         pool_by_ccy: dict[str, int] = {}

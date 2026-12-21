@@ -1631,10 +1631,18 @@ class Gateway:
         finally:
             if provider_started is None and queue_wait_ms <= 0:
                 queue_wait_ms = (time.perf_counter() - wait_started) * 1000.0
+            release_kwargs: dict[str, Any] = (
+                {
+                    "latency_ms": max(0.0, provider_latency_ms),
+                    "overloaded": outcome in {"rate_limited", "timeout"},
+                }
+                if provider_started is not None
+                else {}
+            )
             if global_acquired:
-                await self.global_gate.release()
+                await self.global_gate.release(**release_kwargs)
             if gate_acquired:
-                await gate.release()
+                await gate.release(**release_kwargs)
             self._end_agent_activity(activity_token)
         attempt_id = self._insert_attempt(
             req, plan, target, outcome=outcome,
@@ -1897,6 +1905,7 @@ class Gateway:
             global_queued_at_start = self._global_queue_depth()
             provider_started: float | None = None
             attempt_recorded = False
+            attempt_outcome = "provider_error"
 
             def _record_attempt(
                 outcome: str,
@@ -1904,7 +1913,8 @@ class Gateway:
                 error: BaseException | None = None,
                 rate_limited: bool = False,
             ) -> None:
-                nonlocal attempt_recorded
+                nonlocal attempt_recorded, attempt_outcome
+                attempt_outcome = outcome
                 if not track_runtime or attempt_recorded:
                     return
                 attempt_recorded = True
@@ -2006,7 +2016,13 @@ class Gateway:
                 transient_attempt += 1
             finally:
                 if gate_acquired and gate is not None:
-                    await gate.release()
+                    if provider_started is not None:
+                        await gate.release(
+                            latency_ms=max(0.0, provider_latency_ms),
+                            overloaded=attempt_outcome in {"rate_limited", "timeout"},
+                        )
+                    else:
+                        await gate.release()
                 self._end_agent_activity(activity_token)
             if transient_attempt <= self.provider_retries:
                 operational_log(logger, logging.WARNING, "llm.request.retry",

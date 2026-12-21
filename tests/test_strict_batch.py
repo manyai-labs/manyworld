@@ -76,3 +76,39 @@ def test_strict_plan_tamper_and_symlink_and_lock(tmp_path: Path):
     with pytest.raises(ValueError, match="symbolic link"):
         with acquire_batch_lock(sym_dir):
             pass
+
+
+def test_strict_batch_require_gates_enforces_analysis_gates_json(tmp_path: Path):
+    from research.analysis_gates import PHASE_ORDER, evaluate_gate, write_gates_json
+
+    batch = tmp_path / "gated_batch"
+    plan = create_strict_plan(
+        batch,
+        {"seeds": [7], "ticks": 3},
+        require_gates=True,
+    )
+    ad = batch / "runs" / "7" / "attempt-1"
+    ad.mkdir(parents=True)
+    (batch / "runs" / "7" / "completed.json").write_text(
+        json.dumps({"attempt": "attempt-1", "code_identity_sha256": plan.code_identity_sha256}),
+        encoding="utf-8",
+    )
+
+    # Missing analysis_gates.json must fail closed.
+    with pytest.raises(ValueError, match="missing required analysis_gates.json"):
+        verify_completed_runs(batch)
+
+    # Incomplete gates (only frame passed) must fail closed.
+    partial_state: dict = {}
+    evaluate_gate("frame", state=partial_state, structural_result={"passed": True}, attestation={"passed": True})
+    write_gates_json(ad / "analysis_gates.json", partial_state)
+    with pytest.raises(ValueError, match="required analysis gate failed or missing"):
+        verify_completed_runs(batch)
+
+    # All 6 phases passing -> succeeds.
+    (ad / "analysis_gates.json").unlink()
+    full_state: dict = {}
+    for phase in PHASE_ORDER:
+        evaluate_gate(phase, state=full_state, structural_result={"passed": True}, attestation={"passed": True})
+    write_gates_json(ad / "analysis_gates.json", full_state)
+    assert verify_completed_runs(batch) == [ad]

@@ -145,3 +145,104 @@ def test_adaptive_semaphore_aimd_and_validation():
         await gate.release(latency_ms=10, overloaded=False)
 
     asyncio.run(_exercise_release())
+
+
+def test_gateway_live_release_feeds_adaptive_gate_metrics(tmp_path: Path):
+    import time
+
+    from llm.adapters import AdapterHTTPError, AdapterResult
+    from llm.gateway import Gateway, LLMRequest, _RouteAttemptFailed
+
+    store = Store(str(tmp_path / "gw_aimd.db"))
+    try:
+        cfg = {
+            "engine_semantics_version": 30,
+            "llm": {
+                "default_route": {"provider": "openrouter", "model": "test/model"},
+                "providers": {
+                    "openrouter": {
+                        "kind": "openai_compat",
+                        "base_url": "http://127.0.0.1:9",
+                        "auth": "none",
+                        "concurrency": 4,
+                    }
+                },
+                "max_in_flight": 4,
+                "provider_retries": 0,
+                "rate_limit_backoff_s": [0.01],
+                "adaptive_concurrency": {
+                    "enabled": True,
+                    "initial": 4,
+                    "min_limit": 1,
+                    "max_limit": 8,
+                    "overload_ratio_threshold": 0.10,
+                    "slow_latency_ms": 5000,
+                    "backoff_factor": 0.5,
+                    "ramp_cap": 4,
+                    "cooldown_rounds": 1,
+                },
+            },
+        }
+        store.init_run_meta("gw-aimd", 1, cfg)
+        gw = Gateway(store, cfg)
+        recorded: list[tuple[float | None, bool]] = []
+        gate = gw.provider_gates["openrouter"]
+        orig_release = gate.release
+
+        async def _spy_release(*, latency_ms=None, overloaded=False):
+            recorded.append((latency_ms, overloaded))
+            await orig_release(latency_ms=latency_ms, overloaded=overloaded)
+
+        gate.release = _spy_release  # type: ignore[method-assign]
+
+        async def _fake_ok(*args, **kwargs):
+            return AdapterResult(
+                text='{"reasoning":"ok","actions":[{"type":"do_nothing"}]}',
+                in_tokens=5,
+                out_tokens=3,
+                raw={"fake": True},
+            )
+
+        gw.adapters["openrouter"].complete = _fake_ok  # type: ignore[method-assign]
+
+        async def _run():
+            req = LLMRequest(tick=1, role="citizen", purpose="decision", system="sys", user="usr-1")
+            await gw.complete(req)
+            assert len(recorded) == 1
+            assert recorded[0][0] is not None and recorded[0][0] >= 0.0
+            assert recorded[0][1] is False
+
+            # Exercise overloaded path through _call_live_target as well.
+            global_recorded: list[tuple[float | None, bool]] = []
+            orig_g_release = gw.global_gate.release
+
+            async def _spy_global(*, latency_ms=None, overloaded=False):
+                global_recorded.append((latency_ms, overloaded))
+                await orig_g_release(latency_ms=latency_ms, overloaded=overloaded)
+
+            gw.global_gate.release = _spy_global  # type: ignore[method-assign]
+
+            async def _fail_429(*args, **kwargs):
+                raise AdapterHTTPError(429, "openrouter", "rate limited")
+
+            gw.adapters["openrouter"].complete = _fail_429  # type: ignore[method-assign]
+            plan = gw.route_plan(req)
+            with pytest.raises(_RouteAttemptFailed) as exc_info:
+                await gw._call_live_target(
+                    plan,
+                    plan.targets[0],
+                    req,
+                    [{"role": "user", "content": "x"}],
+                    0.0,
+                    "",
+                    time.monotonic() + 30.0,
+                )
+            assert isinstance(exc_info.value.error, AdapterHTTPError)
+            assert len(global_recorded) == 1
+            assert global_recorded[0][0] is not None and global_recorded[0][1] is True
+            assert recorded[-1][0] is not None and recorded[-1][1] is True
+
+        asyncio.run(_run())
+        gw.close()
+    finally:
+        store.close()

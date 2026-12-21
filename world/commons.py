@@ -448,7 +448,11 @@ class CommonsService:
         v2_weights = None
         if use_hot_v2:
             stored_w = json.loads(str(policy["weights_json"] or "{}"))
-            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w}
+            raw_configured_w = ((social_cfg.get("hot_ranking") or {}).get("weights") or {})
+            configured_overrides = {
+                k: hot_cfg["weights"][k] for k in raw_configured_w if k in hot_cfg["weights"]
+            }
+            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w, **configured_overrides}
         for row in rows:
             eid = int(row["id"])
             if use_hot_v2 and v2_weights is not None:
@@ -485,8 +489,13 @@ class CommonsService:
             else sorted(scored, key=lambda item: item[0], reverse=True)
         )
         candidates = [int(item[1]["id"]) for item in scored]
-        candidate_hash = _canonical_hash({"policy_id": int(policy["id"]),
-                                          "candidate_ids": sorted(candidates)})
+        candidate_hash_payload: dict[str, Any] = {
+            "policy_id": int(policy["id"]),
+            "candidate_ids": sorted(candidates),
+        }
+        if use_hot_v2 and v2_weights is not None:
+            candidate_hash_payload["weights"] = v2_weights
+        candidate_hash = _canonical_hash(candidate_hash_payload)
         delivered = []
         for position, (_key, row, components) in enumerate(top_scored, 1):
             if not record_impressions:
@@ -507,16 +516,23 @@ class CommonsService:
             impression = self.store.query_one(
                 "SELECT id,read_tick,exposure_id FROM commons_feed_impressions WHERE dedupe_key=?",
                 (dedupe,))
+            provenance: dict[str, Any] = {
+                "feed_kind": kind,
+                "position": position,
+                "policy_id": int(policy["id"]),
+                "candidate_set_hash": candidate_hash,
+            }
+            if is_external_research_semantics(sem_ver):
+                provenance["policy_version"] = int(policy["version"])
+                if "hot_v2_score_milli" in components:
+                    provenance["hot_v2_score_milli"] = components["hot_v2_score_milli"]
+                if use_hot_v2 and v2_weights is not None:
+                    provenance["weights"] = v2_weights
             self.causal.create(
                 "commons_entry", int(row["id"]),
                 "feed_impression", int(impression["id"]),
                 "delivered", "engine", created_tick=self.store.tick,
-                provenance={"feed_kind": kind, "position": position,
-                            "policy_id": int(policy["id"]),
-                            "policy_version": int(policy["version"]),
-                            **({"hot_v2_score_milli": components["hot_v2_score_milli"]}
-                               if "hot_v2_score_milli" in components else {}),
-                            "candidate_set_hash": candidate_hash})
+                provenance=provenance)
             delivered.append({**self._entry_document(row), "impression_id": int(impression["id"]),
                               "position": position, "score_components": components,
                               "read": impression["read_tick"] is not None})
@@ -791,7 +807,11 @@ class CommonsService:
         v2_weights = None
         if use_hot_v2:
             stored_w = json.loads(str(policy["weights_json"] or "{}"))
-            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w}
+            raw_configured_w = ((social_cfg.get("hot_ranking") or {}).get("weights") or {})
+            configured_overrides = {
+                k: hot_cfg["weights"][k] for k in raw_configured_w if k in hot_cfg["weights"]
+            }
+            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w, **configured_overrides}
         for row in rows:
             eid = int(row["id"])
             if use_hot_v2 and v2_weights is not None:
@@ -841,8 +861,13 @@ class CommonsService:
             ranked.append((key, row, components))
         ranked.sort(key=lambda item: item[0], reverse=True)
         candidate_ids = [int(item[1]["id"]) for item in ranked]
-        candidate_hash = _canonical_hash({
-            "policy_id": int(policy["id"]), "candidate_ids": sorted(candidate_ids)})
+        candidate_hash_payload: dict[str, Any] = {
+            "policy_id": int(policy["id"]),
+            "candidate_ids": sorted(candidate_ids),
+        }
+        if use_hot_v2 and v2_weights is not None:
+            candidate_hash_payload["weights"] = v2_weights
+        candidate_hash = _canonical_hash(candidate_hash_payload)
         entries = []
         author_ids: set[int] = set()
         for position, (_key, row, components) in enumerate(
