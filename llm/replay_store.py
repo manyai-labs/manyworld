@@ -287,6 +287,8 @@ def _exact_localized_recorded_row(
             continue
         try:
             raw_req = inflate_prompt_refs(gateway.replay_conn, raw_req)
+            if not raw_req:
+                continue
             src_doc = json.loads(raw_req)
         except (TypeError, ValueError, json.JSONDecodeError, ReplayReferenceError):
             continue

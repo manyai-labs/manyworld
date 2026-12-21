@@ -23,7 +23,8 @@ class StudyChanged(StudyIdentityChanged):
 class StudyLibrary:
     MAX_CATALOG = 100
     MAX_SCAN = 500
-    MAX_EXPORT_BYTES = 128 * 1024 * 1024
+    # Matches PolicyPilotRequest's 1024 MiB disk budget (still below study_bundle.MAX_BYTES = 2 GiB).
+    MAX_EXPORT_BYTES = 1024 * 1024 * 1024
 
     def __init__(self, *, data_root: Path, out_dir: Path, export_root: Path):
         self.data_root, self.out_dir, self.export_root = data_root.resolve(), out_dir.resolve(), export_root.resolve()
