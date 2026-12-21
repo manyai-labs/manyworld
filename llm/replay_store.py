@@ -243,41 +243,73 @@ def _exact_localized_recorded_row(
     return None
 
 
-def _load_invalidated_index(gateway: Any) -> dict[int, int]:
-    """One-time scan indexing max invalidated source call id per tick."""
+_PHASE_ORDER = {
+    "NIGHT_CLOSE": 0,
+    "INBOX_DELIVERY": 0,
+    "MORNING": 1,
+    "EXECUTION": 1,
+    "MARKET": 1,
+    "NEWSROOM": 2,
+    "EVENING": 3,
+    "MEMORY": 4,
+    "FINALIZE": 5,
+}
+_PHASE_NAME_BY_RANK = {
+    0: "NIGHT_CLOSE",
+    1: "MORNING",
+    2: "NEWSROOM",
+    3: "EVENING",
+    4: "MEMORY",
+    5: "FINALIZE",
+}
+
+
+def _phase_rank_for_purpose(purpose: str) -> int:
+    p = str(purpose or "").strip().lower()
+    if p in {"reporter", "newsroom", "newsroom_selection"}:
+        return 2
+    if p in {"conversation", "conversation_selection"}:
+        return 3
+    if p in {"memory", "summary", "weekly_summary"}:
+        return 4
+    return 1
+
+
+def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
+    """One-time scan indexing max invalidated source call id per (tick, phase_rank)."""
     cached = getattr(gateway, "_replay_invalidated_max_id_by_tick", None)
     if cached is not None:
         return cached
-    index: dict[int, int] = {}
+    index: dict[tuple[int, int], int] = {}
     if gateway.replay_conn is not None:
         placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
         rows = gateway.replay_conn.execute(
-            "SELECT id, tick FROM llm_calls "
+            "SELECT id, tick, purpose FROM llm_calls "
             "WHERE cache_key LIKE 'invalidated:%' "
             f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
             tuple(sorted(REPLAY_OPERATIONAL_PURPOSES)),
         ).fetchall()
         for row in rows:
-            t = int(row["tick"])
+            key = (int(row["tick"]), _phase_rank_for_purpose(str(row["purpose"] or "")))
             cid = int(row["id"])
-            if cid > index.get(t, 0):
-                index[t] = cid
+            if cid > index.get(key, 0):
+                index[key] = cid
     gateway._replay_invalidated_max_id_by_tick = index
     return index
 
 
-def sync_replay_retry_boundary(gateway: Any, tick: int) -> None:
-    """Restore retry-boundary accounting in strict source-call id order.
+def sync_replay_retry_boundary(
+    gateway: Any,
+    tick: int,
+    *,
+    phase: Optional[str] = None,
+) -> None:
+    """Restore retry-boundary accounting in strict source-call id order at its phase boundary.
 
-    If tick ``tick`` (or any earlier tick) contains invalidated failed calls,
-    all non-operational source rows up to the highest invalidated call ID for
-    ticks ``<= tick`` are journaled once in exact ascending ``id`` order before
-    cohort selection or response lookup:
-    - Invalidated rows are accounted, marked consumed, and never returned as
-      decision responses.
-    - Valid rows that preceded the failure are pre-accounted in exact source
-      order and stored in ``_replay_prelogged_call_ids`` so subsequent response
-      lookups reuse their local call ID without double-charging Governor spend.
+    Only invalidated calls from earlier ticks (``t < tick``) or from phases at
+    or before ``phase`` on ``tick`` are journaled, so a failure in a later phase
+    (e.g. ``EVENING``) never alters ``Governor`` scheduling state during an
+    earlier phase (e.g. ``MORNING``).
 
     For runs without invalidated calls, this is an O(1) empty-dict check with
     zero per-call SQL scans.
@@ -287,8 +319,17 @@ def sync_replay_retry_boundary(gateway: Any, tick: int) -> None:
     inv_index = _load_invalidated_index(gateway)
     if not inv_index:
         return
+    phase_rank = (
+        _PHASE_ORDER.get(str(phase).strip().upper(), 5)
+        if phase is not None
+        else 5
+    )
     target_max_id = max(
-        (cid for t, cid in inv_index.items() if t <= int(tick)),
+        (
+            cid
+            for (t, pr), cid in inv_index.items()
+            if t < int(tick) or (t == int(tick) and pr <= phase_rank)
+        ),
         default=0,
     )
     synced_id = int(getattr(gateway, "_replay_boundary_synced_id", 0))
@@ -347,7 +388,8 @@ def lookup_recorded_call(
     """
     if gateway.replay_conn is None:
         return None
-    sync_replay_retry_boundary(gateway, int(req.tick))
+    req_phase = _PHASE_NAME_BY_RANK[_phase_rank_for_purpose(req.purpose)]
+    sync_replay_retry_boundary(gateway, int(req.tick), phase=req_phase)
     position = gateway._replay_positions.get(cache_key, 0)
     row = None
     match_mode = "exact_key"

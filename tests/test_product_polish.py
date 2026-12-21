@@ -698,3 +698,95 @@ def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(
         if replay_gw is not None:
             replay_gw.close()
         dst_world.close()
+
+
+def test_replay_retry_boundary_respects_phase_isolation(tmp_path):
+    """An invalidated EVENING failure must not alter MORNING cadence/level during replay."""
+    import asyncio
+    from llm.gateway import Gateway, LLMRequest
+    from llm.replay_store import compute_replay_execution_stats
+
+    src_store, src_world, cfg, _ = _make_small_founding_world(tmp_path / "src_phase", seed=9112)
+    try:
+        tick = int(src_store.tick) + 1
+        morning_req = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="decision",
+            system="sys", user="morning-usr",
+        )
+        evening_req = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="conversation",
+            system="sys", user="evening-usr",
+        )
+        k_morning = src_world.gateway._cache_key(morning_req, "scripted", "scripted")
+        k_evening = src_world.gateway._cache_key(evening_req, "scripted", "scripted")
+
+        # 1) MORNING succeeds at $0.10 (cadence 1 / level 0 on a $1.00 budget).
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_morning, request_json=json.dumps({"system": "sys", "user": "morning-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.10, latency_ms=20,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        # 2) EVENING fails at $0.71 (would push level to 2 if charged during MORNING!).
+        bad_ev_id = src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="conversation",
+            cache_key=k_evening, request_json=json.dumps({"system": "sys", "user": "evening-usr"}),
+            response_json=json.dumps({"text": "broken evening {{{ json"}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.71, latency_ms=25,
+            created_at="2026-12-20T00:00:01+00:00",
+        )
+        src_store.commit()
+        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 1
+        # 3) EVENING retry succeeds at $0.05.
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="conversation",
+            cache_key=k_evening, request_json=json.dumps({"system": "sys", "user": "evening-usr"}),
+            response_json=json.dumps({"text": '{"utterance":"hello","done":true}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.05, latency_ms=25,
+            created_at="2026-12-20T00:00:02+00:00",
+        )
+        src_store.execute("UPDATE run_meta SET tick=? WHERE id=1", (tick,))
+        src_store.commit()
+        src_db_path = src_store.path
+    finally:
+        src_world.close()
+
+    dst_store, dst_world, _dst_cfg, _ = _make_small_founding_world(tmp_path / "dst_phase", seed=9112)
+    replay_cfg = {
+        **cfg,
+        "replay": True,
+        "replay_source_path": str(src_db_path),
+        "budget": {**(cfg.get("budget") or {}), "cap_usd": 1.0, "oracle_reserve_usd": 0.0, "report_reserve_usd": 0.0},
+    }
+    replay_gw = Gateway(dst_store, replay_cfg)
+    try:
+        # Entering MORNING must NOT charge the later EVENING invalidated failure!
+        replay_gw.sync_replay_retry_boundary(tick, phase="MORNING")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.0)
+        assert replay_gw.governor.level() == 0
+
+        res_m = asyncio.run(replay_gw.complete(morning_req))
+        assert res_m.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.10)
+        assert replay_gw.governor.level() == 0
+
+        # Entering EVENING restores the $0.71 invalidated evening failure ($0.10 + $0.71 = $0.81 -> level 2).
+        replay_gw.sync_replay_retry_boundary(tick, phase="EVENING")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.81)
+        assert replay_gw.governor.level() == 2
+
+        res_e = asyncio.run(replay_gw.complete(evening_req))
+        assert res_e.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.86)
+        stats = compute_replay_execution_stats(replay_gw)
+        assert stats["missing_source_calls"] == 0
+        assert stats["all_nonoperational_calls_consumed_once"] is True
+        keys = [str(r["cache_key"]) for r in dst_store.query("SELECT cache_key FROM llm_calls ORDER BY id")]
+        assert keys == [k_morning, f"invalidated:{bad_ev_id}:{k_evening}", k_evening]
+    finally:
+        replay_gw.close()
+        dst_world.close()

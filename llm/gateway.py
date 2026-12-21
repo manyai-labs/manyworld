@@ -184,7 +184,7 @@ class Gateway:
         self._world_state: Any = None
         self._system_json_cache: dict[str, str] = {}
         self._key_json_cache: dict[str, str] = {}
-        self._replay_invalidated_max_id_by_tick: Optional[dict[int, int]] = None
+        self._replay_invalidated_max_id_by_tick: Optional[dict[tuple[int, int], int]] = None
         self._replay_boundary_synced_id: int = 0
         self._replay_accounted_call_ids: set[int] = set()
         self._replay_prelogged_call_ids: dict[int, int] = {}
@@ -2116,12 +2116,12 @@ class Gateway:
         """Localize event provenance embedded in a recorded model response."""
         return localize_replay_event_references(value, self._local_event_id_for_replay)
 
-    def sync_replay_retry_boundary(self, tick: int) -> None:
-        """Restore retry-boundary spend & accounting in source order before tick scheduling."""
+    def sync_replay_retry_boundary(self, tick: int, *, phase: Optional[str] = None) -> None:
+        """Restore retry-boundary spend & accounting in source order at its phase boundary."""
         if not self.replay or self.replay_conn is None:
             return
         from .replay_store import sync_replay_retry_boundary
-        sync_replay_retry_boundary(self, int(tick))
+        sync_replay_retry_boundary(self, int(tick), phase=phase)
 
     def _replay_lookup(
             self, cache_key: str, req: LLMRequest, schema_hint: str = "",
