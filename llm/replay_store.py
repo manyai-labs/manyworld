@@ -400,11 +400,13 @@ def sync_replay_retry_boundary(
         )
         local_call_id = gateway._log_replay_call(stub_req, raw_key, row)
         accounted.add(source_call_id)
+        # Attest every settled frontier call once in execution stats even if a
+        # higher retry cadence later skips re-requesting a sibling success.
+        gateway._replay_consumed_calls.append((
+            source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
+        ))
         if raw_key.startswith("invalidated:"):
             gateway._replay_used_call_ids.add(source_call_id)
-            gateway._replay_consumed_calls.append((
-                source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
-            ))
         else:
             prelogged[source_call_id] = local_call_id
     gateway._replay_boundary_synced_id = target_max_id
@@ -532,8 +534,9 @@ def lookup_recorded_call(
             run_id=gateway.run_id, tick=req.tick, agent_id=req.agent_id,
             role=req.role, purpose=req.purpose,
             source_call_id=source_call_id)
-    gateway._replay_consumed_calls.append((
-        source_call_id, _logical_replay_call(row), str(row["purpose"] or "")))
+    if source_call_id not in gateway._replay_accounted_call_ids:
+        gateway._replay_consumed_calls.append((
+            source_call_id, _logical_replay_call(row), str(row["purpose"] or "")))
     return response, row
 
 

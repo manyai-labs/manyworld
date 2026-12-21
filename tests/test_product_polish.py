@@ -918,6 +918,24 @@ def test_replay_settled_frontier_includes_concurrent_sibling_after_failure(tmp_p
         replay_gw.close()
         dst_world.close()
 
+    # Also verify a sibling success skipped by higher retry cadence is still attested once.
+    dst_skip_store, dst_skip_world, _dst_skip_cfg, _ = _make_small_founding_world(tmp_path / "dst_sibling_skip", seed=9114)
+    replay_skip_gw = Gateway(dst_skip_store, replay_cfg)
+    try:
+        replay_skip_gw.sync_replay_retry_boundary(tick, phase="MORNING")
+        assert replay_skip_gw.governor.total_spend() == pytest.approx(0.81)
+        assert replay_skip_gw.governor.level() == 2
+        # Citizen 2 (req_sibling) is skipped on retry; only citizen 1 (req_fail) runs.
+        res_only_retried = asyncio.run(replay_skip_gw.complete(req_fail))
+        assert res_only_retried.ok is True
+        assert replay_skip_gw.governor.total_spend() == pytest.approx(0.86)
+        skip_stats = compute_replay_execution_stats(replay_skip_gw)
+        assert skip_stats["missing_source_calls"] == 0
+        assert skip_stats["all_nonoperational_calls_consumed_once"] is True
+    finally:
+        replay_skip_gw.close()
+        dst_skip_world.close()
+
 
 def test_historical_citizen_standings_retains_later_promoted_staff(tmp_path):
     from world.narrative_director import _build_citizen_standings
