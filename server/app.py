@@ -1447,7 +1447,16 @@ def create_app(world: World, *, served_ticks: int | None = None,
 
                 tick_param = (request.query_params.get("tick") or "").strip()
                 fork_param = (request.query_params.get("fork") or "").strip()
-                has_scoped_view = (bool(tick_param) and tick_param != "live") or bool(fork_param)
+                world_only_params = (
+                    "firm", "place", "project", "household", "institution",
+                    "event", "deltaOverlay", "diffBase", "diffBranch", "diffTick",
+                    "cityType", "cityEntity",
+                )
+                has_scoped_view = (
+                    (bool(tick_param) and tick_param != "live")
+                    or bool(fork_param)
+                    or any((request.query_params.get(k) or "").strip() for k in world_only_params)
+                )
                 if semantics_version >= 29 and run_id and not has_scoped_view:
                     agent_id = _safe_positive_int((request.query_params.get("agent") or "").strip())
                     agent_qs = f"?agent={agent_id}" if agent_id is not None else ""

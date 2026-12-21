@@ -26,11 +26,27 @@ function validAgentSearch(search: string): string {
   return Number.isInteger(parsed) && parsed > 0 ? `?agent=${encodeURIComponent(String(parsed))}` : "";
 }
 
+const WORLD_ONLY_SCOPE_PARAMS = [
+  "firm",
+  "place",
+  "project",
+  "household",
+  "institution",
+  "event",
+  "deltaOverlay",
+  "diffBase",
+  "diffBranch",
+  "diffTick",
+  "cityType",
+  "cityEntity",
+] as const;
+
 function hasHistoricalOrForkScope(search: string): boolean {
   const params = new URLSearchParams(search);
   const tick = (params.get("tick") || "").trim();
   const fork = (params.get("fork") || "").trim();
-  return (Boolean(tick) && tick !== "live") || Boolean(fork);
+  if ((Boolean(tick) && tick !== "live") || Boolean(fork)) return true;
+  return WORLD_ONLY_SCOPE_PARAMS.some((key) => Boolean((params.get(key) || "").trim()));
 }
 
 function CityHost({
