@@ -949,8 +949,6 @@ def _build_citizen_standings(
                 else row["kind"]
             ) == "citizen"
         ]
-        if not agent_rows:
-            agent_rows = all_agent_rows
     else:
         agent_rows = all_agent_rows
     if not agent_rows:

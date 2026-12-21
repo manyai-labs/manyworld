@@ -1054,3 +1054,105 @@ def test_replay_newsroom_zero_invalidation_pause_does_not_precharge_morning(tmp_
     finally:
         replay_gw.close()
         dst_world.close()
+
+
+def test_replay_checkpoint_origin_excludes_inherited_calls_from_retry_restoration(tmp_path):
+    import asyncio
+    import shutil
+    from engine.store import Store
+    from llm.gateway import Gateway
+    from llm.router import LLMRequest
+
+    # 1) Create an origin checkpoint DB with $0.75 of already-committed llm_calls.
+    origin_store, origin_world, cfg, _ = _make_small_founding_world(tmp_path / "origin_cp", seed=9117)
+    try:
+        t0 = int(origin_store.tick)
+        origin_store.insert(
+            "llm_calls", tick=t0, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key="k-inherited-0", request_json=json.dumps({"system": "sys", "user": "t0-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.75, latency_ms=20,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        origin_store.commit()
+        origin_db_path = origin_store.path
+    finally:
+        origin_world.close()
+
+    # 2) Copy origin checkpoint into a recorded source DB and a replay destination DB
+    #    (mirroring open_continuation), then add a retried tick 1 ($0.10 failed + $0.05 ok) to source.
+    src_db_path = tmp_path / "src_cont.db"
+    dst_db_path = tmp_path / "dst_cont.db"
+    shutil.copy2(origin_db_path, src_db_path)
+    shutil.copy2(origin_db_path, dst_db_path)
+
+    src_store = Store(str(src_db_path), create=False)
+    src_gw = Gateway(src_store, {**cfg, "replay": False})
+    try:
+        tick = int(src_store.tick) + 1
+        req_next = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="decision",
+            system="sys", user="t1-usr",
+        )
+        k_next = src_gw._cache_key(req_next, "scripted", "scripted")
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_next, request_json=json.dumps({"system": "sys", "user": "t1-usr"}),
+            response_json=json.dumps({"text": "broken t1 {{{ json"}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.10, latency_ms=20,
+            created_at="2026-12-20T00:01:00+00:00",
+        )
+        src_store.set_meta(active_tick=tick, next_phase="MORNING", phase="MORNING")
+        src_store.commit()
+        assert src_gw.clear_failed_active_tick_calls(tick) == 1
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_next, request_json=json.dumps({"system": "sys", "user": "t1-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.05, latency_ms=20,
+            created_at="2026-12-20T00:01:01+00:00",
+        )
+        src_store.execute("UPDATE run_meta SET tick=?, active_tick=NULL WHERE id=1", (tick,))
+        src_store.commit()
+    finally:
+        src_gw.close()
+        src_store.close()
+
+    dst_store = Store(str(dst_db_path), create=False)
+    replay_cfg = {
+        **cfg,
+        "replay": True,
+        "replay_source_path": str(src_db_path),
+        "budget": {**(cfg.get("budget") or {}), "cap_usd": 2.0, "oracle_reserve_usd": 0.0, "report_reserve_usd": 0.0},
+    }
+    replay_gw = Gateway(dst_store, replay_cfg)
+    try:
+        # Inherited $0.75 must NOT be re-logged or double-charged at the tick 1 MORNING boundary.
+        assert replay_gw.governor.total_spend() == pytest.approx(0.75)
+        replay_gw.sync_replay_retry_boundary(tick, phase="MORNING")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.85)
+        res = asyncio.run(replay_gw.complete(req_next))
+        assert res.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.90)
+        assert dst_store.scalar("SELECT COUNT(*) FROM llm_calls") == 3
+    finally:
+        replay_gw.close()
+        dst_store.close()
+
+
+def test_citizen_standings_stay_empty_when_only_staff_or_institutions_remain(tmp_path):
+    from world.narrative_director import _build_citizen_standings
+
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9118)
+    try:
+        # Mark every citizen deceased while leaving institutional/staff agents alive.
+        store.execute("UPDATE agents SET alive=0, died_tick=0 WHERE kind='citizen'")
+        store.commit()
+        assert int(store.scalar("SELECT COUNT(*) FROM agents WHERE alive=1 AND kind!='citizen'") or 0) > 0
+        standings = _build_citizen_standings(store, as_of_tick=0, committed_tick=0, reconciled=True)
+        assert standings == []
+    finally:
+        world.close()

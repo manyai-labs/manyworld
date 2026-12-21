@@ -349,6 +349,46 @@ def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
     return index
 
 
+def init_replay_inherited_prefix(gateway: Any) -> None:
+    """Seed retry-boundary restoration bookkeeping from an inherited checkpoint prefix.
+
+    When checkpoint-origin replay (e.g. ``open_continuation``) opens a copy of
+    an origin database, ``gateway.store`` already contains the committed
+    ``llm_calls`` prefix from the checkpoint and ``Governor`` has already
+    charged their spend. Mark the verified matching prefix as synced and
+    accounted so later retry boundaries never re-log or double-charge those
+    inherited calls.
+    """
+    if gateway.replay_conn is None:
+        return
+    placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+    op_purposes = tuple(sorted(REPLAY_OPERATIONAL_PURPOSES))
+    local_rows = gateway.store.query(
+        "SELECT * FROM llm_calls "
+        f"WHERE COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+        op_purposes,
+    )
+    if not local_rows:
+        return
+    src_rows = gateway.replay_conn.execute(
+        "SELECT * FROM llm_calls "
+        f"WHERE COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id LIMIT ?",
+        (*op_purposes, len(local_rows)),
+    ).fetchall()
+    if len(src_rows) < len(local_rows):
+        return
+    max_inherited_id = 0
+    for local_row, src_row in zip(local_rows, src_rows):
+        src_id = int(src_row["id"])
+        if int(local_row["id"]) != src_id:
+            break
+        if _logical_replay_call(local_row) != _logical_replay_call(src_row):
+            break
+        gateway._replay_accounted_call_ids.add(src_id)
+        max_inherited_id = src_id
+    gateway._replay_boundary_synced_id = max_inherited_id
+
+
 def sync_replay_retry_boundary(
     gateway: Any,
     tick: int,
@@ -578,6 +618,7 @@ __all__ = [
     "_logical_replay_digest",
     "compute_replay_execution_stats",
     "event_payload_identity",
+    "init_replay_inherited_prefix",
     "local_event_id_for_replay",
     "localize_replay_event_references",
     "lookup_recorded_call",

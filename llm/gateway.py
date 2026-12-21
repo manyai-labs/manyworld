@@ -44,6 +44,7 @@ from .replay_store import (
     _logical_replay_digest,
     compute_replay_execution_stats,
     event_payload_identity,
+    init_replay_inherited_prefix,
     local_event_id_for_replay,
     localize_replay_event_references,
     lookup_recorded_call,
@@ -203,6 +204,7 @@ class Gateway:
                 self.replay_conn = open_read_only_connection(
                     source, check_same_thread=False,
                     require_closed=config.get("replay_source_closed") is True)
+            init_replay_inherited_prefix(self)
 
     def close(self) -> None:
         """Release replay resources and pooled adapter clients; safe to call repeatedly."""
