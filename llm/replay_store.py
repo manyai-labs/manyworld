@@ -243,15 +243,17 @@ def _exact_localized_recorded_row(
     return None
 
 
-def _replay_invalidated_calls_through_tick(gateway: Any, up_to_tick: int) -> None:
-    """Journal invalidated source llm_calls rows into replay accounting in order.
+def _replay_invalidated_calls_before_id(gateway: Any, before_source_id: int) -> None:
+    """Journal invalidated source llm_calls rows strictly preceding ``before_source_id``.
 
     When a live run invalidates failed calls on an uncommitted tick and then
     retries successfully, the invalidated rows remain in the source run's
-    ``llm_calls`` table and Governor spend history. Replaying their accounting
-    entries before subsequent decision lookups keeps cumulative Governor spend,
-    ``llm_calls`` rows, and replay consumption receipts exact without ever
-    returning the invalidated failed responses for decisions.
+    ``llm_calls`` table and Governor spend history. Interleaving their
+    accounting entries right before the next matched source call (strictly
+    ``id < before_source_id ORDER BY id``) preserves exact cumulative Governor
+    spend, canonical ``budget_degradation`` event thresholds, ``llm_calls``
+    row ordering, and replay consumption receipts without ever returning the
+    invalidated failed responses for decisions.
     """
     if gateway.replay_conn is None:
         return
@@ -267,10 +269,10 @@ def _replay_invalidated_calls_through_tick(gateway: Any, up_to_tick: int) -> Non
             return
     placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
     rows = gateway.replay_conn.execute(
-        "SELECT * FROM llm_calls WHERE tick<=? "
+        "SELECT * FROM llm_calls WHERE id<? "
         "AND COALESCE(cache_key, '') LIKE 'invalidated:%' "
         f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
-        (int(up_to_tick), *sorted(REPLAY_OPERATIONAL_PURPOSES)),
+        (int(before_source_id), *sorted(REPLAY_OPERATIONAL_PURPOSES)),
     ).fetchall()
     for row in rows:
         source_call_id = int(row["id"])
@@ -311,7 +313,6 @@ def lookup_recorded_call(
     """
     if gateway.replay_conn is None:
         return None
-    _replay_invalidated_calls_through_tick(gateway, int(req.tick))
     position = gateway._replay_positions.get(cache_key, 0)
     row = None
     match_mode = "exact_key"
@@ -351,6 +352,7 @@ def lookup_recorded_call(
     if not row:
         return None
     source_call_id = int(row["id"])
+    _replay_invalidated_calls_before_id(gateway, source_call_id)
     resp = json.loads(row["response_json"]) if row["response_json"] else {}
     parsed, ok = gateway._parse(resp.get("text", "{}"))
     if ok and schema_hint:

@@ -600,7 +600,6 @@ def test_venice_profiles_override_political_model_election_intervals():
 
 def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(tmp_path):
     import asyncio
-    from engine.store import Store
     from llm.gateway import Gateway, LLMRequest
     from llm.replay_store import compute_replay_execution_stats
     from world.replay_verify import IGNORED_EVENT_KINDS
@@ -608,36 +607,49 @@ def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(
     assert "llm_retry_cleared" in IGNORED_EVENT_KINDS
 
     src_store, src_world, cfg, _ = _make_small_founding_world(tmp_path / "src", seed=9111)
-    dst_store = None
     replay_gw = None
     try:
         tick = int(src_store.tick) + 1
-        req = LLMRequest(
+        req1 = LLMRequest(
             tick=tick, agent_id=1, role="citizen", purpose="decision",
-            system="sys", user="usr",
+            system="sys", user="usr-1",
         )
-        valid_key = src_world.gateway._cache_key(req, "scripted", "scripted")
-        # 1) Paid failed call on uncommitted tick, subsequently invalidated non-destructively.
-        bad_id = src_store.insert(
-            "llm_calls", tick=tick, agent_id=1, role="citizen",
-            provider="scripted", model="scripted", purpose="decision",
-            cache_key=valid_key, request_json=json.dumps({"system": "sys", "user": "usr"}),
-            response_json=json.dumps({"text": "broken {{{ not json"}),
-            in_tokens=100, out_tokens=20, cached=0, cost_usd=0.05, latency_ms=40,
-            created_at="2026-12-20T00:00:00+00:00",
+        req2 = LLMRequest(
+            tick=tick, agent_id=2, role="citizen", purpose="decision",
+            system="sys", user="usr-2",
         )
-        src_store.commit()
-        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 1
-        assert src_store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == f"invalidated:{bad_id}:{valid_key}"
-
-        # 2) Subsequent valid retried call on the same tick with the original cache_key.
+        key1 = src_world.gateway._cache_key(req1, "scripted", "scripted")
+        key2 = src_world.gateway._cache_key(req2, "scripted", "scripted")
+        # 1) Earlier valid call ($0.10) on the same tick before any failure.
         src_store.insert(
             "llm_calls", tick=tick, agent_id=1, role="citizen",
             provider="scripted", model="scripted", purpose="decision",
-            cache_key=valid_key, request_json=json.dumps({"system": "sys", "user": "usr"}),
-            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
-            in_tokens=100, out_tokens=30, cached=0, cost_usd=0.02, latency_ms=35,
+            cache_key=key1, request_json=json.dumps({"system": "sys", "user": "usr-1"}),
+            response_json=json.dumps({"text": '{"reasoning":"first","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=100, out_tokens=20, cached=0, cost_usd=0.10, latency_ms=30,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        # 2) Paid failed call ($0.60) on the same uncommitted tick, invalidated non-destructively.
+        bad_id = src_store.insert(
+            "llm_calls", tick=tick, agent_id=2, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=key2, request_json=json.dumps({"system": "sys", "user": "usr-2"}),
+            response_json=json.dumps({"text": "broken {{{ not json"}),
+            in_tokens=100, out_tokens=20, cached=0, cost_usd=0.60, latency_ms=40,
             created_at="2026-12-20T00:00:01+00:00",
+        )
+        src_store.commit()
+        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 1
+        assert src_store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == f"invalidated:{bad_id}:{key2}"
+
+        # 3) Subsequent valid retried call ($0.05) on the same tick with key2.
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=2, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=key2, request_json=json.dumps({"system": "sys", "user": "usr-2"}),
+            response_json=json.dumps({"text": '{"reasoning":"retried","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=100, out_tokens=30, cached=0, cost_usd=0.05, latency_ms=35,
+            created_at="2026-12-20T00:00:02+00:00",
         )
         src_store.execute("UPDATE run_meta SET tick=? WHERE id=1", (tick,))
         src_store.commit()
@@ -645,23 +657,38 @@ def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(
     finally:
         src_world.close()
 
-    # Open a replay gateway pointing at src_db_path and replay req.
+    # Open a replay gateway with $1.00 world budget (0.10 + 0.60 = 0.70 crosses 0.65 level 1 threshold).
     dst_store, dst_world, _dst_cfg, _ = _make_small_founding_world(tmp_path / "dst", seed=9111)
-    replay_cfg = {**cfg, "replay": True, "replay_source_path": str(src_db_path)}
+    replay_cfg = {
+        **cfg,
+        "replay": True,
+        "replay_source_path": str(src_db_path),
+        "budget": {**(cfg.get("budget") or {}), "cap_usd": 1.0, "oracle_reserve_usd": 0.0, "report_reserve_usd": 0.0},
+    }
     replay_gw = Gateway(dst_store, replay_cfg)
     try:
-        res = asyncio.run(replay_gw.complete(req))
-        assert res.ok is True
-        assert res.parsed["reasoning"] == "ok"
-        # Replay Governor must reflect BOTH the invalidated paid attempt ($0.05) and valid retry ($0.02).
-        assert replay_gw.governor.total_spend() == pytest.approx(0.07)
-        # Replay consumption stats must account for every non-operational source row once.
+        res1 = asyncio.run(replay_gw.complete(req1))
+        assert res1.ok is True and res1.parsed["reasoning"] == "first"
+        # After call 1, spend is $0.10 only — invalidated call 2 must NOT have been journaled early.
+        assert replay_gw.governor.total_spend() == pytest.approx(0.10)
+
+        res2 = asyncio.run(replay_gw.complete(req2))
+        assert res2.ok is True and res2.parsed["reasoning"] == "retried"
+        # Replay Governor reflects exact chronological spend ($0.10 + $0.60 + $0.05 = $0.75).
+        assert replay_gw.governor.total_spend() == pytest.approx(0.75)
+        # Canonical budget_degradation event fired at world_fraction == 0.7 (0.10 + 0.60), not 0.6!
+        deg_events = [
+            json.loads(r["payload_json"])
+            for r in dst_store.query("SELECT payload_json FROM events WHERE kind='budget_degradation' ORDER BY id")
+        ]
+        assert deg_events and deg_events[0]["world_fraction"] == pytest.approx(0.7)
+        # Replay consumption stats account for every non-operational source row once.
         stats = compute_replay_execution_stats(replay_gw)
         assert stats["missing_source_calls"] == 0
         assert stats["all_nonoperational_calls_consumed_once"] is True
-        # Replay DB llm_calls contains both rows with matching cache_keys.
+        # Replay DB llm_calls preserves exact source-call chronological ordering.
         keys = [str(r["cache_key"]) for r in dst_store.query("SELECT cache_key FROM llm_calls ORDER BY id")]
-        assert keys == [f"invalidated:{bad_id}:{valid_key}", valid_key]
+        assert keys == [key1, f"invalidated:{bad_id}:{key2}", key2]
     finally:
         if replay_gw is not None:
             replay_gw.close()
