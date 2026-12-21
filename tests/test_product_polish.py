@@ -77,7 +77,9 @@ def test_stratify_cohorts_equalizes_wealth_and_preserves_legacy_default(tmp_path
 
 
 def test_clear_failed_active_tick_calls_only_touches_uncommitted_invalid_rows(tmp_path):
-    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9102)
+    from llm.budget import Governor
+
+    store, world, cfg, _ = _make_small_founding_world(tmp_path, seed=9102)
     try:
         committed_tick = int(store.tick)
         # Reject committed or past ticks unconditionally.
@@ -90,7 +92,7 @@ def test_clear_failed_active_tick_calls_only_touches_uncommitted_invalid_rows(tm
             provider="venice", model="qwen-4-35b-a3b", purpose="decision",
             cache_key="k-good", request_json="{}",
             response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
-            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.002, latency_ms=50,
             created_at="2026-12-20T00:00:00+00:00",
         )
         bad_id = store.insert(
@@ -98,16 +100,31 @@ def test_clear_failed_active_tick_calls_only_touches_uncommitted_invalid_rows(tm
             provider="venice_plain", model="minimax-m3-1-flash", purpose="decision",
             cache_key="k-bad", request_json="{}",
             response_json=json.dumps({"text": "not json at all {{{truncated"}),
-            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.005, latency_ms=50,
             created_at="2026-12-20T00:00:01+00:00",
         )
         store.commit()
+        spend_before = float(store.scalar("SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls", default=0.0))
 
         cleared = world.gateway.clear_failed_active_tick_calls(active_tick)
         assert cleared == 1
-        remaining_ids = [int(r["id"]) for r in store.query("SELECT id FROM llm_calls WHERE tick=?", (active_tick,))]
-        assert remaining_ids == [good_id]
-        assert bad_id not in remaining_ids
+        # Second call is idempotent and does not double-invalidate already-invalidated rows.
+        assert world.gateway.clear_failed_active_tick_calls(active_tick) == 0
+
+        # Good row stays reusable; failed row is non-destructively re-keyed so durable lookup skips it.
+        good_lookup = world.gateway._durable_lookup("k-good")
+        assert good_lookup is not None and good_lookup.call_id == good_id and good_lookup.ok
+        assert world.gateway._durable_lookup("k-bad") is None
+        bad_row = store.query_one("SELECT cache_key, cost_usd FROM llm_calls WHERE id=?", (bad_id,))
+        assert bad_row is not None
+        assert str(bad_row["cache_key"]) == f"invalidated:{bad_id}:k-bad"
+        assert float(bad_row["cost_usd"]) == pytest.approx(0.005)
+
+        # Governor durable spend accounting stays exact, including across restarts.
+        spend_after = float(store.scalar("SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls", default=0.0))
+        assert spend_after == pytest.approx(spend_before)
+        restarted_governor = Governor(store, cfg.get("budget", {}))
+        assert restarted_governor.total_spend() == pytest.approx(spend_before)
 
         # Hosted mode must hide /api/run/retry-failed.
         hosted_client = TestClient(create_app(world, hosted_safe=True))
@@ -237,7 +254,7 @@ def test_overview_exposes_construction_progress_fields(tmp_path):
         world.close()
 
 
-def test_clear_failed_calls_detaches_attempts_and_preserves_repaired_calls(tmp_path):
+def test_clear_failed_calls_preserves_attempts_fk_repaired_calls_and_spend(tmp_path):
     store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9106)
     try:
         active_tick = int(store.tick) + 1
@@ -268,7 +285,7 @@ def test_clear_failed_calls_detaches_attempts_and_preserves_repaired_calls(tmp_p
             provider="venice", model="qwen-4-35b-a3b", purpose="decision",
             cache_key="k-failed-fk", request_json="{}",
             response_json=json.dumps({"text": "truncated {{{ not json"}),
-            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.003, latency_ms=50,
             created_at="2026-12-20T00:00:01+00:00",
         )
         failed_attempt_id = store.insert(
@@ -281,13 +298,19 @@ def test_clear_failed_calls_detaches_attempts_and_preserves_repaired_calls(tmp_p
 
         cleared = world.gateway.clear_failed_active_tick_calls(active_tick)
         assert cleared == 1
-        remaining_ids = [int(r["id"]) for r in store.query("SELECT id FROM llm_calls WHERE tick=?", (active_tick,))]
-        assert remaining_ids == [repaired_id]
-        # Attempt audit row is preserved with llm_call_id detached to NULL (no FK error).
-        detached = store.query_one("SELECT llm_call_id, outcome FROM llm_attempts WHERE id=?", (failed_attempt_id,))
-        assert detached is not None
-        assert detached["llm_call_id"] is None
-        assert detached["outcome"] == "invalid_json"
+        # Repaired call stays intact and reusable.
+        repaired_lookup = world.gateway._durable_lookup("k-repaired")
+        assert repaired_lookup is not None and repaired_lookup.call_id == repaired_id
+        # Failed call is non-destructively invalidated for reuse while keeping its row & FK link intact.
+        assert world.gateway._durable_lookup("k-failed-fk") is None
+        attempt_row = store.query_one("SELECT llm_call_id, outcome FROM llm_attempts WHERE id=?", (failed_attempt_id,))
+        assert attempt_row is not None
+        assert int(attempt_row["llm_call_id"]) == failed_id
+        assert attempt_row["outcome"] == "invalid_json"
+        failed_row = store.query_one("SELECT cache_key, cost_usd FROM llm_calls WHERE id=?", (failed_id,))
+        assert failed_row is not None
+        assert str(failed_row["cache_key"]) == f"invalidated:{failed_id}:k-failed-fk"
+        assert float(failed_row["cost_usd"]) == pytest.approx(0.003)
     finally:
         world.close()
 
@@ -373,7 +396,7 @@ def test_citizen_bio_exact_participant_filter_and_bankrupt_firm_region(tmp_path)
         world.close()
 
 
-def test_retry_failed_preserves_pause_reason_when_start_admission_fails(tmp_path):
+def test_retry_failed_preserves_pause_reason_and_calls_when_start_admission_fails(tmp_path):
     store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9109)
     try:
         world.config.setdefault("participant_mode", {})["enabled"] = True
@@ -381,17 +404,176 @@ def test_retry_failed_preserves_pause_reason_when_start_admission_fails(tmp_path
         world.last_pause_reason = "budget_exhausted"
         client = TestClient(create_app(world, hosted_safe=False))
         citizen_id = int(store.scalar("SELECT id FROM agents WHERE kind='citizen' AND alive=1 ORDER BY id LIMIT 1"))
-        # Take participant control of a living citizen so continuous _start_locked raises HTTP 409.
+        # Take participant control at the completed-day boundary so continuous start raises HTTP 409.
         take_resp = client.post(
             "/api/participant/control",
             json={"agent_id": citizen_id, "expected_tick": int(store.tick)},
         )
         assert take_resp.status_code in (200, 201), take_resp.text
 
+        active_tick = int(store.tick) + 1
+        store.execute("UPDATE run_meta SET active_tick=? WHERE id=1", (active_tick,))
+        bad_id = store.insert(
+            "llm_calls", tick=active_tick, agent_id=2, role="citizen",
+            provider="venice", model="qwen-4-35b-a3b", purpose="decision",
+            cache_key="k-refused-check", request_json="{}",
+            response_json=json.dumps({"text": "broken {{{ json"}),
+            in_tokens=10, out_tokens=10, cached=0, cost_usd=0.001, latency_ms=50,
+            created_at="2026-12-20T00:00:01+00:00",
+        )
+        store.commit()
+
         retry_resp = client.post("/api/run/retry-failed")
         assert retry_resp.status_code == 409
         assert world.last_pause_reason == "budget_exhausted"
+        # Failed call must NOT be mutated when start admission is refused.
+        assert store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == "k-refused-check"
+
+        # Served tick limit reached: must return limit_reached with 0 cleared calls and no mutation.
+        store.execute("UPDATE run_meta SET active_tick=NULL WHERE id=1")
+        world.runtime.participant.release(int(store.tick), running=False)
+        store.execute("UPDATE run_meta SET active_tick=? WHERE id=1", (active_tick,))
+        store.commit()
+        limit_client = TestClient(create_app(world, served_ticks=0, hosted_safe=False))
+        limit_resp = limit_client.post("/api/run/retry-failed")
+        assert limit_resp.status_code == 200, limit_resp.text
+        limit_body = limit_resp.json()
+        assert limit_body["status"] == "limit_reached"
+        assert limit_body["cleared_failed_calls"] == 0
+        assert store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == "k-refused-check"
     finally:
+        world.close()
+
+
+def test_living_civ_api_enforces_communication_policy_and_truth_audit(tmp_path):
+    from operator_workspace import OperatorWorkspace
+
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9110)
+    workspace = OperatorWorkspace(tmp_path / "operator-audit.db")
+    try:
+        store.execute("UPDATE run_meta SET tick=5 WHERE id=1")
+        tick = 5
+        citizens = [
+            int(r["id"])
+            for r in store.query("SELECT id FROM agents WHERE kind='citizen' ORDER BY id LIMIT 3")
+        ]
+        sender_id, recipient_id, third_id = citizens[0], citizens[1], citizens[2]
+        ev_id = store.log_event(tick, "test_comm_seed", {}, importance=0.1)
+
+        # 1) Private participant-only delivered DM (must be hidden without audited truth=true).
+        priv_thread = store.insert(
+            "comm_threads", created_tick=3, created_by_agent_id=sender_id,
+            subject="PRIVATE-MERGER-SUBJECT", status="open", root_event_id=ev_id,
+        )
+        priv_msg = store.insert(
+            "comm_messages", thread_id=priv_thread, sender_agent_id=sender_id,
+            created_tick=3, deliver_at_tick=4, visibility="participants",
+            body_text="SECRET-MERGER-BODY-DO-NOT-LEAK", created_event_id=ev_id, status="delivered",
+        )
+        priv_aud = store.insert(
+            "comm_audiences", message_id=priv_msg, audience_key=f"agent:{recipient_id}",
+            audience_kind="agent", audience_agent_id=recipient_id,
+            resolved_tick=4, resolution_status="delivered", resolved_recipient_count=1,
+        )
+        priv_mem = store.insert(
+            "memories", agent_id=recipient_id, tick=4, kind="communication",
+            text="SECRET-MERGER-BODY-DO-NOT-LEAK", importance=1.0,
+        )
+        store.insert(
+            "comm_deliveries", dedupe_key="a" * 64, message_id=priv_msg, audience_id=priv_aud,
+            recipient_agent_id=recipient_id, delivery_tick=4, grant_basis="direct_delivery",
+            memory_id=priv_mem, delivery_status="delivered",
+        )
+
+        # 2) Queued undelivered private message (deliver_at_tick > tick).
+        queued_thread = store.insert(
+            "comm_threads", created_tick=5, created_by_agent_id=sender_id,
+            subject="QUEUED-FUTURE-SUBJECT", status="open", root_event_id=ev_id,
+        )
+        queued_msg = store.insert(
+            "comm_messages", thread_id=queued_thread, sender_agent_id=sender_id,
+            created_tick=5, deliver_at_tick=6, visibility="participants",
+            body_text="QUEUED-PRIVATE-BODY-DO-NOT-LEAK", created_event_id=ev_id, status="queued",
+        )
+        store.insert(
+            "comm_audiences", message_id=queued_msg, audience_key=f"agent:{third_id}",
+            audience_kind="agent", audience_agent_id=third_id,
+            resolved_tick=None, resolution_status="queued", resolved_recipient_count=0,
+        )
+
+        # 3) Publicly published message (authorized for ordinary observer via PUBLIC_RELEASE).
+        pub_thread = store.insert(
+            "comm_threads", created_tick=4, created_by_agent_id=sender_id,
+            subject="PUBLIC-TOWN-NOTICE", status="open", root_event_id=ev_id,
+        )
+        pub_msg = store.insert(
+            "comm_messages", thread_id=pub_thread, sender_agent_id=sender_id,
+            created_tick=4, deliver_at_tick=5, visibility="public",
+            body_text="PUBLIC-TOWN-ANNOUNCEMENT-BODY", created_event_id=ev_id,
+            publication_event_id=ev_id, status="published",
+        )
+        store.insert(
+            "comm_audiences", message_id=pub_msg, audience_key="public",
+            audience_kind="public", resolved_tick=5, resolution_status="published",
+            resolved_recipient_count=1,
+        )
+        store.commit()
+
+        app = create_app(world, hosted_safe=False, operator_workspace=workspace)
+        client = TestClient(app)
+
+        # Default (truth=false): only publicly published comm_messages appear; private & queued are denied.
+        ov_resp = client.get("/api/v2/civilization/overview")
+        assert ov_resp.status_code == 200, ov_resp.text
+        for secret in (
+            "PRIVATE-MERGER-SUBJECT",
+            "SECRET-MERGER-BODY-DO-NOT-LEAK",
+            "QUEUED-FUTURE-SUBJECT",
+            "QUEUED-PRIVATE-BODY-DO-NOT-LEAK",
+        ):
+            assert secret not in ov_resp.text
+        ov = ov_resp.json()
+        assert ov["meta"]["total_direct_messages"] == 1
+        dm_items = [c for c in ov["active_conversations"] if c["source"] == "direct_message"]
+        assert [c["id"] for c in dm_items] == [f"dm:{pub_msg}"]
+        assert dm_items[0]["access_basis"] == "public_release"
+
+        pulse_resp = client.get("/api/v2/civilization/pulse")
+        assert pulse_resp.status_code == 200, pulse_resp.text
+        assert "SECRET-MERGER-BODY-DO-NOT-LEAK" not in pulse_resp.text
+        assert "QUEUED-PRIVATE-BODY-DO-NOT-LEAK" not in pulse_resp.text
+        assert "PUBLIC-TOWN-ANNOUNCEMENT-BODY" in pulse_resp.text
+
+        bio_resp = client.get(f"/api/v2/civilization/citizen/{sender_id}")
+        assert bio_resp.status_code == 200, bio_resp.text
+        assert "SECRET-MERGER-BODY-DO-NOT-LEAK" not in bio_resp.text
+        assert "QUEUED-PRIVATE-BODY-DO-NOT-LEAK" not in bio_resp.text
+        assert "PUBLIC-TOWN-ANNOUNCEMENT-BODY" in bio_resp.text
+        assert workspace.conn.execute("SELECT COUNT(*) FROM operator_audit").fetchone()[0] == 0
+
+        # Explicit audited operator truth (truth=true): discloses private messages and persists audit rows.
+        truth_ov = client.get(
+            "/api/v2/civilization/overview",
+            params={"truth": "true"},
+            headers={"X-Operator-Id": "auditor-alice"},
+        )
+        assert truth_ov.status_code == 200, truth_ov.text
+        assert "SECRET-MERGER-BODY-DO-NOT-LEAK" in truth_ov.text
+        audit_rows = workspace.conn.execute(
+            "SELECT owner_id, action, outcome FROM operator_audit ORDER BY id"
+        ).fetchall()
+        assert len(audit_rows) >= 2
+        assert all(
+            r["owner_id"] == "auditor-alice" and r["outcome"] == "allowed"
+            for r in audit_rows
+        )
+
+        # Fail closed when operator_workspace is unavailable for truth=true.
+        app.state.operator_workspace = None
+        denied_resp = client.get("/api/v2/civilization/overview", params={"truth": "true"})
+        assert denied_resp.status_code == 403
+    finally:
+        workspace.close()
         world.close()
 
 

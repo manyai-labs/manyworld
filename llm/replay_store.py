@@ -192,7 +192,8 @@ def _exact_localized_recorded_row(
         return None
     candidates = gateway.replay_conn.execute(
         "SELECT * FROM llm_calls WHERE tick=? AND agent_id IS ? "
-        "AND role=? AND purpose=? ORDER BY id",
+        "AND role=? AND purpose=? "
+        "AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
         (req.tick, req.agent_id, req.role, req.purpose),
     ).fetchall()
     if not candidates:
@@ -289,7 +290,8 @@ def lookup_recorded_call(
     if row is None and req.evaluation is None and gateway.allow_compatibility_fallback:
         candidates = gateway.replay_conn.execute(
             "SELECT * FROM llm_calls WHERE tick=? AND agent_id IS ? "
-            "AND role=? AND purpose=? ORDER BY id",
+            "AND role=? AND purpose=? "
+            "AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
             (req.tick, req.agent_id, req.role, req.purpose)).fetchall()
         row = next(
             (candidate for candidate in candidates

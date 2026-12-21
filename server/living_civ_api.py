@@ -17,9 +17,12 @@ import re
 import statistics
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 
+from communications.policy import AccessBasis, CommunicationPolicy, Principal
+from communications.projections import public_communication_summary
 from engine.store import load_json
+from server.projections.envelope import lineage, ordinary_principal_for_store
 
 
 _RING_RE = re.compile(r"r(?:ing)?(\d+)", re.IGNORECASE)
@@ -166,15 +169,45 @@ def _trim_quote(text: object, max_len: int = 180) -> str:
     return clean[: max_len - 1].rstrip() + "…"
 
 
+_RECIPIENT_ACCESS_BASES = {
+    AccessBasis.SENDER,
+    AccessBasis.DIRECT_DELIVERY,
+    AccessBasis.PUBLIC_UNSEALING,
+    AccessBasis.LEGAL_DISCLOSURE,
+    AccessBasis.OPERATOR_TRUTH,
+}
+
+
+def _resolve_comm_principal(
+    world,
+    *,
+    principal: Principal | None = None,
+    truth_audit=None,
+) -> tuple[Principal, Any]:
+    if principal is not None:
+        return principal, truth_audit
+    store = world.store
+    return (
+        ordinary_principal_for_store(
+            store, getattr(world, "config", None), as_of_tick=int(store.tick)
+        ),
+        None,
+    )
+
+
 def _build_communications(
     store,
     agent_info: dict[int, dict[str, Any]],
     *,
+    world_config: dict[str, Any] | None = None,
+    principal: Principal | None = None,
+    truth_audit=None,
     conv_limit: int = 20,
     dm_limit: int = 28,
     total_limit: int = 40,
 ) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
+    current_tick = int(store.tick)
 
     if _has_table(store, "conversations") and _has_table(store, "messages"):
         convs = store.query(
@@ -233,32 +266,66 @@ def _build_communications(
             })
 
     if _has_table(store, "comm_messages") and _has_table(store, "comm_threads"):
-        dm_rows = store.query(
-            "SELECT m.id, m.thread_id, m.sender_agent_id, m.created_tick, m.visibility, "
-            "m.body_text, m.status, t.subject "
-            "FROM comm_messages m "
-            "JOIN comm_threads t ON t.id=m.thread_id "
-            "ORDER BY m.created_tick DESC, m.id DESC LIMIT ?",
-            (int(dm_limit),),
+        effective_principal = (
+            principal
+            if principal is not None
+            else ordinary_principal_for_store(store, world_config, as_of_tick=current_tick)
         )
-        msg_ids = [int(r["id"]) for r in dm_rows]
+        comm_policy = CommunicationPolicy(store, truth_audit=truth_audit)
+        scan_limit = max(int(dm_limit) * 8, 200)
+        candidate_rows = store.query(
+            "SELECT id FROM comm_messages WHERE created_tick<=? "
+            "ORDER BY created_tick DESC, id DESC LIMIT ?",
+            (current_tick, scan_limit),
+        )
+        dm_rows: list[dict[str, Any]] = []
+        for crow in candidate_rows:
+            auth_msg = comm_policy.authorized_message(
+                effective_principal,
+                int(crow["id"]),
+                as_of_tick=current_tick,
+                include_body=True,
+            )
+            if auth_msg is None:
+                continue
+            dm_rows.append(auth_msg)
+            if len(dm_rows) >= int(dm_limit):
+                break
+        recipient_allowed_ids = [
+            int(r["id"])
+            for r in dm_rows
+            if r.get("access_basis")
+            and AccessBasis(str(r["access_basis"])) in _RECIPIENT_ACCESS_BASES
+        ]
+        operator_truth_ids = {
+            int(r["id"])
+            for r in dm_rows
+            if r.get("access_basis") == AccessBasis.OPERATOR_TRUTH.value
+        }
         recipients_by_msg: dict[int, list[int]] = {}
-        if msg_ids and _has_table(store, "comm_deliveries"):
-            placeholders = ",".join("?" for _ in msg_ids)
+        if recipient_allowed_ids and _has_table(store, "comm_deliveries"):
+            placeholders = ",".join("?" for _ in recipient_allowed_ids)
             for dr in store.query(
-                f"SELECT message_id, recipient_agent_id FROM comm_deliveries "
-                f"WHERE message_id IN ({placeholders}) ORDER BY id",
-                tuple(msg_ids),
+                f"SELECT message_id, recipient_agent_id, delivery_tick FROM comm_deliveries "
+                f"WHERE message_id IN ({placeholders}) AND delivery_tick<=? ORDER BY id",
+                (*recipient_allowed_ids, current_tick),
             ):
-                recipients_by_msg.setdefault(int(dr["message_id"]), []).append(int(dr["recipient_agent_id"]))
-        if msg_ids and _has_table(store, "comm_audiences"):
-            placeholders = ",".join("?" for _ in msg_ids)
+                recipients_by_msg.setdefault(int(dr["message_id"]), []).append(
+                    int(dr["recipient_agent_id"])
+                )
+        if recipient_allowed_ids and _has_table(store, "comm_audiences"):
+            placeholders = ",".join("?" for _ in recipient_allowed_ids)
             for ar in store.query(
-                f"SELECT message_id, audience_agent_id FROM comm_audiences "
+                f"SELECT message_id, audience_agent_id, resolved_tick FROM comm_audiences "
                 f"WHERE message_id IN ({placeholders}) AND audience_agent_id IS NOT NULL ORDER BY id",
-                tuple(msg_ids),
+                tuple(recipient_allowed_ids),
             ):
                 mid = int(ar["message_id"])
+                resolved_tick = ar["resolved_tick"]
+                if mid not in operator_truth_ids and (
+                    resolved_tick is None or int(resolved_tick) > current_tick
+                ):
+                    continue
                 aid = int(ar["audience_agent_id"])
                 existing = recipients_by_msg.setdefault(mid, [])
                 if aid not in existing:
@@ -287,6 +354,7 @@ def _build_communications(
                 "tick": int(r["created_tick"]),
                 "topic": str(r["subject"] or "Direct Message"),
                 "visibility": str(r["visibility"] or "participants"),
+                "access_basis": r.get("access_basis"),
                 "participants": participants,
                 "turns": [{
                     "id": mid,
@@ -399,6 +467,8 @@ def build_civilization_overview(
     *,
     firm_limit: int | None = 30,
     include_deceased: bool = False,
+    principal: Principal | None = None,
+    truth_audit=None,
 ) -> dict[str, Any]:
     store = world.store
     e = world.economy
@@ -723,8 +793,18 @@ def build_civilization_overview(
             "model_tier": plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"]),
         }
 
+    comm_principal, comm_audit = _resolve_comm_principal(
+        world, principal=principal, truth_audit=truth_audit
+    )
     active_conversations = _build_communications(
-        store, agent_info_map, conv_limit=10, dm_limit=10, total_limit=16
+        store,
+        agent_info_map,
+        world_config=getattr(world, "config", None),
+        principal=comm_principal,
+        truth_audit=comm_audit,
+        conv_limit=10,
+        dm_limit=10,
+        total_limit=16,
     )
     recent_speaker_ids: set[int] = set()
     last_quote_by_agent: dict[int, dict[str, Any]] = {}
@@ -995,11 +1075,21 @@ def build_civilization_overview(
         if _has_table(store, "conversations")
         else 0
     )
-    total_direct_messages = (
-        int(store.scalar("SELECT COUNT(*) FROM comm_messages", default=0))
-        if _has_table(store, "comm_messages")
-        else 0
-    )
+    if _has_table(store, "comm_messages") and _has_table(store, "comm_audiences"):
+        comm_summary = public_communication_summary(
+            store,
+            as_of_tick=tick,
+            unseal_lag_ticks=comm_principal.unseal_lag_ticks,
+        )
+        public_dm_count = int(comm_summary["published"]) + int(
+            comm_summary.get("unsealed_total", 0)
+        )
+        authorized_dm_count = sum(
+            1 for item in active_conversations if item["source"] == "direct_message"
+        )
+        total_direct_messages = max(public_dm_count, authorized_dm_count)
+    else:
+        total_direct_messages = 0
     routed_models = {
         tier_key: _resolve_tier_model(world_cfg, tier_key)
         for tier_key in ("local", "flash", "premium")
@@ -1040,7 +1130,13 @@ def build_civilization_overview(
     }
 
 
-def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
+def build_citizen_biography(
+    world,
+    agent_id: int,
+    *,
+    principal: Principal | None = None,
+    truth_audit=None,
+) -> dict[str, Any]:
     store = world.store
     if agent_id < 1 or agent_id > 9_223_372_036_854_775_807:
         raise HTTPException(status_code=404, detail=f"Citizen #{agent_id} not found")
@@ -1269,24 +1365,42 @@ def build_citizen_biography(world, agent_id: int) -> dict[str, Any]:
                 "text": str(mr["text"] or ""),
             })
     if _has_table(store, "comm_messages") and _has_table(store, "comm_threads"):
+        current_tick = int(store.tick)
+        comm_principal, comm_audit = _resolve_comm_principal(
+            world, principal=principal, truth_audit=truth_audit
+        )
+        comm_policy = CommunicationPolicy(store, truth_audit=comm_audit)
+        dm_added = 0
         for dm in store.query(
-            "SELECT m.id, m.sender_agent_id, m.created_tick, m.body_text, t.subject "
-            "FROM comm_messages m JOIN comm_threads t ON t.id=m.thread_id "
-            "WHERE m.sender_agent_id=? "
-            "ORDER BY m.created_tick DESC, m.id DESC LIMIT 6",
-            (aid,),
+            "SELECT id FROM comm_messages "
+            "WHERE sender_agent_id=? AND created_tick<=? "
+            "ORDER BY created_tick DESC, id DESC LIMIT 48",
+            (aid, current_tick),
         ):
+            auth_msg = comm_policy.authorized_message(
+                comm_principal,
+                int(dm["id"]),
+                as_of_tick=current_tick,
+                include_body=True,
+            )
+            if auth_msg is None:
+                continue
             recent_conversations.append({
-                "id": f"dm:{dm['id']}",
+                "id": f"dm:{auth_msg['id']}",
                 "source": "direct_message",
-                "tick": int(dm["created_tick"]),
-                "topic": str(dm["subject"] or "Direct Message"),
+                "tick": int(auth_msg["created_tick"]),
+                "topic": str(auth_msg["subject"] or "Direct Message"),
+                "visibility": str(auth_msg["visibility"] or "participants"),
+                "access_basis": auth_msg.get("access_basis"),
                 "speaker_id": aid,
                 "speaker_name": agent_name,
                 "partner_id": None,
                 "partner_name": None,
-                "text": str(dm["body_text"] or ""),
+                "text": str(auth_msg["body_text"] or ""),
             })
+            dm_added += 1
+            if dm_added >= 6:
+                break
     recent_conversations.sort(key=lambda it: int(it["tick"]), reverse=True)
     recent_conversations = recent_conversations[:10]
 
@@ -1337,6 +1451,8 @@ def build_civilization_pulse(
     *,
     article_limit: int | None = 25,
     trial_limit: int | None = 20,
+    principal: Principal | None = None,
+    truth_audit=None,
 ) -> dict[str, Any]:
     store = world.store
 
@@ -1453,8 +1569,18 @@ def build_civilization_pulse(
         }
         for r in store.query("SELECT id, name, occupation, model_tier FROM agents")
     }
+    comm_principal, comm_audit = _resolve_comm_principal(
+        world, principal=principal, truth_audit=truth_audit
+    )
     communications = _build_communications(
-        store, pulse_agent_info, conv_limit=24, dm_limit=24, total_limit=44
+        store,
+        pulse_agent_info,
+        world_config=getattr(world, "config", None),
+        principal=comm_principal,
+        truth_audit=comm_audit,
+        conv_limit=24,
+        dm_limit=24,
+        total_limit=44,
     )
 
     return {
@@ -1474,22 +1600,75 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
 
     Fails closed in hosted_safe mode because overview and citizen biography
     projections expose private account balances, portfolios, and LifePlans.
+    Communication fields always pass through CommunicationPolicy; private
+    communications require an explicit truth=true request with a recorded
+    operator_workspace inspection audit.
     """
     if hosted_safe:
         return
 
     router = APIRouter(prefix="/api/v2/civilization", tags=["living-civilization"])
 
+    def _route_comm_principal(
+        *, truth: bool = False, owner_id: str = "local-operator"
+    ) -> tuple[Principal, Any]:
+        store = world.store
+        if not truth:
+            return (
+                ordinary_principal_for_store(
+                    store, getattr(world, "config", None), as_of_tick=int(store.tick)
+                ),
+                None,
+            )
+        workspace = getattr(app.state, "operator_workspace", None)
+        if workspace is None:
+            raise HTTPException(
+                status_code=403,
+                detail="operator truth inspection requires an active audit workspace",
+            )
+        run_lineage = lineage(store)
+        audit = workspace.truth_audit(
+            owner_id=owner_id,
+            run_id=run_lineage["run_id"],
+            fork_id=run_lineage["fork_id"],
+        )
+        return Principal(f"operator:{owner_id}", operator_truth=True), audit
+
     @router.get("/overview")
-    async def civilization_overview():
-        return build_civilization_overview(world)
+    async def civilization_overview(
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_civilization_overview(
+            world, principal=comm_principal, truth_audit=comm_audit
+        )
 
     @router.get("/citizen/{agent_id}")
-    async def civilization_citizen_biography(agent_id: int):
-        return build_citizen_biography(world, agent_id)
+    async def civilization_citizen_biography(
+        agent_id: int,
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_citizen_biography(
+            world, agent_id, principal=comm_principal, truth_audit=comm_audit
+        )
 
     @router.get("/pulse")
-    async def civilization_pulse():
-        return build_civilization_pulse(world)
+    async def civilization_pulse(
+        truth: bool = Query(default=False),
+        x_operator_id: str = Header(default="local-operator"),
+    ):
+        comm_principal, comm_audit = _route_comm_principal(
+            truth=truth, owner_id=x_operator_id
+        )
+        return build_civilization_pulse(
+            world, principal=comm_principal, truth_audit=comm_audit
+        )
 
     app.include_router(router)

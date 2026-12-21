@@ -2103,10 +2103,16 @@ class Gateway:
             allowed_models=allowed_models)
 
     def clear_failed_active_tick_calls(self, active_tick: int) -> int:
-        """Delete ONLY failed/unparseable llm_calls rows on an uncommitted active_tick.
+        """Invalidate ONLY failed/unparseable llm_calls rows on an uncommitted active_tick.
 
-        Preserves valid cached calls on the same tick and refuses to touch any
-        committed historical tick (active_tick must be strictly > store.tick).
+        Non-destructively re-keys ``cache_key`` (``invalidated:<id>:<key>``) so
+        durable lookup skips failed responses on retry while preserving
+        immutable ``llm_calls`` spend accounting (Governor) and
+        ``llm_attempts.llm_call_id`` provenance without FK violations.
+
+        Preserves valid and repaired cached calls on the same tick and refuses
+        to touch any committed historical tick (active_tick must be strictly >
+        store.tick).
         """
         if active_tick is None or int(active_tick) <= int(self.store.tick):
             raise ValueError(
@@ -2114,50 +2120,60 @@ class Gateway:
             )
         target_tick = int(active_tick)
         rows = self.store.query(
-            "SELECT id, cache_key, response_json FROM llm_calls WHERE tick=? ORDER BY id",
+            "SELECT id, cache_key, response_json FROM llm_calls "
+            "WHERE tick=? AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%' ORDER BY id",
             (target_tick,),
         )
         invalid_attempt_call_ids: set[int] = set()
         try:
-            for arow in self.store.query(
-                "SELECT llm_call_id FROM llm_attempts "
-                "WHERE tick=? AND llm_call_id IS NOT NULL "
-                "AND (outcome='invalid_json' OR error_type='ContractError')",
-                (target_tick,),
-            ):
-                invalid_attempt_call_ids.add(int(arow["llm_call_id"]))
+            has_attempts_table = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='llm_attempts'"
+            ) is not None
+            if has_attempts_table:
+                for arow in self.store.query(
+                    "SELECT llm_call_id FROM llm_attempts "
+                    "WHERE tick=? AND llm_call_id IS NOT NULL "
+                    "GROUP BY llm_call_id "
+                    "HAVING SUM(CASE WHEN outcome='success' THEN 1 ELSE 0 END) = 0 "
+                    "AND SUM(CASE WHEN outcome='invalid_json' OR error_type='ContractError' THEN 1 ELSE 0 END) > 0",
+                    (target_tick,),
+                ):
+                    invalid_attempt_call_ids.add(int(arow["llm_call_id"]))
         except Exception:
             pass
 
-        ids_to_delete: list[int] = []
+        ids_to_invalidate: list[int] = []
         for row in rows:
             call_id = int(row["id"])
             raw = row["response_json"]
             try:
                 resp = json.loads(raw) if raw else {}
             except (TypeError, ValueError):
-                ids_to_delete.append(call_id)
+                ids_to_invalidate.append(call_id)
                 continue
             text = resp.get("text", "{}") if isinstance(resp, dict) else "{}"
             _, ok = self._parse(text)
             if not ok or call_id in invalid_attempt_call_ids:
-                ids_to_delete.append(call_id)
+                ids_to_invalidate.append(call_id)
 
-        if ids_to_delete:
-            placeholders = ",".join("?" for _ in ids_to_delete)
+        if ids_to_invalidate:
+            placeholders = ",".join("?" for _ in ids_to_invalidate)
             self.store.execute(
-                f"DELETE FROM llm_calls WHERE id IN ({placeholders})",
-                tuple(ids_to_delete),
+                f"UPDATE llm_calls "
+                f"SET cache_key = 'invalidated:' || id || ':' || COALESCE(cache_key, '') "
+                f"WHERE id IN ({placeholders}) "
+                f"AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%'",
+                tuple(ids_to_invalidate),
             )
         self._tick_durable_keys.pop(target_tick, None)
         self.store.log_event(
             int(self.store.tick),
             "llm_retry_cleared",
-            {"active_tick": target_tick, "cleared_count": len(ids_to_delete)},
+            {"active_tick": target_tick, "cleared_count": len(ids_to_invalidate)},
             importance=2.0,
         )
         self.store.commit()
-        return len(ids_to_delete)
+        return len(ids_to_invalidate)
 
     def _durable_lookup(
             self, cache_key: str, schema_hint: str = "",

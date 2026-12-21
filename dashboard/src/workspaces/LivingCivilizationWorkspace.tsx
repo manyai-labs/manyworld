@@ -341,7 +341,13 @@ export function LivingCivilizationWorkspace({
       }),
     onSuccess: res => {
       const n = res.cleared_failed_calls ?? 0;
-      setRetryNotice(`Cleared ${n} failed call${n === 1 ? "" : "s"} and resumed simulation.`);
+      if (res.status === "limit_reached") {
+        setRetryNotice("Simulation already reached its served tick limit; no calls were cleared.");
+      } else if (res.status === "already_running") {
+        setRetryNotice("Simulation is already running.");
+      } else {
+        setRetryNotice(`Invalidated ${n} failed call${n === 1 ? "" : "s"} for retry and resumed simulation.`);
+      }
       queryClient.invalidateQueries({ queryKey: ["living-civ"] });
     },
     onError: err => {
