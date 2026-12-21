@@ -242,8 +242,8 @@ def test_season_broadcast_sealed_count_press_citizen_standings_and_fast_api(tmp_
             tick=4,
             outlet_id=1,
             outlet_name="Foundersburg Chronicle",
-            headline="Day 4 Future Headline For Historical Check",
-            body="This Day 4 article must not appear at tick 3.",
+            headline="Late-Week Future Headline For Historical Check",
+            body="This later article must not appear at an earlier historical cutoff.",
             slant_tags="[]",
             source_event_ids="[]",
             tone=0.1,
@@ -261,7 +261,7 @@ def test_season_broadcast_sealed_count_press_citizen_standings_and_fast_api(tmp_
         assert broadcast["dossier"]["sealed_private_total"] == 1
         # Press dispatches & native citizen standings are populated.
         assert len(broadcast["press_dispatches"]) == 2
-        assert broadcast["press_dispatches"][0]["headline"] == "Day 4 Future Headline For Historical Check"
+        assert broadcast["press_dispatches"][0]["headline"] == "Late-Week Future Headline For Historical Check"
         assert broadcast["leaderboard"] == []
         assert len(broadcast["citizen_standings"]) > 0
         assert broadcast["citizen_standings"][0]["rank"] == 1
@@ -451,6 +451,21 @@ def test_living_civ_legacy_world_routes_redirect_and_disable_html_cache(tmp_path
         assert r_civ.status_code == 200
         assert "no-store" in r_civ.headers.get("cache-control", "")
 
+        # Scoped historical/fork URLs must NOT redirect and drop tick/fork scope.
+        r_world_hist = client.get("/runs/run-42/world?tick=2&fork=branch-1", follow_redirects=False)
+        assert r_world_hist.status_code == 200
+        r_people_hist = client.get("/runs/run-42/people/61?tick=2", follow_redirects=False)
+        assert r_people_hist.status_code == 200
+
+        # Oversized (>4300-digit) agent selectors must not crash Python int conversion.
+        huge_agent = "9" * 4305
+        r_huge_q = client.get(f"/runs/run-42/world?agent={huge_agent}", follow_redirects=False)
+        assert r_huge_q.status_code == 307
+        assert r_huge_q.headers["location"] == "/runs/run-42/civilization"
+        r_huge_p = client.get(f"/runs/run-42/people/{huge_agent}", follow_redirects=False)
+        assert r_huge_p.status_code == 307
+        assert r_huge_p.headers["location"] == "/runs/run-42/civilization"
+
         world.economy.engine_semantics_version = 23
         r_legacy_world = client.get("/runs/run-42/world", follow_redirects=False)
         assert r_legacy_world.status_code == 200
@@ -467,5 +482,67 @@ def test_living_civ_legacy_world_routes_redirect_and_disable_html_cache(tmp_path
         r_legacy_people_agent = client.get("/runs/run-42/people/61", follow_redirects=False)
         assert r_legacy_people_agent.status_code == 200
         assert "no-store" in r_legacy_people_agent.headers.get("cache-control", "")
+    finally:
+        world.close()
+
+
+def test_partial_tick_gates_current_bank_fields_and_historical_broadcast_sanitizes(tmp_path: Path):
+    from server.projections.workspaces import build_organizations_workspace
+    from world.narrative_director import build_season_broadcast
+
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9209)
+    try:
+        store.execute("UPDATE run_meta SET tick=5, active_tick=6 WHERE id=1")
+        store.commit()
+        org_ws = build_organizations_workspace(store, as_of_tick=5)
+        for bank in org_ws["banks"]:
+            assert bank.get("active_loans_count") is None
+            assert bank.get("loans_outstanding_cents") is None
+            assert bank.get("avg_trust") is None
+
+        # Historical broadcast must omit current mutable occupation alongside compute_tier.
+        store.execute("UPDATE run_meta SET active_tick=NULL WHERE id=1")
+        store.commit()
+        hist = build_season_broadcast(store, as_of_tick=3, include_canonical_hash=False)
+        assert hist["citizen_standings"]
+        assert all(row["occupation"] is None for row in hist["citizen_standings"])
+        assert all(row["compute_tier"] is None for row in hist["citizen_standings"])
+
+        # Multi-currency standings rank separately per currency (rank starts at 1 in each currency).
+        citizens = [
+            int(r["id"])
+            for r in store.query("SELECT id FROM agents WHERE kind='citizen' ORDER BY id LIMIT 2")
+        ]
+        acct_b = int(
+            store.scalar(
+                "SELECT checking_account_id FROM agents WHERE id=?", (citizens[1],)
+            )
+        )
+        store.execute("UPDATE accounts SET currency_code='IVC' WHERE id=?", (acct_b,))
+        store.commit()
+        multi = build_season_broadcast(store, as_of_tick=5, include_canonical_hash=False)
+        currencies_seen = {row["currency_code"] for row in multi["citizen_standings"]}
+        assert "IVC" in currencies_seen and len(currencies_seen) >= 2
+        for cur in currencies_seen:
+            ranks = [row["rank"] for row in multi["citizen_standings"] if row["currency_code"] == cur]
+            assert ranks == list(range(1, len(ranks) + 1))
+
+        # Press dispatches must apply public grounding projection to redact unsupported numeric claims.
+        store.insert(
+            "news_articles",
+            tick=5,
+            outlet_id=1,
+            outlet_name="Foundersburg Chronicle",
+            headline="Output surged 987654321% overnight",
+            body="Factories allegedly expanded by 987654321% without any ledger backing.",
+            slant_tags="[]",
+            source_event_ids="[]",
+            tone=0.0,
+            truthful=0,
+        )
+        store.commit()
+        grounded = build_season_broadcast(store, as_of_tick=5, include_canonical_hash=False)
+        assert grounded["press_dispatches"]
+        assert "987654321" not in json.dumps(grounded["press_dispatches"])
     finally:
         world.close()

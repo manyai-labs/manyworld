@@ -49,9 +49,10 @@ export function CityOperationsWorkspace() {
     <CostPanel cost={data.cost} readiness={data.status.provider_readiness}/>
     <AcceptancePanel acceptance={data.acceptance}/>
     {hasCalibration&&<CalibrationPanel calibration={{run:data.calibration,all:data.calibrationAll,errors:[]}}/>}
-    {hasOraclePredictions
-      ? <OraclePanel oracle={data.oracle} act={act}/>
-      : <details className="city-secondary"><summary>Ask the Oracle (no forecasts recorded)</summary><OraclePanel oracle={data.oracle} act={act}/></details>}
+    <details className="city-secondary" open={hasOraclePredictions || undefined}>
+      <summary>{hasOraclePredictions ? `Oracle forecasts (${oraclePredictions.length})` : 'Ask the Oracle (no forecasts recorded)'}</summary>
+      <OraclePanel oracle={data.oracle} act={act}/>
+    </details>
     {replay&&<ReplayModal onClose={()=>setReplay(false)}/>}
   </section>;
 }

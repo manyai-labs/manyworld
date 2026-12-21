@@ -243,6 +243,54 @@ def _exact_localized_recorded_row(
     return None
 
 
+def _replay_invalidated_calls_through_tick(gateway: Any, up_to_tick: int) -> None:
+    """Journal invalidated source llm_calls rows into replay accounting in order.
+
+    When a live run invalidates failed calls on an uncommitted tick and then
+    retries successfully, the invalidated rows remain in the source run's
+    ``llm_calls`` table and Governor spend history. Replaying their accounting
+    entries before subsequent decision lookups keeps cumulative Governor spend,
+    ``llm_calls`` rows, and replay consumption receipts exact without ever
+    returning the invalidated failed responses for decisions.
+    """
+    if gateway.replay_conn is None:
+        return
+    has_inv = getattr(gateway, "_replay_has_invalidated", None)
+    if has_inv is False:
+        return
+    if has_inv is None:
+        found = gateway.replay_conn.execute(
+            "SELECT 1 FROM llm_calls WHERE COALESCE(cache_key, '') LIKE 'invalidated:%' LIMIT 1"
+        ).fetchone()
+        gateway._replay_has_invalidated = found is not None
+        if not gateway._replay_has_invalidated:
+            return
+    placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+    rows = gateway.replay_conn.execute(
+        "SELECT * FROM llm_calls WHERE tick<=? "
+        "AND COALESCE(cache_key, '') LIKE 'invalidated:%' "
+        f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
+        (int(up_to_tick), *sorted(REPLAY_OPERATIONAL_PURPOSES)),
+    ).fetchall()
+    for row in rows:
+        source_call_id = int(row["id"])
+        if source_call_id in gateway._replay_used_call_ids:
+            continue
+        stub_req = LLMRequest(
+            tick=int(row["tick"]),
+            agent_id=row["agent_id"],
+            role=str(row["role"] or ""),
+            purpose=str(row["purpose"] or ""),
+            system="",
+            user="",
+        )
+        gateway._log_replay_call(stub_req, str(row["cache_key"] or ""), row)
+        gateway._replay_used_call_ids.add(source_call_id)
+        gateway._replay_consumed_calls.append((
+            source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
+        ))
+
+
 def lookup_recorded_call(
     gateway: Any,
     cache_key: str,
@@ -263,6 +311,7 @@ def lookup_recorded_call(
     """
     if gateway.replay_conn is None:
         return None
+    _replay_invalidated_calls_through_tick(gateway, int(req.tick))
     position = gateway._replay_positions.get(cache_key, 0)
     row = None
     match_mode = "exact_key"

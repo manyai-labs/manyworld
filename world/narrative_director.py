@@ -989,7 +989,7 @@ def _build_citizen_standings(
         fallback_cur = account_currency_by_agent.get(aid, default_currency)
         cash, cur = cash_by_agent.get(aid, (0, fallback_cur))
         arrived = int(row["arrived_tick"] or 0)
-        occ = str(row["occupation"] or row["role"] or row["kind"] or "citizen")
+        occ = None if is_historical else str(row["occupation"] or row["role"] or row["kind"] or "citizen")
         entries.append({
             "actor_id": aid,
             "display_name": str(row["name"] or f"Citizen {aid}"),
@@ -1001,45 +1001,76 @@ def _build_citizen_standings(
             "compute_tier": None if is_historical else str(row["model_tier"] or "local"),
             "audit_status": "verified" if reconciled else "unreconciled",
         })
-    entries.sort(
-        key=lambda e: (
-            -int(e["cash_cents"]),
-            str(e["display_name"]),
-            int(e["actor_id"]),
+    max_entries = max(1, int(limit))
+    by_currency: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        by_currency.setdefault(str(entry["currency_code"] or default_currency), []).append(entry)
+    for cur_entries in by_currency.values():
+        cur_entries.sort(
+            key=lambda e: (
+                -int(e["cash_cents"]),
+                str(e["display_name"]),
+                int(e["actor_id"]),
+            )
         )
-    )
-    return [
-        {"rank": idx, **entry}
-        for idx, entry in enumerate(entries[: max(1, int(limit))], start=1)
-    ]
+    currencies = sorted(by_currency.keys())
+    if len(currencies) <= 1:
+        single = by_currency[currencies[0]] if currencies else []
+        return [
+            {"rank": idx, **entry}
+            for idx, entry in enumerate(single[:max_entries], start=1)
+        ]
+    # Multi-currency runs rank separately within each currency so raw nominal
+    # cents from different currencies are never compared directly.
+    per_currency_quota = max(1, max_entries // len(currencies))
+    ranked: list[dict[str, Any]] = []
+    for cur in currencies:
+        for idx, entry in enumerate(by_currency[cur][:per_currency_quota], start=1):
+            ranked.append({"rank": idx, **entry})
+    return ranked[:max_entries]
 
 
 def _build_press_dispatches(
     store: _ReadOnlyStore,
     *,
     as_of_tick: int,
+    config: dict[str, Any] | None = None,
     limit: int = 6,
 ) -> list[dict[str, Any]]:
     """Return latest published public newsroom dispatches as of `as_of_tick`."""
     if not _table_exists(store, "news_articles"):
         return []
+    from world.newsroom import _public_article_projection
+
     cols = _table_columns(store, "news_articles")
     select_outlet = "outlet_name" if "outlet_name" in cols else "'Newsroom' AS outlet_name"
     select_tone = "tone" if "tone" in cols else "NULL AS tone"
+    select_sources = "source_event_ids" if "source_event_ids" in cols else "'[]' AS source_event_ids"
+    select_tags = "slant_tags" if "slant_tags" in cols else "'[]' AS slant_tags"
+    select_redacted = (
+        "numeric_claims_redacted"
+        if "numeric_claims_redacted" in cols
+        else "0 AS numeric_claims_redacted"
+    )
     rows = store.query(
-        f"SELECT id, tick, {select_outlet}, headline, body, {select_tone} "
+        f"SELECT id, tick, {select_outlet}, headline, body, {select_tone}, "
+        f"{select_sources}, {select_tags}, {select_redacted} "
         "FROM news_articles WHERE tick <= ? ORDER BY tick DESC, id DESC LIMIT ?",
         (int(as_of_tick), max(1, min(20, int(limit)))),
     )
+    resolved_cfg = config if isinstance(config, dict) else {}
     out: list[dict[str, Any]] = []
     for row in rows:
-        raw_body = " ".join(str(row["body"] or "").split())
+        projected = _public_article_projection(
+            store, resolved_cfg, dict(row), enforcement_tick=int(row["tick"])
+        )
+        raw_body = " ".join(str(projected.get("body") or "").split())
         summary = (raw_body[:260].rstrip() + "…") if len(raw_body) > 260 else raw_body
         out.append({
             "id": int(row["id"]),
             "tick": int(row["tick"]),
-            "outlet_name": str(row["outlet_name"] or "Newsroom"),
-            "headline": str(row["headline"] or f"Dispatch #{row['id']}"),
+            "outlet_name": str(projected.get("outlet_name") or "Newsroom"),
+            "headline": str(projected.get("headline") or f"Dispatch #{row['id']}"),
             "summary": summary,
             "tone": float(row["tone"]) if row["tone"] is not None else None,
         })
@@ -1680,6 +1711,7 @@ def build_season_broadcast(
         press_dispatches = _build_press_dispatches(
             store,
             as_of_tick=tick,
+            config=config,
             limit=6,
         )
         return {

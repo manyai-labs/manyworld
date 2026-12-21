@@ -246,7 +246,7 @@ def _banks_as_of(store, as_of_tick: int) -> list[dict[str, Any]]:
     loans_by_bank: dict[int, dict[str, int]] = {}
     active_loans_by_bank: dict[int, dict[str, int]] = {}
     trust_by_bank: dict[int, float] = {}
-    is_current = tick == int(store.tick)
+    is_current = tick == int(store.tick) and store.active_tick is None
     has_loans_table = bool(
         bank_ids
         and store.query_one(

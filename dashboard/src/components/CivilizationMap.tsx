@@ -1243,6 +1243,8 @@ export function CivilizationMap({
               {citizenFrames.map(({ citizen, frame }) => {
                 const jacket = tierColor(citizen.model_tier, theme);
                 const isSelected = selectedCitizenId === citizen.id;
+                const isLocated = locateCitizenId === citizen.id;
+                const isHighlighted = isSelected || isLocated;
                 const isHovered = hoveredCitizenId === citizen.id;
                 const isTalking = frame.conversing;
                 const isDistressed = citizen.activity_state === "distressed";
@@ -1254,7 +1256,7 @@ export function CivilizationMap({
                     key={citizen.id}
                     data-interactive="true"
                     role="button"
-                    tabIndex={isSelected || isTalking ? 0 : -1}
+                    tabIndex={isHighlighted || isTalking ? 0 : -1}
                     aria-label={`${citizen.name}, ${citizen.occupation}, ${citizen.activity_state || "active"}, ${citizen.model_tier} tier`}
                     transform={`translate(${frame.screen.x.toFixed(1)}, ${(frame.screen.y + bob).toFixed(1)})`}
                     style={{ cursor: "pointer" }}
@@ -1273,17 +1275,17 @@ export function CivilizationMap({
                   >
                     {/* Enlarged invisible hit zone for easier clicking */}
                     <circle cx="0" cy="-7" r="10" fill="transparent" />
-                    <ellipse cx="0" cy="2" rx={isSelected ? 8.5 : 5.8} ry={isSelected ? 4.2 : 2.7} fill={pal.shadow} />
+                    <ellipse cx="0" cy="2" rx={isHighlighted ? 8.5 : 5.8} ry={isHighlighted ? 4.2 : 2.7} fill={pal.shadow} />
 
-                    {(isSelected || isTalking || isDistressed) && (
+                    {(isHighlighted || isTalking || isDistressed) && (
                       <ellipse
                         cx="0"
                         cy="1.5"
-                        rx={isSelected ? 11 : 8.5}
-                        ry={isSelected ? 5.8 : 4.4}
+                        rx={isHighlighted ? 11 : 8.5}
+                        ry={isHighlighted ? 5.8 : 4.4}
                         fill="none"
-                        stroke={isSelected ? "#facc15" : isDistressed ? "#ef4444" : pal.arcPublic}
-                        strokeWidth={isSelected ? 2 : 1.5}
+                        stroke={isHighlighted ? "#facc15" : isDistressed ? "#ef4444" : pal.arcPublic}
+                        strokeWidth={isHighlighted ? 2 : 1.5}
                       />
                     )}
 
@@ -1304,8 +1306,8 @@ export function CivilizationMap({
                     {isTalking && (
                       <circle cx="5.2" cy="-15.8" r="2.8" fill={pal.arcPublic} stroke={pal.outline} strokeWidth="0.8" />
                     )}
-                    {/* Hover/Selected Nameplate */}
-                    {(isSelected || isHovered) && (
+                    {/* Hover/Selected/Located Nameplate */}
+                    {(isHighlighted || isHovered) && (
                       <g transform="translate(0, -25)">
                         <rect
                           x={-Math.max(30, citizen.name.length * 3.3 + 8)}
@@ -1314,7 +1316,7 @@ export function CivilizationMap({
                           height="16"
                           rx="4"
                           fill={pal.labelBg}
-                          stroke={isSelected ? "#facc15" : pal.arcPublic}
+                          stroke={isHighlighted ? "#facc15" : pal.arcPublic}
                           strokeWidth="1.2"
                         />
                         <text x="0" y="2.2" textAnchor="middle" fill={pal.labelInk} fontSize="9.5" fontWeight="700">
@@ -1557,7 +1559,15 @@ export function CivilizationMap({
                 <button
                   type="button"
                   aria-label="Previous conversation"
-                  onClick={() => { onSpotlightConv(null); setAutoConvIndex(i => (i - 1 + displayedConvs.length) % displayedConvs.length); }}
+                  onClick={() => {
+                    const curIdx = activeDockConv
+                      ? displayedConvs.findIndex(c => c.id === activeDockConv.id)
+                      : autoConvIndex;
+                    const baseIdx = curIdx >= 0 ? curIdx : 0;
+                    const prevIdx = (baseIdx - 1 + displayedConvs.length) % displayedConvs.length;
+                    setAutoConvIndex(prevIdx);
+                    onSpotlightConv(displayedConvs[prevIdx]?.id ?? null);
+                  }}
                 >
                   ‹
                 </button>
@@ -1572,7 +1582,15 @@ export function CivilizationMap({
                 <button
                   type="button"
                   aria-label="Next conversation"
-                  onClick={() => { onSpotlightConv(null); setAutoConvIndex(i => (i + 1) % displayedConvs.length); }}
+                  onClick={() => {
+                    const curIdx = activeDockConv
+                      ? displayedConvs.findIndex(c => c.id === activeDockConv.id)
+                      : autoConvIndex;
+                    const baseIdx = curIdx >= 0 ? curIdx : 0;
+                    const nextIdx = (baseIdx + 1) % displayedConvs.length;
+                    setAutoConvIndex(nextIdx);
+                    onSpotlightConv(displayedConvs[nextIdx]?.id ?? null);
+                  }}
                 >
                   ›
                 </button>

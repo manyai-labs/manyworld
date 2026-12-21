@@ -32,6 +32,19 @@ def test_openai_compat_adapter_reuses_client_per_loop_and_replaces_when_closed()
         c_new = adapter._get_client()
         assert c_new is not first_loop_client
         assert not c_new.is_closed
-        await c_new.aclose()
+        # Allow scheduled retirement of the previous loop's client to run.
+        await asyncio.sleep(0)
+        assert first_loop_client.is_closed
+        await adapter.aclose()
+        assert c_new.is_closed
 
     asyncio.run(_acquire_on_new_loop())
+
+    # Synchronous close() also shuts down the pooled client cleanly on teardown.
+    async def _open_for_sync_close():
+        return adapter._get_client()
+
+    sync_client = asyncio.run(_open_for_sync_close())
+    assert not sync_client.is_closed
+    adapter.close()
+    assert sync_client.is_closed

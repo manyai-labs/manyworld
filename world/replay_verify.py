@@ -80,6 +80,11 @@ IGNORED_EVENT_KINDS = {
     # matched a recorded call. Excluded from canonical event hashing so fuzzy
     # table checks remain inspectable while strict verify_replay fails closed.
     "replay_compatibility_fallback",
+    # Operational marker emitted when an operator invalidates uncommitted failed
+    # calls before retrying a paused tick. Kept in events as an audit trail;
+    # excluded from canonical comparison because offline replay does not re-run
+    # live retry control-plane actions.
+    "llm_retry_cleared",
 }
 OPERATIONAL_LLM_PURPOSES = {"report_narrative", "hermes_selection", "commons_selection"}
 JSON_COLUMNS = {

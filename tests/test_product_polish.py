@@ -578,6 +578,7 @@ def test_living_civ_api_enforces_communication_policy_and_truth_audit(tmp_path):
 
 
 def test_venice_profiles_override_political_model_election_intervals():
+    from arena.civilization_cli import build_founding_town_config
     from run_config import load_config
 
     for profile in ("runs/venice-multi-model.yaml", "runs/venice-deepseek-uncensored.yaml"):
@@ -585,3 +586,83 @@ def test_venice_profiles_override_political_model_election_intervals():
         assert cfg["political_model"]["house_election_interval_ticks"] == 30
         assert cfg["political_model"]["executive_election_interval_ticks"] == 60
         assert "politics" not in cfg
+
+    # CLI launch with venice-multi must preserve reduced token limits and provider concurrency.
+    cli_cfg = build_founding_town_config(
+        config_path="runs/venice-multi-model.yaml", models="venice-multi"
+    )
+    direct_cfg = load_config("runs/venice-multi-model.yaml")
+    assert cli_cfg["llm"]["decision_max_tokens"] == direct_cfg["llm"]["decision_max_tokens"]
+    assert cli_cfg["llm"]["conversation_max_tokens"] == direct_cfg["llm"]["conversation_max_tokens"]
+    for pname in ("venice", "venice_plain", "venice_reasoning"):
+        assert cli_cfg["llm"]["providers"][pname]["concurrency"] == direct_cfg["llm"]["providers"][pname]["concurrency"]
+
+
+def test_replay_reconciles_invalidated_call_spend_stats_and_ignores_retry_event(tmp_path):
+    import asyncio
+    from engine.store import Store
+    from llm.gateway import Gateway, LLMRequest
+    from llm.replay_store import compute_replay_execution_stats
+    from world.replay_verify import IGNORED_EVENT_KINDS
+
+    assert "llm_retry_cleared" in IGNORED_EVENT_KINDS
+
+    src_store, src_world, cfg, _ = _make_small_founding_world(tmp_path / "src", seed=9111)
+    dst_store = None
+    replay_gw = None
+    try:
+        tick = int(src_store.tick) + 1
+        req = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="decision",
+            system="sys", user="usr",
+        )
+        valid_key = src_world.gateway._cache_key(req, "scripted", "scripted")
+        # 1) Paid failed call on uncommitted tick, subsequently invalidated non-destructively.
+        bad_id = src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=valid_key, request_json=json.dumps({"system": "sys", "user": "usr"}),
+            response_json=json.dumps({"text": "broken {{{ not json"}),
+            in_tokens=100, out_tokens=20, cached=0, cost_usd=0.05, latency_ms=40,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        src_store.commit()
+        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 1
+        assert src_store.scalar("SELECT cache_key FROM llm_calls WHERE id=?", (bad_id,)) == f"invalidated:{bad_id}:{valid_key}"
+
+        # 2) Subsequent valid retried call on the same tick with the original cache_key.
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=valid_key, request_json=json.dumps({"system": "sys", "user": "usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=100, out_tokens=30, cached=0, cost_usd=0.02, latency_ms=35,
+            created_at="2026-12-20T00:00:01+00:00",
+        )
+        src_store.execute("UPDATE run_meta SET tick=? WHERE id=1", (tick,))
+        src_store.commit()
+        src_db_path = src_store.path
+    finally:
+        src_world.close()
+
+    # Open a replay gateway pointing at src_db_path and replay req.
+    dst_store, dst_world, _dst_cfg, _ = _make_small_founding_world(tmp_path / "dst", seed=9111)
+    replay_cfg = {**cfg, "replay": True, "replay_source_path": str(src_db_path)}
+    replay_gw = Gateway(dst_store, replay_cfg)
+    try:
+        res = asyncio.run(replay_gw.complete(req))
+        assert res.ok is True
+        assert res.parsed["reasoning"] == "ok"
+        # Replay Governor must reflect BOTH the invalidated paid attempt ($0.05) and valid retry ($0.02).
+        assert replay_gw.governor.total_spend() == pytest.approx(0.07)
+        # Replay consumption stats must account for every non-operational source row once.
+        stats = compute_replay_execution_stats(replay_gw)
+        assert stats["missing_source_calls"] == 0
+        assert stats["all_nonoperational_calls_consumed_once"] is True
+        # Replay DB llm_calls contains both rows with matching cache_keys.
+        keys = [str(r["cache_key"]) for r in dst_store.query("SELECT cache_key FROM llm_calls ORDER BY id")]
+        assert keys == [f"invalidated:{bad_id}:{valid_key}", valid_key]
+    finally:
+        if replay_gw is not None:
+            replay_gw.close()
+        dst_world.close()

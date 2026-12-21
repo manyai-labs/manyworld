@@ -26,6 +26,13 @@ function validAgentSearch(search: string): string {
   return Number.isInteger(parsed) && parsed > 0 ? `?agent=${encodeURIComponent(String(parsed))}` : "";
 }
 
+function hasHistoricalOrForkScope(search: string): boolean {
+  const params = new URLSearchParams(search);
+  const tick = (params.get("tick") || "").trim();
+  const fork = (params.get("fork") || "").trim();
+  return (Boolean(tick) && tick !== "live") || Boolean(fork);
+}
+
 function CityHost({
   panel,
   livingCivPanel,
@@ -42,9 +49,10 @@ function CityHost({
   const { runId, agentId } = useParams<{ runId?: string; agentId?: string }>();
   const location = useLocation();
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
+  const scoped = hasHistoricalOrForkScope(location.search);
   if (redirectWorld || redirectPeople) {
     if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
-    if (isLivingCiv) {
+    if (isLivingCiv && !scoped) {
       const pathAgent =
         redirectPeople && agentId && /^\d+$/.test(agentId) && Number(agentId) > 0
           ? `?agent=${encodeURIComponent(String(Number(agentId)))}`
@@ -59,7 +67,7 @@ function CityHost({
     }
   }
   const resolvedPanel = isLivingCiv && livingCivPanel ? livingCivPanel : panel;
-  if (isLivingCiv || (!redirectWorld && !redirectPeople && !resolvedPanel)) {
+  if ((isLivingCiv && !scoped) || (!redirectWorld && !redirectPeople && !resolvedPanel)) {
     return <LivingCivilizationWorkspace panel={resolvedPanel}>{children}</LivingCivilizationWorkspace>;
   }
   return <WorldWorkspace panel={panel}>{children}</WorldWorkspace>;
@@ -70,7 +78,7 @@ function OverviewRoute() {
   const location = useLocation();
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
   if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
-  if (isLivingCiv) {
+  if (isLivingCiv && !hasHistoricalOrForkScope(location.search)) {
     return (
       <Navigate
         to={`/runs/${encodeURIComponent(runId || "")}/civilization${validAgentSearch(location.search)}`}
@@ -94,7 +102,7 @@ function RecordedCityRedirect() {
   const location = useLocation();
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
   if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
-  if (isLivingCiv) {
+  if (isLivingCiv && !hasHistoricalOrForkScope(location.search)) {
     return (
       <Navigate
         to={`/runs/${encodeURIComponent(runId)}/civilization${validAgentSearch(location.search)}`}

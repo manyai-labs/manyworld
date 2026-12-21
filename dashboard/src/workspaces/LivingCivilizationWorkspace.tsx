@@ -167,6 +167,7 @@ type PulseResponse = {
 };
 
 type RunStatusResponse = {
+  run_id?: string;
   tick: number;
   status: string;
   running: boolean;
@@ -236,13 +237,17 @@ export function LivingCivilizationWorkspace({
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   });
 
+  const prevUrlAgentRef = useRef<number | null>(selectedCitizenId);
   useEffect(() => {
     const raw = searchParams.get("agent");
-    if (!raw) return;
-    const parsed = Number(raw);
-    if (Number.isInteger(parsed) && parsed > 0) {
-      setSelectedCitizenId(parsed);
+    const parsed = raw ? Number(raw) : NaN;
+    const valid = Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    if (valid !== null) {
+      setSelectedCitizenId(valid);
+    } else if (prevUrlAgentRef.current !== null) {
+      setSelectedCitizenId(null);
     }
+    prevUrlAgentRef.current = valid;
   }, [searchParams]);
 
   const closeCitizenDrawer = () => {
@@ -359,7 +364,7 @@ export function LivingCivilizationWorkspace({
     mutationFn: async () => {
       const token = operatorSession.data?.csrf_token;
       if (!token) throw new Error("Operator session token unavailable.");
-      const tickNow = runStatus.data?.tick ?? overview.data?.meta.tick ?? 0;
+      const tickNow = Math.max(runStatus.data?.tick ?? -1, overview.data?.meta.tick ?? -1, 0);
       return workspaceApi<{ branch?: { run_id?: string } }>(
         "/api/v2/operator/branches/fork",
         {
@@ -387,7 +392,7 @@ export function LivingCivilizationWorkspace({
 
   const data = overview.data;
   const pulseData = pulse.data;
-  const syncedTick = runStatus.data?.tick ?? data?.meta.tick ?? 0;
+  const syncedTick = Math.max(runStatus.data?.tick ?? -1, data?.meta.tick ?? -1, 0);
   const activePauseText = fmtPauseReason(runStatus.data?.pause_reason ?? data?.meta.pause_reason);
   const routedModels = data?.meta.routed_models || { local: "local", flash: "flash", premium: "premium" };
   const duplicateTierModels = new Set([routedModels.local, routedModels.flash, routedModels.premium]).size < 3;
@@ -505,7 +510,22 @@ export function LivingCivilizationWorkspace({
   const effectiveRunId = runId || data?.meta.run_id || "run";
   const totalCommsCount = (data?.meta.total_conversations ?? 0) + (data?.meta.total_direct_messages ?? 0);
   const listedCount = data?.stock_market.filter(s => s.status === "listed").length ?? 0;
-  const closePanel = () => navigate(`/runs/${encodeURIComponent(effectiveRunId)}/civilization`, { flushSync: true });
+  const canRetryRun =
+    !hosted &&
+    (!runStatus.data?.run_id || runStatus.data.run_id === effectiveRunId) &&
+    !runStatus.data?.running;
+  const closePanel = () => {
+    const preserved = new URLSearchParams();
+    const tickParam = (searchParams.get("tick") || "").trim();
+    const forkParam = (searchParams.get("fork") || "").trim();
+    if (tickParam && tickParam !== "live") preserved.set("tick", tickParam);
+    if (forkParam) preserved.set("fork", forkParam);
+    const qs = preserved.toString();
+    const target = qs
+      ? `/runs/${encodeURIComponent(effectiveRunId)}/world?${qs}`
+      : `/runs/${encodeURIComponent(effectiveRunId)}/civilization`;
+    navigate(target, { flushSync: true });
+  };
 
   return (
     <div className="lc-workspace" role="region" aria-label="Living Civilization Observatory">
@@ -575,8 +595,11 @@ export function LivingCivilizationWorkspace({
             <button
               type="button"
               className="lc-btn lc-btn--primary"
-              disabled={retryMutation.isPending}
-              onClick={() => retryMutation.mutate()}
+              disabled={retryMutation.isPending || !canRetryRun}
+              title={!canRetryRun ? "Retry is only available for the currently served paused run." : undefined}
+              onClick={() => {
+                if (canRetryRun) retryMutation.mutate();
+              }}
             >
               {retryMutation.isPending ? "Retrying…" : "Retry Failed & Resume"}
             </button>

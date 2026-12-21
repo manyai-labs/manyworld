@@ -256,6 +256,44 @@ class OpenAICompatAdapter(Adapter):
         self._client: Any = None
         self._client_loop: Any = None
 
+    @staticmethod
+    def _retire_client(client: Any, owner_loop: Any, current_loop: Any = None) -> None:
+        if client is None or getattr(client, "is_closed", True):
+            return
+        if owner_loop is not None and not owner_loop.is_closed() and owner_loop.is_running():
+            if owner_loop is current_loop:
+                owner_loop.create_task(client.aclose())
+            else:
+                owner_loop.call_soon_threadsafe(owner_loop.create_task, client.aclose())
+            return
+        if current_loop is not None and not current_loop.is_closed() and current_loop.is_running():
+            current_loop.create_task(client.aclose())
+            return
+        import asyncio
+        try:
+            asyncio.run(client.aclose())
+        except Exception:
+            pass
+
+    async def aclose(self) -> None:
+        client = self._client
+        self._client = None
+        self._client_loop = None
+        if client is not None and not getattr(client, "is_closed", True):
+            await client.aclose()
+
+    def close(self) -> None:
+        import asyncio
+        client = self._client
+        owner_loop = self._client_loop
+        self._client = None
+        self._client_loop = None
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        self._retire_client(client, owner_loop, running_loop)
+
     def _get_client(self):
         import asyncio
         import httpx
@@ -265,6 +303,8 @@ class OpenAICompatAdapter(Adapter):
             or self._client.is_closed
             or self._client_loop is not loop
         ):
+            old_client = self._client
+            old_loop = self._client_loop
             self._client = httpx.AsyncClient(
                 timeout=self.timeout,
                 trust_env=not _is_loopback_url(self.base_url),
@@ -274,6 +314,7 @@ class OpenAICompatAdapter(Adapter):
                 ),
             )
             self._client_loop = loop
+            self._retire_client(old_client, old_loop, loop)
         return self._client
 
     async def complete(self, model, messages, *, purpose="", context=None, max_tokens=700,

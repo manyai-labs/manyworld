@@ -115,7 +115,8 @@ test("stale Economy and Evidence pages and all dead /investigations links are re
   // /operations promotes CostPanel and hides/collapses empty Oracle/Calibration panels
   assert.ok(opsSource.indexOf("<CostPanel") < opsSource.indexOf("<OraclePanel"));
   assert.match(opsSource, /hasCalibration\s*&&\s*<CalibrationPanel/);
-  assert.match(opsSource, /<details className="city-secondary"><summary>Ask the Oracle \(no forecasts recorded\)<\/summary>/);
+  assert.match(opsSource, /<details className="city-secondary" open=\{hasOraclePredictions \|\| undefined\}>/);
+  assert.match(opsSource, /Ask the Oracle \(no forecasts recorded\)/);
 });
 
 test("organization workspace model keeps bank solvency and firm share price while dropping private fields", () => {

@@ -349,10 +349,11 @@ export function WorkspaceShell() {
     if (value) setTick(value);
   };
   const openChoice = (choice: CommandChoice) => {
+    const isUnscopedLive = tick === "live" && !observerState.fork;
     const destination = choice.route
       ? workspaceUrl(choice.route.path)
       : choice.result && runId !== null
-        ? (isLivingCiv && choice.result.kind === "agent"
+        ? (isLivingCiv && isUnscopedLive && choice.result.kind === "agent"
           ? `/runs/${encodeURIComponent(runId)}/civilization?agent=${encodeURIComponent(String(choice.result.id))}`
           : searchResultPath(runId, choice.result, activeSegment === "world" ? cityEvidenceParams(observerState) : search))
         : null;

@@ -87,7 +87,7 @@ type CitizenStandingRow = {
   rank: number;
   actor_id: number;
   display_name: string;
-  occupation: string;
+  occupation: string | null;
   alive: boolean;
   survival_days: number;
   cash_cents: number;
@@ -572,7 +572,7 @@ export function SeasonBroadcastView({
                           <td>
                             <strong>{row.display_name}</strong>
                             <div className="season-broadcast__mono">
-                              {String(row.occupation || "citizen").replaceAll("_", " ")}
+                              {row.occupation ? String(row.occupation).replaceAll("_", " ") : "—"}
                             </div>
                           </td>
                           <td>

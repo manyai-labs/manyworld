@@ -184,6 +184,7 @@ class Gateway:
         self._world_state: Any = None
         self._system_json_cache: dict[str, str] = {}
         self._key_json_cache: dict[str, str] = {}
+        self._replay_has_invalidated: Optional[bool] = None
         if self.replay:
             source = str(config.get("replay_source_path", "")).strip()
             if not source:
@@ -201,7 +202,7 @@ class Gateway:
                     require_closed=config.get("replay_source_closed") is True)
 
     def close(self) -> None:
-        """Release replay resources; safe to call repeatedly during teardown."""
+        """Release replay resources and pooled adapter clients; safe to call repeatedly."""
         replay_conn = self.replay_conn
         self.replay_conn = None
         replay_snapshot = self._replay_snapshot
@@ -213,6 +214,13 @@ class Gateway:
                 replay_conn.close()
         finally:
             self._replay_consumed_calls.close()
+            for adapter in self.adapters.values():
+                close_fn = getattr(adapter, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
 
     @contextmanager
     def replay_admission(self, name: str):
