@@ -276,22 +276,64 @@ def _phase_rank_for_purpose(purpose: str) -> int:
 
 
 def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
-    """One-time scan indexing max invalidated source call id per (tick, phase_rank)."""
+    """One-time scan indexing retry-boundary call frontier per (tick, phase_rank).
+
+    Combines both:
+    - Any ``invalidated:%`` rows in ``llm_calls`` (covers legacy DBs without
+      ``settled_max_call_id`` metadata), and
+    - Any ``llm_retry_cleared`` events carrying ``settled_max_call_id``, which
+      captures concurrent sibling successes that settled *after* a failed call
+      in the same phase before the run paused and resumed.
+    """
     cached = getattr(gateway, "_replay_invalidated_max_id_by_tick", None)
     if cached is not None:
         return cached
     index: dict[tuple[int, int], int] = {}
     if gateway.replay_conn is not None:
         placeholders = ",".join("?" for _ in REPLAY_OPERATIONAL_PURPOSES)
+        op_purposes = tuple(sorted(REPLAY_OPERATIONAL_PURPOSES))
         rows = gateway.replay_conn.execute(
             "SELECT id, tick, purpose FROM llm_calls "
             "WHERE cache_key LIKE 'invalidated:%' "
             f"AND COALESCE(purpose, '') NOT IN ({placeholders}) ORDER BY id",
-            tuple(sorted(REPLAY_OPERATIONAL_PURPOSES)),
+            op_purposes,
         ).fetchall()
         for row in rows:
             key = (int(row["tick"]), _phase_rank_for_purpose(str(row["purpose"] or "")))
             cid = int(row["id"])
+            if cid > index.get(key, 0):
+                index[key] = cid
+        try:
+            retry_events = gateway.replay_conn.execute(
+                "SELECT payload_json FROM events WHERE kind='llm_retry_cleared' ORDER BY id"
+            ).fetchall()
+        except sqlite3.Error:
+            retry_events = []
+        for ev in retry_events:
+            try:
+                payload = json.loads(ev["payload_json"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            try:
+                active_tick = int(payload.get("active_tick", 0))
+                settled_max = int(payload.get("settled_max_call_id", 0))
+            except (TypeError, ValueError):
+                continue
+            if active_tick <= 0 or settled_max <= 0:
+                continue
+            frontier_row = gateway.replay_conn.execute(
+                "SELECT id, purpose FROM llm_calls "
+                "WHERE tick=? AND id<=? "
+                f"AND COALESCE(purpose, '') NOT IN ({placeholders}) "
+                "ORDER BY id DESC LIMIT 1",
+                (active_tick, settled_max, *op_purposes),
+            ).fetchone()
+            if frontier_row is None:
+                continue
+            key = (active_tick, _phase_rank_for_purpose(str(frontier_row["purpose"] or "")))
+            cid = int(frontier_row["id"])
             if cid > index.get(key, 0):
                 index[key] = cid
     gateway._replay_invalidated_max_id_by_tick = index

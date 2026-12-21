@@ -802,6 +802,10 @@ def test_replay_retry_boundary_respects_phase_isolation(tmp_path):
 
 
 def test_living_civ_prompt_context_excludes_operational_recovery_events(tmp_path):
+    from agents.prompts import _OPERATIONAL_EVENT_KINDS
+    from world.replay_verify import IGNORED_EVENT_KINDS
+
+    assert IGNORED_EVENT_KINDS <= _OPERATIONAL_EVENT_KINDS
     store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9113)
     try:
         citizen = store.query_one("SELECT * FROM agents WHERE kind='citizen' ORDER BY id LIMIT 1")
@@ -820,5 +824,152 @@ def test_living_civ_prompt_context_excludes_operational_recovery_events(tmp_path
         assert "llm_retry_cleared" not in kinds
         assert "provider_pause" not in kinds
         assert real_ev_id in ids
+    finally:
+        world.close()
+
+
+def test_replay_settled_frontier_includes_concurrent_sibling_after_failure(tmp_path):
+    import asyncio
+    from llm.gateway import Gateway
+    from llm.replay_store import compute_replay_execution_stats
+    from llm.router import LLMRequest
+
+    src_store, src_world, cfg, _ = _make_small_founding_world(tmp_path / "src_sibling", seed=9114)
+    try:
+        tick = int(src_store.tick) + 1
+        req_fail = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="decision",
+            system="sys", user="citizen-1-usr",
+        )
+        req_sibling = LLMRequest(
+            tick=tick, agent_id=2, role="citizen", purpose="decision",
+            system="sys", user="citizen-2-sibling-usr",
+        )
+        k_fail = src_world.gateway._cache_key(req_fail, "scripted", "scripted")
+        k_sibling = src_world.gateway._cache_key(req_sibling, "scripted", "scripted")
+        # 1) Concurrent MORNING calls finish in order: $0.71 failure, then $0.10 sibling success.
+        bad_id = src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_fail, request_json=json.dumps({"system": "sys", "user": "citizen-1-usr"}),
+            response_json=json.dumps({"text": "broken morning {{{ json"}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.71, latency_ms=20,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        sib_id = src_store.insert(
+            "llm_calls", tick=tick, agent_id=2, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_sibling, request_json=json.dumps({"system": "sys", "user": "citizen-2-sibling-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"sibling ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.10, latency_ms=25,
+            created_at="2026-12-20T00:00:01+00:00",
+        )
+        src_store.commit()
+        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 1
+        # Verify settled_max_call_id recorded the sibling success id (> bad_id).
+        ev = src_store.query_one("SELECT payload_json FROM events WHERE kind='llm_retry_cleared' ORDER BY id DESC LIMIT 1")
+        assert ev is not None
+        assert json.loads(ev["payload_json"])["settled_max_call_id"] == sib_id
+
+        # 2) Retried citizen 1 succeeds at $0.05.
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_fail, request_json=json.dumps({"system": "sys", "user": "citizen-1-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"retried ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.05, latency_ms=25,
+            created_at="2026-12-20T00:00:02+00:00",
+        )
+        src_store.execute("UPDATE run_meta SET tick=? WHERE id=1", (tick,))
+        src_store.commit()
+        src_db_path = src_store.path
+    finally:
+        src_world.close()
+
+    dst_store, dst_world, _dst_cfg, _ = _make_small_founding_world(tmp_path / "dst_sibling", seed=9114)
+    replay_cfg = {
+        **cfg,
+        "replay": True,
+        "replay_source_path": str(src_db_path),
+        "budget": {**(cfg.get("budget") or {}), "cap_usd": 1.0, "oracle_reserve_usd": 0.0, "report_reserve_usd": 0.0},
+    }
+    replay_gw = Gateway(dst_store, replay_cfg)
+    try:
+        # Entering MORNING must restore BOTH the $0.71 failure AND the later $0.10 sibling
+        # before cohort selection ($0.81 -> level 2), without double-logging sibling on consume.
+        replay_gw.sync_replay_retry_boundary(tick, phase="MORNING")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.81)
+        assert replay_gw.governor.level() == 2
+
+        res_sib = asyncio.run(replay_gw.complete(req_sibling))
+        assert res_sib.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.81)
+
+        res_retried = asyncio.run(replay_gw.complete(req_fail))
+        assert res_retried.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.86)
+
+        stats = compute_replay_execution_stats(replay_gw)
+        assert stats["missing_source_calls"] == 0
+        assert stats["all_nonoperational_calls_consumed_once"] is True
+        keys = [str(r["cache_key"]) for r in dst_store.query("SELECT cache_key FROM llm_calls ORDER BY id")]
+        assert keys == [f"invalidated:{bad_id}:{k_fail}", k_sibling, k_fail]
+    finally:
+        replay_gw.close()
+        dst_world.close()
+
+
+def test_historical_citizen_standings_retains_later_promoted_staff(tmp_path):
+    from world.narrative_director import _build_citizen_standings
+
+    store, world, _cfg, _ = _make_small_founding_world(tmp_path, seed=9115)
+    try:
+        initial_standings = _build_citizen_standings(store, as_of_tick=0, committed_tick=0, reconciled=True)
+        assert initial_standings
+        cid = int(initial_standings[0]["actor_id"])
+        existing_staff = store.query_one(
+            "SELECT agency_id, region_id, place_id FROM agency_staff ORDER BY id LIMIT 1"
+        )
+        assert existing_staff is not None
+        agency_id = int(existing_staff["agency_id"])
+        region_id = int(existing_staff["region_id"])
+        place_id = int(existing_staff["place_id"])
+        # Promote the #1 citizen to permit_clerk staff on Day 5 using the canonical promotion contract.
+        store.execute("UPDATE run_meta SET tick=5 WHERE id=1")
+        store.execute("UPDATE agents SET kind='staff' WHERE id=?", (cid,))
+        store.insert(
+            "agency_staff",
+            agent_id=cid,
+            agency_id=agency_id,
+            region_id=region_id,
+            place_id=place_id,
+            role_key="permit_clerk",
+            effective_tick=5,
+            created_tick=5,
+        )
+        store.log_event(
+            5,
+            "agency_staff_succeeded",
+            {
+                "role_key": "permit_clerk",
+                "region_id": region_id,
+                "place_id": place_id,
+                "semantic_receipt": {
+                    "actor": {"type": "agency", "id": agency_id},
+                    "verb": "reassigned",
+                    "object": {"type": "agent", "id": cid},
+                    "outcome": "active",
+                },
+            },
+            phase="NIGHT_CLOSE",
+            subject_type="agent",
+            subject_id=cid,
+        )
+        store.commit()
+
+        day0_ids = [row["actor_id"] for row in _build_citizen_standings(store, as_of_tick=0, committed_tick=5, reconciled=True)]
+        day5_ids = [row["actor_id"] for row in _build_citizen_standings(store, as_of_tick=5, committed_tick=5, reconciled=True)]
+        assert cid in day0_ids
+        assert cid not in day5_ids
     finally:
         world.close()

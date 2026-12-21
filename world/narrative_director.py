@@ -920,18 +920,39 @@ def _build_citizen_standings(
     else:
         alive_filter = "alive = 1 AND arrived_tick <= ?"
         agent_params = (tick,)
-    kind_filter = " AND kind = 'citizen'" if "kind" in cols else ""
-    agent_rows = store.query(
+    all_agent_rows = store.query(
         f"SELECT id, name, {select_occ}, {select_role}, {select_kind}, arrived_tick, {select_tier} "
-        f"FROM agents WHERE {alive_filter}{kind_filter} ORDER BY id",
+        f"FROM agents WHERE {alive_filter} ORDER BY id",
         agent_params,
     )
-    if not agent_rows and kind_filter:
-        agent_rows = store.query(
-            f"SELECT id, name, {select_occ}, {select_role}, {select_kind}, arrived_tick, {select_tier} "
-            f"FROM agents WHERE {alive_filter} ORDER BY id",
-            agent_params,
-        )
+    if "kind" in cols and all_agent_rows:
+        historical_kinds: dict[int, str] | None = None
+        if (
+            _table_exists(store, "person_lifecycle")
+            and _table_exists(store, "agency_staff")
+            and _table_exists(store, "events")
+        ):
+            try:
+                from engine.person_kind_history import PersonKindHistoryError, person_kinds_at
+
+                resolved = person_kinds_at(store, tick)
+                if resolved:
+                    historical_kinds = resolved
+            except (PersonKindHistoryError, ValueError):
+                historical_kinds = None
+        agent_rows = [
+            row
+            for row in all_agent_rows
+            if (
+                historical_kinds.get(int(row["id"]), row["kind"])
+                if historical_kinds is not None
+                else row["kind"]
+            ) == "citizen"
+        ]
+        if not agent_rows:
+            agent_rows = all_agent_rows
+    else:
+        agent_rows = all_agent_rows
     if not agent_rows:
         return []
 

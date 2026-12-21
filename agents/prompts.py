@@ -48,6 +48,22 @@ from .prompt_slices import (
     render_cognition_and_civic_user_slices,
 )
 
+# Operational/control-plane event kinds excluded from agent-facing recent
+# source events so live recovery or telemetry markers never enter prompts or
+# break strict recorded replay. Kept in sync with world.replay_verify.IGNORED_EVENT_KINDS
+# without creating an upward agents -> world import.
+_OPERATIONAL_EVENT_KINDS = frozenset({
+    "report_generated", "report_failed",
+    "provider_failure", "provider_pause",
+    "participant_control_acquired", "participant_control_released",
+    "participant_action_queued", "participant_action_replaced",
+    "participant_action_executed", "participant_action_rejected", "participant_idle",
+    "external_action_queued", "external_action_stale", "external_action_rejected",
+    "replay_compatibility_fallback",
+    "llm_retry_cleared",
+})
+_OPERATIONAL_EVENT_KINDS_SORTED = tuple(sorted(_OPERATIONAL_EVENT_KINDS))
+
 
 INSTITUTIONAL_DECISION_ROLES = {
     "exchange", "gov_official", "legislator_house", "legislator_senate",
@@ -957,12 +973,10 @@ class ContextBuilder:
         ]
 
         # Recent public events usable as source_event_ids for publish_article + outlets.
-        # Exclude operational/control-plane audit markers (such as llm_retry_cleared
-        # and provider_pause) so live recovery events never leak into prompts or
-        # break strict recorded replay.
-        from world.replay_verify import IGNORED_EVENT_KINDS
-
-        excluded_kinds = tuple(sorted(IGNORED_EVENT_KINDS))
+        # Exclude operational/control-plane audit markers (kept in sync with
+        # world.replay_verify.IGNORED_EVENT_KINDS without an upward package import)
+        # so live recovery events never leak into prompts or break strict replay.
+        excluded_kinds = _OPERATIONAL_EVENT_KINDS_SORTED
         excluded_placeholders = ",".join("?" for _ in excluded_kinds)
         recent_events = [
             {"event_id": int(r["id"]), "tick": int(r["tick"]), "kind": str(r["kind"])}

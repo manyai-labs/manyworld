@@ -2197,11 +2197,23 @@ class Gateway:
                 f"AND COALESCE(cache_key, '') NOT LIKE 'invalidated:%'",
                 tuple(ids_to_invalidate),
             )
+        settled_max_call_id = int(
+            self.store.scalar(
+                "SELECT COALESCE(MAX(id), 0) FROM llm_calls WHERE tick=?",
+                (target_tick,),
+                default=0,
+            )
+            or 0
+        )
         self._tick_durable_keys.pop(target_tick, None)
         self.store.log_event(
             int(self.store.tick),
             "llm_retry_cleared",
-            {"active_tick": target_tick, "cleared_count": len(ids_to_invalidate)},
+            {
+                "active_tick": target_tick,
+                "cleared_count": len(ids_to_invalidate),
+                "settled_max_call_id": settled_max_call_id,
+            },
             importance=2.0,
         )
         self.store.commit()
