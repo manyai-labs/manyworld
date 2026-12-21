@@ -2205,6 +2205,7 @@ class Gateway:
             )
             or 0
         )
+        paused_phase = str(getattr(self.store, "next_phase", "") or "").strip().upper()
         self._tick_durable_keys.pop(target_tick, None)
         self.store.log_event(
             int(self.store.tick),
@@ -2213,6 +2214,7 @@ class Gateway:
                 "active_tick": target_tick,
                 "cleared_count": len(ids_to_invalidate),
                 "settled_max_call_id": settled_max_call_id,
+                "resume_phase": paused_phase or None,
             },
             importance=2.0,
         )

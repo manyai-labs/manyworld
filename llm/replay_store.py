@@ -323,6 +323,8 @@ def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
                 continue
             if active_tick <= 0 or settled_max <= 0:
                 continue
+            resume_phase_raw = str(payload.get("resume_phase") or "").strip().upper()
+            resume_rank = _PHASE_ORDER.get(resume_phase_raw)
             frontier_row = gateway.replay_conn.execute(
                 "SELECT id, purpose FROM llm_calls "
                 "WHERE tick=? AND id<=? "
@@ -332,7 +334,14 @@ def _load_invalidated_index(gateway: Any) -> dict[tuple[int, int], int]:
             ).fetchone()
             if frontier_row is None:
                 continue
-            key = (active_tick, _phase_rank_for_purpose(str(frontier_row["purpose"] or "")))
+            call_rank = _phase_rank_for_purpose(str(frontier_row["purpose"] or ""))
+            if resume_rank is not None and resume_rank > 0:
+                bound_rank = max(resume_rank, call_rank)
+            elif int(payload.get("cleared_count", 0) or 0) > 0:
+                bound_rank = call_rank
+            else:
+                continue
+            key = (active_tick, bound_rank)
             cid = int(frontier_row["id"])
             if cid > index.get(key, 0):
                 index[key] = cid

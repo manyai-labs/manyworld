@@ -991,3 +991,66 @@ def test_historical_citizen_standings_retains_later_promoted_staff(tmp_path):
         assert cid not in day5_ids
     finally:
         world.close()
+
+
+def test_replay_newsroom_zero_invalidation_pause_does_not_precharge_morning(tmp_path):
+    import asyncio
+    from llm.gateway import Gateway
+    from llm.replay_store import compute_replay_execution_stats
+    from llm.router import LLMRequest
+
+    src_store, src_world, cfg, _ = _make_small_founding_world(tmp_path / "src_newsroom_pause", seed=9116)
+    try:
+        tick = int(src_store.tick) + 1
+        req_morning = LLMRequest(
+            tick=tick, agent_id=1, role="citizen", purpose="decision",
+            system="sys", user="morning-only-usr",
+        )
+        k_morning = src_world.gateway._cache_key(req_morning, "scripted", "scripted")
+        # 1) MORNING succeeded at $0.81; then NEWSROOM paused on transport error with 0 newsroom rows.
+        src_store.insert(
+            "llm_calls", tick=tick, agent_id=1, role="citizen",
+            provider="scripted", model="scripted", purpose="decision",
+            cache_key=k_morning, request_json=json.dumps({"system": "sys", "user": "morning-only-usr"}),
+            response_json=json.dumps({"text": '{"reasoning":"ok","actions":[{"type":"do_nothing"}]}'}),
+            in_tokens=50, out_tokens=20, cached=0, cost_usd=0.81, latency_ms=20,
+            created_at="2026-12-20T00:00:00+00:00",
+        )
+        src_store.set_meta(active_tick=tick, next_phase="NEWSROOM", phase="NEWSROOM")
+        src_store.commit()
+        assert src_world.gateway.clear_failed_active_tick_calls(tick) == 0
+        ev = src_store.query_one("SELECT payload_json FROM events WHERE kind='llm_retry_cleared' ORDER BY id DESC LIMIT 1")
+        assert ev is not None
+        assert json.loads(ev["payload_json"])["resume_phase"] == "NEWSROOM"
+        src_store.execute("UPDATE run_meta SET tick=?, active_tick=NULL, next_phase='NIGHT_CLOSE' WHERE id=1", (tick,))
+        src_store.commit()
+        src_db_path = src_store.path
+    finally:
+        src_world.close()
+
+    dst_store, dst_world, _dst_cfg, _ = _make_small_founding_world(tmp_path / "dst_newsroom_pause", seed=9116)
+    replay_cfg = {
+        **cfg,
+        "replay": True,
+        "replay_source_path": str(src_db_path),
+        "budget": {**(cfg.get("budget") or {}), "cap_usd": 1.0, "oracle_reserve_usd": 0.0, "report_reserve_usd": 0.0},
+    }
+    replay_gw = Gateway(dst_store, replay_cfg)
+    try:
+        # Entering MORNING must NOT pre-charge the completed morning call from a NEWSROOM retry.
+        replay_gw.sync_replay_retry_boundary(tick, phase="MORNING")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.0)
+        assert replay_gw.governor.level() == 0
+
+        res = asyncio.run(replay_gw.complete(req_morning))
+        assert res.ok is True
+        assert replay_gw.governor.total_spend() == pytest.approx(0.81)
+
+        replay_gw.sync_replay_retry_boundary(tick, phase="NEWSROOM")
+        assert replay_gw.governor.total_spend() == pytest.approx(0.81)
+        stats = compute_replay_execution_stats(replay_gw)
+        assert stats["missing_source_calls"] == 0
+        assert stats["all_nonoperational_calls_consumed_once"] is True
+    finally:
+        replay_gw.close()
+        dst_world.close()
