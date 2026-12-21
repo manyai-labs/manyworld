@@ -381,6 +381,7 @@ export function MultiverseDiffWorkspace() {
         q.set("diffTick", compareTickParam);
         q.set("tick", diffData ? String(diffData.compare_tick) : compareTickParam);
       } else if (diffData) {
+        q.set("diffTick", String(diffData.compare_tick));
         q.set("tick", String(diffData.compare_tick));
       } else if (observerState.tick !== "live") {
         q.set("tick", observerState.tick);
