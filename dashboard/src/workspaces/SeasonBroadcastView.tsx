@@ -182,10 +182,6 @@ export function SeasonBroadcastView({
   const dossier = data?.dossier;
   const leaderboard = (data?.leaderboard || []) as LeaderboardRow[];
   const citizenStandings = (data?.citizen_standings || []) as CitizenStandingRow[];
-  const citizenCurrencies = Array.from(
-    new Set(citizenStandings.map((r) => String(r.currency_code || worldCurrency || "USD")).filter(Boolean)),
-  );
-  const multiCurrencyStandings = citizenCurrencies.length > 1;
   const pressDispatches = (data?.press_dispatches || []) as PressDispatchRow[];
   const banks = (weather?.banks || []) as BankWeather[];
   const stories = (dossier?.stories || []) as DossierStory[];
@@ -202,6 +198,14 @@ export function SeasonBroadcastView({
   );
   const worldCurrency = worldCurrencies.size === 1 ? [...worldCurrencies][0] : null;
   const multiCurrency = worldCurrencies.size > 1;
+  const citizenCurrencies = Array.from(
+    new Set(
+      citizenStandings
+        .map((r) => String(r.currency_code || worldCurrency || "").toUpperCase())
+        .filter(Boolean),
+    ),
+  );
+  const multiCurrencyStandings = citizenCurrencies.length > 1;
   const countdown = formatUnsealingCountdown(season);
   const weatherSummary = summarizeMacroWeather(weather);
   const macroMetrics = formatMacroMetrics(weather?.metrics, worldCurrency, { multiCurrency });

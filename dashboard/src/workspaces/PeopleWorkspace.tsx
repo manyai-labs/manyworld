@@ -437,7 +437,7 @@ export function PeopleWorkspace() {
     project?: string | null;
     organization?: string | null;
   }) => {
-    if (isLivingCiv) {
+    if (isLivingCiv && observerState.tick === "live" && !observerState.fork && place == null && !project && !organization) {
       return `/runs/${encodeURIComponent(runId)}/civilization${agent != null ? `?agent=${encodeURIComponent(String(agent))}` : ""}`;
     }
     const params = commonObserverParamsFromState(observerState);
