@@ -24,9 +24,9 @@ type ModelTierRow = {
   citizens_total: number;
   citizens_living: number;
   survival_rate: number;
-  avg_cash_cents: number;
-  avg_net_worth_cents: number;
-  median_net_worth_cents: number;
+  avg_cash_cents: number | null;
+  avg_net_worth_cents: number | null;
+  median_net_worth_cents: number | null;
   firms_founded: number;
   degrees_earned: number;
   court_wins: number;
@@ -477,7 +477,7 @@ export function LivingCivilizationWorkspace({
   const displayedCitizens = showAllCitizens ? filteredCitizens : filteredCitizens.slice(0, 40);
 
   const maxCohortWealth = useMemo(
-    () => Math.max(1, ...(data?.model_iq_leaderboard || []).map(r => r.avg_net_worth_cents)),
+    () => Math.max(1, ...(data?.model_iq_leaderboard || []).map(r => r.avg_net_worth_cents ?? 0)),
     [data?.model_iq_leaderboard],
   );
   const maxCohortDegrees = useMemo(
@@ -942,7 +942,9 @@ export function LivingCivilizationWorkspace({
                   </h3>
                   <div className="lc-iq-grid">
                     {(data?.model_iq_leaderboard || []).map(row => {
-                      const wealthPct = Math.round((row.avg_net_worth_cents / maxCohortWealth) * 100);
+                      const wealthPct = row.avg_net_worth_cents != null
+                        ? Math.round((row.avg_net_worth_cents / maxCohortWealth) * 100)
+                        : 0;
                       const degPct = Math.round((row.degrees_earned / maxCohortDegrees) * 100);
                       const barCol = tierColorDot(row.tier);
                       return (

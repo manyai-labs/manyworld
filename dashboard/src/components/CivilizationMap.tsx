@@ -82,7 +82,7 @@ export type CivCitizen = {
   region_id: number;
   city_name: string;
   model_tier: "local" | "flash" | "premium";
-  net_worth_cents: number;
+  net_worth_cents?: number | null;
   employer_id?: number | null;
   employer_name: string | null;
   degrees: string[];

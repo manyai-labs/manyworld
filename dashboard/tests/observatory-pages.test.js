@@ -188,6 +188,9 @@ test("MW-61 UI polish: counterfactual studio route, consistent tab casing, and r
   const livingCivCss = readFileSync(
     new URL("../src/workspaces/living-civilization.css", import.meta.url), "utf8",
   );
+  const bioDrawerSource = readFileSync(
+    new URL("../src/components/CitizenBiographyDrawer.tsx", import.meta.url), "utf8",
+  );
 
   assert.match(
     worldOSAppSource,
@@ -196,6 +199,10 @@ test("MW-61 UI polish: counterfactual studio route, consistent tab casing, and r
   assert.match(marketsSource, /"Orders"[\s\S]*"Trades"[\s\S]*"FX"/);
   assert.match(politicsSource, /"Legislation"[\s\S]*"Lobbying"[\s\S]*"Legal"/);
   assert.match(livingCivCss, /\.lc-table th\.lc-num[\s\S]*?text-align:\s*right;/);
+  assert.match(bioDrawerSource, /\{bio\.finances && \(/);
+  assert.match(bioDrawerSource, /\{bio\.life_plan !== undefined && \(/);
+  assert.match(bioDrawerSource, /\(bio\.portfolio\?\.length \?\? 0\) > 0/);
+  assert.match(bioDrawerSource, /bio\.employment\.wage_cents != null/);
 });
 
 test("season broadcast normalizer preserves citizen_standings and press_dispatches with safe empty defaults", () => {
