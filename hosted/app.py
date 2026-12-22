@@ -401,6 +401,7 @@ _SAFE_WORLD_PATHS = tuple(
         r"/api/v2/civic/(?:summary|cases)\Z",
         r"/api/v2/city/(?:activity|conversations|news)\Z",
         r"/api/v2/communications/(?:summary|threads|unsealing|messages/[0-9]{1,18})\Z",
+        r"/api/v2/civilization/(?:overview|pulse|citizen/[0-9]{1,18})\Z",
         r"/api/v2/season/(?:broadcast|dossier)\Z",
         r"/api/v2/causal/(?:[0-9]{1,18}|[a-z_]+/[0-9]{1,18})\Z",
         r"/api/v2/entities/[a-z_]+/[0-9]{1,18}\Z",
@@ -423,6 +424,7 @@ _SAFE_SPECTATOR_PATHS = tuple(
         r"/api/v2/(?:world-map|snapshot)\Z",
         r"/api/v2/city/(?:activity|news)\Z",
         r"/api/v2/communications/(?:summary|unsealing)\Z",
+        r"/api/v2/civilization/(?:overview|pulse)\Z",
         r"/api/v2/season/(?:broadcast|dossier)\Z",
         r"/api/v2/causal/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/workspaces/world\Z",
@@ -1802,6 +1804,10 @@ def create_hosted_app(
         if upstream_path is None:
             raise _generic_error(404, "not_found")
         query_items = list(request.query_params.multi_items())
+        if upstream_path.startswith("/api/v2/civilization/"):
+            for key, _val in query_items:
+                if key.lower() == "truth":
+                    raise _generic_error(403, "hosted_truth_forbidden")
         # Hosted agent reads always select the bounded page contract, including
         # callers using the historical URL without query parameters.
         if upstream_path == "/api/agents" and "limit" not in request.query_params:

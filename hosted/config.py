@@ -549,26 +549,25 @@ def load_hosted_config(path: str | Path, *, environ: Mapping[str, str] | None = 
             spec_map,
             {
                 "enabled",
+                "enabled_env",
                 "tenant_id",
+                "tenant_id_env",
                 "run_id",
+                "run_id_env",
                 "season_title",
+                "season_title_env",
                 "rate_limit_per_minute",
+                "rate_limit_per_minute_env",
                 "global_rate_limit_per_minute",
+                "global_rate_limit_per_minute_env",
                 "cache_max_age_seconds",
+                "cache_max_age_seconds_env",
                 "max_external_agents_per_season",
+                "max_external_agents_per_season_env",
             },
             label="spectator config",
         )
-        spectator_cfg = HostedSpectatorConfig(
-            enabled=_boolean(spec_map.get("enabled", False), label="spectator enabled"),
-            tenant_id=(str(spec_map["tenant_id"]).strip() if spec_map.get("tenant_id") is not None else None),
-            run_id=(str(spec_map["run_id"]).strip() if spec_map.get("run_id") is not None else None),
-            season_title=str(spec_map.get("season_title", "AgentsCity Live Season")),
-            rate_limit_per_minute=spec_map.get("rate_limit_per_minute", 120),
-            global_rate_limit_per_minute=spec_map.get("global_rate_limit_per_minute", 1_200),
-            cache_max_age_seconds=spec_map.get("cache_max_age_seconds", 10),
-            max_external_agents_per_season=spec_map.get("max_external_agents_per_season"),
-        )
+        spectator_cfg = _parse_spectator_config(spec_map, environment)
     return HostedConfig(
         enabled=enabled,
         database=HostedDatabaseConfig(
@@ -739,6 +738,167 @@ def create_auth_service(config: HostedConfig, *, catalog: Any = None):
     )
 
 
+def _optional_env_value(
+    mapping: Mapping[str, str], env_name_raw: Any, *, label: str
+) -> str | None:
+    name = _env_name(env_name_raw, label=label)
+    raw = mapping.get(name)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError(f"{label} environment value must be a string")
+    stripped = raw.strip()
+    return stripped or None
+
+
+def _parse_optional_env_bool(value: str | None, *, default: bool, label: str) -> bool:
+    if value is None:
+        return default
+    lowered = value.lower()
+    if lowered in {"1", "true", "yes"}:
+        return True
+    if lowered in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"{label} must be a boolean (true/false/1/0/yes/no)")
+
+
+def _parse_optional_env_int(
+    value: str | None, *, default: int | None, label: str
+) -> int | None:
+    if value is None:
+        return default
+    if re.fullmatch(r"[+-]?[0-9]+", value) is None:
+        raise ValueError(f"{label} must be an integer")
+    return int(value)
+
+
+def _parse_spectator_config(
+    spec_map: Mapping[str, Any], environment: Mapping[str, str]
+) -> HostedSpectatorConfig:
+    for field_name in (
+        "enabled",
+        "tenant_id",
+        "run_id",
+        "season_title",
+        "rate_limit_per_minute",
+        "global_rate_limit_per_minute",
+        "cache_max_age_seconds",
+        "max_external_agents_per_season",
+    ):
+        env_key = f"{field_name}_env"
+        if field_name in spec_map and env_key in spec_map:
+            raise ValueError(
+                f"spectator config cannot specify both {field_name} and {env_key}"
+            )
+
+    if "enabled_env" in spec_map:
+        enabled = _parse_optional_env_bool(
+            _optional_env_value(
+                environment, spec_map["enabled_env"], label="spectator enabled_env"
+            ),
+            default=False,
+            label="spectator enabled",
+        )
+    else:
+        enabled = _boolean(spec_map.get("enabled", False), label="spectator enabled")
+
+    if "tenant_id_env" in spec_map:
+        tenant_id = _optional_env_value(
+            environment, spec_map["tenant_id_env"], label="spectator tenant_id_env"
+        )
+    elif spec_map.get("tenant_id") is not None:
+        tenant_id = str(spec_map["tenant_id"]).strip() or None
+    else:
+        tenant_id = None
+
+    if "run_id_env" in spec_map:
+        run_id = _optional_env_value(
+            environment, spec_map["run_id_env"], label="spectator run_id_env"
+        )
+    elif spec_map.get("run_id") is not None:
+        run_id = str(spec_map["run_id"]).strip() or None
+    else:
+        run_id = None
+
+    if "season_title_env" in spec_map:
+        season_title = (
+            _optional_env_value(
+                environment,
+                spec_map["season_title_env"],
+                label="spectator season_title_env",
+            )
+            or "AgentsCity Live Season"
+        )
+    else:
+        season_title = str(spec_map.get("season_title", "AgentsCity Live Season"))
+
+    if "rate_limit_per_minute_env" in spec_map:
+        rate_limit = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["rate_limit_per_minute_env"],
+                label="spectator rate_limit_per_minute_env",
+            ),
+            default=120,
+            label="spectator rate_limit_per_minute",
+        )
+        assert rate_limit is not None
+    else:
+        rate_limit = spec_map.get("rate_limit_per_minute", 120)
+
+    if "global_rate_limit_per_minute_env" in spec_map:
+        global_rate_limit = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["global_rate_limit_per_minute_env"],
+                label="spectator global_rate_limit_per_minute_env",
+            ),
+            default=1_200,
+            label="spectator global_rate_limit_per_minute",
+        )
+        assert global_rate_limit is not None
+    else:
+        global_rate_limit = spec_map.get("global_rate_limit_per_minute", 1_200)
+
+    if "cache_max_age_seconds_env" in spec_map:
+        cache_max_age = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["cache_max_age_seconds_env"],
+                label="spectator cache_max_age_seconds_env",
+            ),
+            default=10,
+            label="spectator cache_max_age_seconds",
+        )
+        assert cache_max_age is not None
+    else:
+        cache_max_age = spec_map.get("cache_max_age_seconds", 10)
+
+    if "max_external_agents_per_season_env" in spec_map:
+        max_external_agents = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["max_external_agents_per_season_env"],
+                label="spectator max_external_agents_per_season_env",
+            ),
+            default=None,
+            label="spectator max_external_agents_per_season",
+        )
+    else:
+        max_external_agents = spec_map.get("max_external_agents_per_season")
+
+    return HostedSpectatorConfig(
+        enabled=enabled,
+        tenant_id=tenant_id,
+        run_id=run_id,
+        season_title=season_title,
+        rate_limit_per_minute=rate_limit,
+        global_rate_limit_per_minute=global_rate_limit,
+        cache_max_age_seconds=cache_max_age,
+        max_external_agents_per_season=max_external_agents,
+    )
+
+
 def default_hosted_profiles() -> dict[str, Path]:
     """Return the bounded, free-by-default server-owned profile allowlist."""
 
@@ -749,6 +909,8 @@ def default_hosted_profiles() -> dict[str, Path]:
         "r21-real-us": root / "runs" / "r21-real-us.yaml",
         "world-os-external": root / "runs" / "world-os-external.yaml",
         "agentscity-rehearsal-14d": root / "runs" / "agentscity-rehearsal-14d.yaml",
+        "founding-town": root / "runs" / "founding-town.yaml",
+        "founding-town-s30": root / "runs" / "founding-town-s30.yaml",
     }
 
 

@@ -178,6 +178,33 @@ test("markets workspace model preserves firm_name on equity orders", () => {
   assert.equal(model.orders[0].firm_name, "Food Co 1");
 });
 
+test("MW-61 UI polish: counterfactual studio route, consistent tab casing, and right-aligned table headers", () => {
+  const marketsSource = readFileSync(
+    new URL("../src/workspaces/MarketsWorkspace.tsx", import.meta.url), "utf8",
+  );
+  const politicsSource = readFileSync(
+    new URL("../src/workspaces/PoliticsLawWorkspace.tsx", import.meta.url), "utf8",
+  );
+  const livingCivCss = readFileSync(
+    new URL("../src/workspaces/living-civilization.css", import.meta.url), "utf8",
+  );
+  const bioDrawerSource = readFileSync(
+    new URL("../src/components/CitizenBiographyDrawer.tsx", import.meta.url), "utf8",
+  );
+
+  assert.match(
+    worldOSAppSource,
+    /path="counterfactual-studio" element=\{<CityHost panel="Counterfactual Studio"><CounterfactualStudioWorkspace \/><\/CityHost>\}/,
+  );
+  assert.match(marketsSource, /"Orders"[\s\S]*"Trades"[\s\S]*"FX"/);
+  assert.match(politicsSource, /"Legislation"[\s\S]*"Lobbying"[\s\S]*"Legal"/);
+  assert.match(livingCivCss, /\.lc-table th\.lc-num[\s\S]*?text-align:\s*right;/);
+  assert.match(bioDrawerSource, /\{bio\.finances && \(/);
+  assert.match(bioDrawerSource, /\{bio\.life_plan !== undefined && \(/);
+  assert.match(bioDrawerSource, /\(bio\.portfolio\?\.length \?\? 0\) > 0/);
+  assert.match(bioDrawerSource, /bio\.employment\.wage_cents != null/);
+});
+
 test("season broadcast normalizer preserves citizen_standings and press_dispatches with safe empty defaults", () => {
   const minimal = normalizeSeasonBroadcast({ season: { tick: 5 } });
   assert.deepEqual(minimal?.citizen_standings, []);

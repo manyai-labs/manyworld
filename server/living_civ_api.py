@@ -17,10 +17,11 @@ import re
 import statistics
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from communications.policy import AccessBasis, CommunicationPolicy, Principal
 from communications.projections import public_communication_summary
+from engine.event_visibility import public_reportable_event_kinds
 from engine.store import load_json
 from server.projections.envelope import lineage, ordinary_principal_for_store
 
@@ -1136,6 +1137,7 @@ def build_citizen_biography(
     *,
     principal: Principal | None = None,
     truth_audit=None,
+    allowed_event_kinds: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     store = world.store
     if agent_id < 1 or agent_id > 9_223_372_036_854_775_807:
@@ -1291,6 +1293,23 @@ def build_citizen_biography(
             is not None
         )
 
+    if allowed_event_kinds is None:
+        event_rows = store.query(
+            "SELECT id, tick, phase, kind, payload_json FROM events "
+            "WHERE subject_type='agent' AND subject_id=? ORDER BY id DESC LIMIT 20",
+            (aid,),
+        )
+    elif allowed_event_kinds:
+        sorted_kinds = sorted(allowed_event_kinds)
+        placeholders = ",".join("?" for _ in sorted_kinds)
+        event_rows = store.query(
+            "SELECT id, tick, phase, kind, payload_json FROM events "
+            f"WHERE subject_type='agent' AND subject_id=? AND kind IN ({placeholders}) "
+            "ORDER BY id DESC LIMIT 20",
+            (aid, *sorted_kinds),
+        )
+    else:
+        event_rows = []
     recent_events = [
         {
             "id": int(r["id"]),
@@ -1299,11 +1318,7 @@ def build_citizen_biography(
             "kind": str(r["kind"]),
             "payload": load_json(r["payload_json"], {}),
         }
-        for r in store.query(
-            "SELECT id, tick, phase, kind, payload_json FROM events "
-            "WHERE subject_type='agent' AND subject_id=? ORDER BY id DESC LIMIT 20",
-            (aid,),
-        )
+        for r in event_rows
     ]
 
     news_mentions: list[dict[str, Any]] = []
@@ -1669,6 +1684,230 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
         )
         return build_civilization_pulse(
             world, principal=comm_principal, truth_audit=comm_audit
+        )
+
+    app.include_router(router)
+
+
+_PRIVATE_HOSTED_OVERVIEW_META_KEYS = frozenset({
+    "pause_reason",
+    "presets",
+    "total_spend_usd",
+})
+
+_PRIVATE_HOSTED_CITIZEN_KEYS = frozenset({
+    "career_goal",
+    "cash_cents",
+    "has_life_plan",
+    "net_worth_cents",
+    "savings_cents",
+    "stock_value_cents",
+})
+
+
+def _sanitize_hosted_overview(
+    payload: dict[str, Any],
+    *,
+    bankrupt_firm_ids: frozenset[int] = frozenset(),
+    active_enrollment_agents: frozenset[int] = frozenset(),
+) -> dict[str, Any]:
+    """Strip private citizen/firm balances, LifePlans, and operator metadata for hosted readers."""
+    clean = dict(payload)
+    meta = dict(clean.get("meta") or {})
+    for key in _PRIVATE_HOSTED_OVERVIEW_META_KEYS:
+        meta.pop(key, None)
+    clean["meta"] = meta
+
+    sanitized_citizens: list[dict[str, Any]] = []
+    for raw_citizen in clean.get("citizens") or []:
+        if not isinstance(raw_citizen, dict):
+            continue
+        citizen = {
+            k: v
+            for k, v in raw_citizen.items()
+            if k not in _PRIVATE_HOSTED_CITIZEN_KEYS
+        }
+        # Re-derive activity from public predicates without the private cash_cents < 5000
+        # threshold when a healthy citizen is not employed by a bankrupt firm.
+        if citizen.get("activity_state") == "distressed" and citizen.get("health") == "healthy":
+            emp_id = citizen.get("employer_id")
+            if emp_id is None or int(emp_id) not in bankrupt_firm_ids:
+                if int(citizen["id"]) in active_enrollment_agents:
+                    citizen["activity_state"] = "studying"
+                elif citizen.get("is_legislator"):
+                    citizen["activity_state"] = "governing"
+                elif int(citizen.get("firms_founded") or 0) > 0:
+                    citizen["activity_state"] = "founder"
+                elif emp_id is not None:
+                    citizen["activity_state"] = "working"
+                else:
+                    citizen["activity_state"] = "commons"
+        sanitized_citizens.append(citizen)
+    clean["citizens"] = sanitized_citizens
+
+    sanitized_stock_market: list[dict[str, Any]] = []
+    for raw_firm in clean.get("stock_market") or []:
+        if not isinstance(raw_firm, dict):
+            continue
+        firm = dict(raw_firm)
+        # Firm cash accounts remain behind the issuer disclosure boundary in hosted mode.
+        firm.pop("cash_cents", None)
+        sanitized_stock_market.append(firm)
+    clean["stock_market"] = sanitized_stock_market
+
+    sanitized_leaderboard: list[dict[str, Any]] = []
+    for raw_tier in clean.get("model_iq_leaderboard") or []:
+        if not isinstance(raw_tier, dict):
+            continue
+        tier_row = dict(raw_tier)
+        # Enforce k-anonymity (k >= 3) on per-tier wealth aggregates so a small
+        # tier cannot reveal an individual citizen's private balance.
+        if int(tier_row.get("citizens_living") or 0) < 3:
+            tier_row["avg_cash_cents"] = None
+            tier_row["avg_net_worth_cents"] = None
+            tier_row["median_net_worth_cents"] = None
+        sanitized_leaderboard.append(tier_row)
+    clean["model_iq_leaderboard"] = sanitized_leaderboard
+    return clean
+
+
+def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip operator-only court rationales and duplicate holding/transcript projections."""
+    clean = dict(payload)
+    sanitized_trials: list[dict[str, Any]] = []
+    for raw_trial in clean.get("trials") or []:
+        if not isinstance(raw_trial, dict):
+            continue
+        trial = dict(raw_trial)
+        trial.pop("rationale_summary", None)
+        trial["transcript"] = []
+        sanitized_trials.append(trial)
+    clean["trials"] = sanitized_trials
+
+    sanitized_precedents: list[dict[str, Any]] = []
+    for raw_precedent in clean.get("precedents") or []:
+        if not isinstance(raw_precedent, dict):
+            continue
+        precedent = dict(raw_precedent)
+        precedent.pop("holding_summary", None)
+        sanitized_precedents.append(precedent)
+    clean["precedents"] = sanitized_precedents
+    return clean
+
+
+def _sanitize_hosted_citizen_biography(
+    payload: dict[str, Any], *, allowed_event_kinds: frozenset[str]
+) -> dict[str, Any]:
+    """Strip private finances, portfolios, LifePlans, wages, and raw event payloads."""
+    clean = dict(payload)
+    for key in ("finances", "portfolio", "life_plan"):
+        clean.pop(key, None)
+
+    employment = clean.get("employment")
+    if isinstance(employment, dict):
+        sanitized_emp = dict(employment)
+        sanitized_emp.pop("wage_cents", None)
+        clean["employment"] = sanitized_emp
+
+    sanitized_matters: list[dict[str, Any]] = []
+    for raw_matter in clean.get("court_matters") or []:
+        if not isinstance(raw_matter, dict):
+            continue
+        matter = dict(raw_matter)
+        matter.pop("rationale_summary", None)
+        sanitized_matters.append(matter)
+    clean["court_matters"] = sanitized_matters
+
+    sanitized_events: list[dict[str, Any]] = []
+    for raw_event in clean.get("recent_events") or []:
+        if not isinstance(raw_event, dict):
+            continue
+        kind = str(raw_event.get("kind") or "")
+        if kind not in allowed_event_kinds:
+            continue
+        sanitized_events.append({
+            "id": int(raw_event["id"]),
+            "tick": int(raw_event["tick"]),
+            "phase": str(raw_event.get("phase") or ""),
+            "kind": kind,
+        })
+    clean["recent_events"] = sanitized_events
+    return clean
+
+
+def install_hosted_living_civ_routes(app, world) -> None:
+    """Install privacy-filtered Living Civilization endpoints for hosted workers.
+
+    Installed explicitly by the hosted worker and supervisor wrappers rather than
+    raw ``create_app(..., hosted_safe=True)`` so standalone hosted-safe apps
+    continue to fail closed. All endpoints reject ``truth`` queries, enforce
+    ordinary ``CommunicationPolicy`` access (never ``operator_truth``), never
+    query ``memories``, and strip private finances, portfolios, and LifePlans.
+    """
+    router = APIRouter(prefix="/api/v2/civilization", tags=["living-civilization-hosted"])
+
+    def _ordinary_comm_principal(request: Request) -> Principal:
+        for key in request.query_params.keys():
+            if key.lower() == "truth":
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "hosted_truth_forbidden"},
+                )
+        store = world.store
+        return ordinary_principal_for_store(
+            store, getattr(world, "config", None), as_of_tick=int(store.tick)
+        )
+
+    @router.get("/overview")
+    async def hosted_civilization_overview(request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        raw = build_civilization_overview(
+            world, principal=comm_principal, truth_audit=None
+        )
+        bankrupt_firm_ids = frozenset(
+            int(row["id"])
+            for row in world.store.query("SELECT id FROM firms WHERE status='bankrupt'")
+        )
+        active_enrollment_agents = (
+            frozenset(
+                int(row["student_id"])
+                for row in world.store.query(
+                    "SELECT DISTINCT student_id FROM education_enrollments WHERE status='active'"
+                )
+            )
+            if _has_table(world.store, "education_enrollments")
+            else frozenset()
+        )
+        return _sanitize_hosted_overview(
+            raw,
+            bankrupt_firm_ids=bankrupt_firm_ids,
+            active_enrollment_agents=active_enrollment_agents,
+        )
+
+    @router.get("/pulse")
+    async def hosted_civilization_pulse(request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        raw = build_civilization_pulse(
+            world, principal=comm_principal, truth_audit=None
+        )
+        return _sanitize_hosted_pulse(raw)
+
+    @router.get("/citizen/{agent_id}")
+    async def hosted_civilization_citizen_biography(agent_id: int, request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        allowed_event_kinds = public_reportable_event_kinds(
+            semantics_version=int(world.economy.engine_semantics_version),
+            config=getattr(world, "config", None),
+        )
+        raw = build_citizen_biography(
+            world,
+            agent_id,
+            principal=comm_principal,
+            truth_audit=None,
+            allowed_event_kinds=allowed_event_kinds,
+        )
+        return _sanitize_hosted_citizen_biography(
+            raw, allowed_event_kinds=allowed_event_kinds
         )
 
     app.include_router(router)

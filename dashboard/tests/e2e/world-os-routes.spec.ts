@@ -417,9 +417,9 @@ test("deep-dive menus expose every view and participate in browser history", asy
 
   await page.goto("/runs/run-demo/markets?fork=fork-1&tick=3");
   const marketMenu = page.getByRole("group", { name: "Market evidence view" });
-  const orders = marketMenu.getByRole("button", { name: "orders", exact: true });
-  const trades = marketMenu.getByRole("button", { name: "trades", exact: true });
-  const fx = marketMenu.getByRole("button", { name: "fx", exact: true });
+  const orders = marketMenu.getByRole("button", { name: "Orders", exact: true });
+  const trades = marketMenu.getByRole("button", { name: "Trades", exact: true });
+  const fx = marketMenu.getByRole("button", { name: "FX", exact: true });
   const circuits = marketMenu.getByRole("button", { name: "Circuit breakers", exact: true });
   await expect(orders).toHaveAttribute("aria-pressed", "true");
   await trades.click();
@@ -442,10 +442,10 @@ test("deep-dive menus expose every view and participate in browser history", asy
   await page.goto("/runs/run-demo/politics-law?fork=fork-1&tick=3");
   const institutionalMenu = page.getByRole("group", { name: "Institutional evidence view" });
   for (const [buttonName, view, heading] of [
-    ["lobbying", "lobbying", "Lobbying"],
-    ["legal", "legal", "Contracts"],
+    ["Lobbying", "lobbying", "Lobbying"],
+    ["Legal", "legal", "Contracts"],
     ["M&A", "mergers", "Mergers & acquisitions"],
-    ["legislation", null, "Bills"],
+    ["Legislation", null, "Bills"],
   ] as const) {
     const button = institutionalMenu.getByRole("button", { name: buttonName, exact: true });
     await button.click();

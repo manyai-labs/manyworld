@@ -34,3 +34,12 @@ runtime:
     max_tenant_bytes: 53687091200
     compress_payloads: true
     durable_writes: true
+spectator:
+  enabled_env: AGENT_ECONOMY_SPECTATOR_ENABLED
+  tenant_id_env: AGENT_ECONOMY_SPECTATOR_TENANT_ID
+  run_id_env: AGENT_ECONOMY_SPECTATOR_RUN_ID
+  season_title_env: AGENT_ECONOMY_SPECTATOR_SEASON_TITLE
+  rate_limit_per_minute_env: AGENT_ECONOMY_SPECTATOR_RATE_LIMIT_PER_MINUTE
+  global_rate_limit_per_minute_env: AGENT_ECONOMY_SPECTATOR_GLOBAL_RATE_LIMIT_PER_MINUTE
+  cache_max_age_seconds_env: AGENT_ECONOMY_SPECTATOR_CACHE_MAX_AGE_SECONDS
+  max_external_agents_per_season_env: AGENT_ECONOMY_SPECTATOR_MAX_EXTERNAL_AGENTS_PER_SEASON

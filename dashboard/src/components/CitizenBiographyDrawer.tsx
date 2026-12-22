@@ -21,21 +21,21 @@ type CitizenBioResponse = {
     died_tick: number | null;
     current_place_name?: string | null;
   };
-  finances: {
+  finances?: {
     cash_cents: number;
     savings_cents: number;
     stock_value_cents: number;
     net_worth_cents: number;
   };
-  portfolio: Array<{ firm_id: number; firm_name: string; qty: number; value_cents: number | null; priced?: boolean }>;
-  employment: { firm_id: number; firm_name: string; sector: string; wage_cents: number } | null;
+  portfolio?: Array<{ firm_id: number; firm_name: string; qty: number; value_cents: number | null; priced?: boolean }>;
+  employment: { firm_id: number; firm_name: string; sector: string; wage_cents?: number } | null;
   founded_firms: Array<{ id: number; name: string; sector: string; status: string }>;
   education: {
     degrees: Array<{ curriculum_key: string; awarded_tick: number; school_key: string }>;
     enrollments: Array<{ curriculum_key: string; status: string; completed_minutes: number; required_minutes: number }>;
   };
   household: Array<{ agent_id: number; name: string; age: number; role: string }>;
-  life_plan: {
+  life_plan?: {
     career_goal: string;
     education_target_major: string | null;
     civic_priority: string;
@@ -47,7 +47,7 @@ type CitizenBioResponse = {
     updated_tick: number;
     plan?: { notes?: string };
   } | null;
-  court_matters: Array<{ id: number; claim_type: string; status: string; outcome: string | null; rationale_summary: string | null }>;
+  court_matters: Array<{ id: number; claim_type: string; status: string; outcome: string | null; rationale_summary?: string | null }>;
   legislator: { chamber: string; seat_number: number; party_name: string } | null;
   promises: Array<{ id: number; target_rule: string; direction: string; summary: string; status: string; promised_tick: number }>;
   recent_events: Array<{ id: number; tick: number; phase: string; kind: string }>;
@@ -65,7 +65,8 @@ type CitizenBioResponse = {
   news_mentions: Array<{ id: number; tick: number; outlet_name: string; headline: string }>;
 };
 
-function fmtMoney(cents: number): string {
+function fmtMoney(cents: number | null | undefined): string {
+  if (cents == null || !Number.isFinite(cents)) return "—";
   return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
@@ -169,28 +170,30 @@ export function CitizenBiographyDrawer({
           {query.isError && <p className="lc-empty" role="alert">Could not load citizen biography.</p>}
           {bio && (
             <>
-              {/* Balance Sheet */}
-              <div>
-                <h3 className="lc-section-title">Balance Sheet</h3>
-                <div className="lc-bio-grid">
-                  <div className="lc-kpi">
-                    <span className="lc-kpi-label">Net Worth</span>
-                    <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.net_worth_cents)}</span>
-                  </div>
-                  <div className="lc-kpi">
-                    <span className="lc-kpi-label">Checking Cash</span>
-                    <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.cash_cents)}</span>
-                  </div>
-                  <div className="lc-kpi">
-                    <span className="lc-kpi-label">Savings</span>
-                    <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.savings_cents)}</span>
-                  </div>
-                  <div className="lc-kpi">
-                    <span className="lc-kpi-label">Stock Holdings</span>
-                    <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.stock_value_cents)}</span>
+              {/* Balance Sheet (omitted in privacy-filtered hosted responses) */}
+              {bio.finances && (
+                <div>
+                  <h3 className="lc-section-title">Balance Sheet</h3>
+                  <div className="lc-bio-grid">
+                    <div className="lc-kpi">
+                      <span className="lc-kpi-label">Net Worth</span>
+                      <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.net_worth_cents)}</span>
+                    </div>
+                    <div className="lc-kpi">
+                      <span className="lc-kpi-label">Checking Cash</span>
+                      <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.cash_cents)}</span>
+                    </div>
+                    <div className="lc-kpi">
+                      <span className="lc-kpi-label">Savings</span>
+                      <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.savings_cents)}</span>
+                    </div>
+                    <div className="lc-kpi">
+                      <span className="lc-kpi-label">Stock Holdings</span>
+                      <span className="lc-kpi-value" style={{ fontSize: "17px" }}>{fmtMoney(bio.finances.stock_value_cents)}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
 
               {/* Household Finances (local operator projection) */}
               {runId && asOfTick !== undefined && (
@@ -203,34 +206,36 @@ export function CitizenBiographyDrawer({
                 />
               )}
 
-              {/* Persistent LifePlan (LOD Mind) */}
-              <div>
-                <h3 className="lc-section-title">
-                  <span>Life Plan</span>
-                  {bio.life_plan && (
-                    <span className={`lc-pill ${bio.life_plan.autopilot_enabled ? "lc-pill--pos" : ""}`}>
-                      {bio.life_plan.autopilot_enabled ? "Autopilot On" : "Manual"}
-                    </span>
-                  )}
-                </h3>
-                {bio.life_plan ? (
-                  <div className="lc-card">
-                    <div className="lc-card-meta">
-                      <span>Career: <strong>{bio.life_plan.career_goal.replace(/_/g, " ")}</strong></span>
-                      <span>Priority: <strong>{bio.life_plan.civic_priority.replace(/_/g, " ")}</strong></span>
-                      {bio.life_plan.education_target_major && (
-                        <span>Target Major: <strong>{bio.life_plan.education_target_major.replace(/_/g, " ")}</strong></span>
-                      )}
-                      <span>Review: every {bio.life_plan.review_interval_ticks}d</span>
-                    </div>
-                    {bio.life_plan.plan?.notes && bio.life_plan.plan.notes !== "baseline_strategic_review" && (
-                      <p className="lc-card-body">{bio.life_plan.plan.notes.replace(/_/g, " ")}</p>
+              {/* Persistent LifePlan (LOD Mind; omitted in privacy-filtered hosted responses) */}
+              {bio.life_plan !== undefined && (
+                <div>
+                  <h3 className="lc-section-title">
+                    <span>Life Plan</span>
+                    {bio.life_plan && (
+                      <span className={`lc-pill ${bio.life_plan.autopilot_enabled ? "lc-pill--pos" : ""}`}>
+                        {bio.life_plan.autopilot_enabled ? "Autopilot On" : "Manual"}
+                      </span>
                     )}
-                  </div>
-                ) : (
-                  <p className="lc-empty">No persisted LifePlan yet (pending first strategic review).</p>
-                )}
-              </div>
+                  </h3>
+                  {bio.life_plan ? (
+                    <div className="lc-card">
+                      <div className="lc-card-meta">
+                        <span>Career: <strong>{bio.life_plan.career_goal.replace(/_/g, " ")}</strong></span>
+                        <span>Priority: <strong>{bio.life_plan.civic_priority.replace(/_/g, " ")}</strong></span>
+                        {bio.life_plan.education_target_major && (
+                          <span>Target Major: <strong>{bio.life_plan.education_target_major.replace(/_/g, " ")}</strong></span>
+                        )}
+                        <span>Review: every {bio.life_plan.review_interval_ticks}d</span>
+                      </div>
+                      {bio.life_plan.plan?.notes && bio.life_plan.plan.notes !== "baseline_strategic_review" && (
+                        <p className="lc-card-body">{bio.life_plan.plan.notes.replace(/_/g, " ")}</p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="lc-empty">No persisted LifePlan yet (pending first strategic review).</p>
+                  )}
+                </div>
+              )}
 
               {/* Work, Firms & Education */}
               <div>
@@ -239,7 +244,7 @@ export function CitizenBiographyDrawer({
                   <p className="lc-card-body">
                     <strong>Employment:</strong>{" "}
                     {bio.employment
-                      ? `${bio.employment.firm_name} (${bio.employment.sector}) · ${fmtMoney(bio.employment.wage_cents)}/pay`
+                      ? `${bio.employment.firm_name} (${bio.employment.sector})${bio.employment.wage_cents != null ? ` · ${fmtMoney(bio.employment.wage_cents)}/pay` : ""}`
                       : "Unemployed / Independent"}
                   </p>
                   {bio.founded_firms.length > 0 && (
@@ -253,10 +258,10 @@ export function CitizenBiographyDrawer({
                       ? bio.education.degrees.map(d => d.curriculum_key.replace(/^major_/, "")).join(", ")
                       : "None earned yet"}
                   </p>
-                  {bio.portfolio.length > 0 && (
+                  {(bio.portfolio?.length ?? 0) > 0 && (
                     <p className="lc-card-body">
                       <strong>Stocks:</strong>{" "}
-                      {bio.portfolio.map(p => `${p.firm_name} (${p.qty} sh · ${p.value_cents !== null ? fmtMoney(p.value_cents) : "Unpriced"})`).join(", ")}
+                      {(bio.portfolio || []).map(p => `${p.firm_name} (${p.qty} sh · ${p.value_cents !== null ? fmtMoney(p.value_cents) : "Unpriced"})`).join(", ")}
                     </p>
                   )}
                 </div>
