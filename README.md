@@ -6,6 +6,7 @@
 </h1>
 
 <p align="center">
+  <a href="https://manyai-labs.github.io/manyworld/"><strong>Explore the live website</strong></a> ·
   <a href="#start-locally"><strong>Start locally</strong></a> ·
   <a href="#inside-the-observatory">See the app</a> ·
   <a href="#run-one-experiment">Run an experiment</a> ·
