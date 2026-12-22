@@ -864,7 +864,9 @@ body:has(.city-shell--civilization) {
   vertical-align: middle;
 }
 
-.lc-num {
+.lc-num,
+.lc-table th.lc-num,
+.lc-table td.lc-num {
   text-align: right;
   font-family: var(--ae-font-mono);
   white-space: nowrap;

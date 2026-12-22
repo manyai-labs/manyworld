@@ -83,7 +83,7 @@ export function MarketsWorkspace() {
       </p>}
       <div className="world-os-market-toolbar">
         <div className="world-os-view-switch" role="group" aria-label="Market evidence view">
-          {(["prices", "orders", "trades", "fx", "circuits"] as MarketView[]).map(item => <button key={item} type="button" aria-pressed={view === item} onClick={() => patch("view", item)}>{item === "prices" ? "Price lab" : item === "circuits" ? "Circuit breakers" : text(item)}</button>)}
+          {(["prices", "orders", "trades", "fx", "circuits"] as MarketView[]).map(item => <button key={item} type="button" aria-pressed={view === item} onClick={() => patch("view", item)}>{item === "prices" ? "Price lab" : item === "orders" ? "Orders" : item === "trades" ? "Trades" : item === "fx" ? "FX" : "Circuit breakers"}</button>)}
         </div>
         {(view === "orders" || view === "fx") && <div className="world-os-filters">
           <label>Side <select value={filters.side} onChange={event => patch("side", event.target.value)}><option value="">All</option><option value="buy">Buy</option><option value="sell">Sell</option></select></label>

@@ -26,6 +26,7 @@ from agents.external_contract import ExternalAgentError
 from engine.schema import SCHEMA_VERSION
 from world.bootstrap import open_run
 from server.app import create_app
+from server.living_civ_api import install_hosted_living_civ_routes
 
 
 WORKER_TOKEN_HEADER = "x-worker-token"
@@ -194,6 +195,7 @@ def build_worker_app(
 ) -> Any:
     """Wrap one isolated ``World`` ASGI app with authenticated control/event RPCs."""
     app: FastAPI = create_app(world, hosted_safe=True)
+    install_hosted_living_civ_routes(app, world)
     controller = app.state.run_controller
     subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()
     event_loop_holder: list[asyncio.AbstractEventLoop] = []

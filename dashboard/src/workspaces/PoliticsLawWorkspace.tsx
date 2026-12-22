@@ -196,7 +196,11 @@ export function PoliticsLawWorkspace() {
               ? "M&A"
               : item === "constitutional"
                 ? `Constitutional${model.ruleRevisions.length ? ` (${model.ruleRevisions.length})` : ""}`
-                : text(item)}
+                : item === "legislation"
+                  ? "Legislation"
+                  : item === "lobbying"
+                    ? "Lobbying"
+                    : "Legal"}
           </button>
         ))}
       </div>

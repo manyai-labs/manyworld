@@ -35,6 +35,7 @@ from hosted.artifacts import (
 from world.bootstrap import open_run
 from run_config import load_config
 from server.app import create_app
+from server.living_civ_api import install_hosted_living_civ_routes
 from hosted.snapshot_retention import prune_local_snapshots
 from hosted.worker_client import WorkerControllerProxy, WorkerProcessClient
 
@@ -640,6 +641,7 @@ class HostedRunSupervisor:
         record: Any,
     ) -> RunHandle:
         app = create_app(world, hosted_safe=True)
+        install_hosted_living_civ_routes(app, world)
         controller = app.state.run_controller
         handle = RunHandle(
             tenant_id=tenant,

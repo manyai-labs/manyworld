@@ -178,7 +178,8 @@ const TERMINAL_STATUSES = new Set(["completed", "failed", "finished", "halted", 
 const TAB_ORDER = ["comms", "pulse", "economy", "citizens"] as const;
 type TabKey = (typeof TAB_ORDER)[number];
 
-function fmtUsd(cents: number): string {
+function fmtUsd(cents: number | null | undefined): string {
+  if (cents == null || !Number.isFinite(cents)) return "—";
   return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
 

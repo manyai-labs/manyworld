@@ -17,7 +17,7 @@ import re
 import statistics
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from communications.policy import AccessBasis, CommunicationPolicy, Principal
 from communications.projections import public_communication_summary
@@ -1670,5 +1670,204 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
         return build_civilization_pulse(
             world, principal=comm_principal, truth_audit=comm_audit
         )
+
+    app.include_router(router)
+
+
+_PUBLIC_HOSTED_EVENT_KINDS = frozenset({
+    "agent_arrived",
+    "agent_born",
+    "agent_died",
+    "agent_retired",
+    "article_published",
+    "bill_enacted",
+    "bill_introduced",
+    "case_filed",
+    "case_resolved",
+    "city_chartered",
+    "construction_completed",
+    "construction_started",
+    "corridor_built",
+    "court_decision",
+    "degree_awarded",
+    "elected",
+    "election_won",
+    "enrolled",
+    "firm_bankrupt",
+    "firm_founded",
+    "firm_listed",
+    "graduated",
+    "news_published",
+})
+
+_PRIVATE_HOSTED_OVERVIEW_META_KEYS = frozenset({
+    "pause_reason",
+    "presets",
+    "total_spend_usd",
+})
+
+_PRIVATE_HOSTED_CITIZEN_KEYS = frozenset({
+    "career_goal",
+    "cash_cents",
+    "has_life_plan",
+    "net_worth_cents",
+    "savings_cents",
+    "stock_value_cents",
+})
+
+
+def _sanitize_hosted_overview(
+    payload: dict[str, Any], *, bankrupt_firm_ids: frozenset[int] = frozenset()
+) -> dict[str, Any]:
+    """Strip private citizen balances, LifePlans, and operator metadata for hosted readers."""
+    clean = dict(payload)
+    meta = dict(clean.get("meta") or {})
+    for key in _PRIVATE_HOSTED_OVERVIEW_META_KEYS:
+        meta.pop(key, None)
+    clean["meta"] = meta
+
+    sanitized_citizens: list[dict[str, Any]] = []
+    for raw_citizen in clean.get("citizens") or []:
+        if not isinstance(raw_citizen, dict):
+            continue
+        citizen = {
+            k: v
+            for k, v in raw_citizen.items()
+            if k not in _PRIVATE_HOSTED_CITIZEN_KEYS
+        }
+        # Avoid leaking cash_cents < 5000 indirectly via activity_state="distressed"
+        # when the citizen is healthy and does not work for a bankrupt firm.
+        if citizen.get("activity_state") == "distressed" and citizen.get("health") == "healthy":
+            emp_id = citizen.get("employer_id")
+            if emp_id is None or int(emp_id) not in bankrupt_firm_ids:
+                if citizen.get("is_legislator"):
+                    citizen["activity_state"] = "governing"
+                elif int(citizen.get("firms_founded") or 0) > 0:
+                    citizen["activity_state"] = "founder"
+                elif emp_id is not None:
+                    citizen["activity_state"] = "working"
+                else:
+                    citizen["activity_state"] = "commons"
+        sanitized_citizens.append(citizen)
+    clean["citizens"] = sanitized_citizens
+
+    sanitized_leaderboard: list[dict[str, Any]] = []
+    for raw_tier in clean.get("model_iq_leaderboard") or []:
+        if not isinstance(raw_tier, dict):
+            continue
+        tier_row = dict(raw_tier)
+        # Enforce k-anonymity (k >= 3) on per-tier wealth aggregates so a small
+        # tier cannot reveal an individual citizen's private balance.
+        if int(tier_row.get("citizens_living") or 0) < 3:
+            tier_row["avg_cash_cents"] = None
+            tier_row["avg_net_worth_cents"] = None
+            tier_row["median_net_worth_cents"] = None
+        sanitized_leaderboard.append(tier_row)
+    clean["model_iq_leaderboard"] = sanitized_leaderboard
+    return clean
+
+
+def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip operator-only court rationales from hosted civilization pulse."""
+    clean = dict(payload)
+    sanitized_trials: list[dict[str, Any]] = []
+    for raw_trial in clean.get("trials") or []:
+        if not isinstance(raw_trial, dict):
+            continue
+        trial = dict(raw_trial)
+        trial.pop("rationale_summary", None)
+        sanitized_trials.append(trial)
+    clean["trials"] = sanitized_trials
+    return clean
+
+
+def _sanitize_hosted_citizen_biography(payload: dict[str, Any]) -> dict[str, Any]:
+    """Strip private finances, portfolios, LifePlans, wages, and raw event payloads."""
+    clean = dict(payload)
+    for key in ("finances", "portfolio", "life_plan"):
+        clean.pop(key, None)
+
+    employment = clean.get("employment")
+    if isinstance(employment, dict):
+        sanitized_emp = dict(employment)
+        sanitized_emp.pop("wage_cents", None)
+        clean["employment"] = sanitized_emp
+
+    sanitized_matters: list[dict[str, Any]] = []
+    for raw_matter in clean.get("court_matters") or []:
+        if not isinstance(raw_matter, dict):
+            continue
+        matter = dict(raw_matter)
+        matter.pop("rationale_summary", None)
+        sanitized_matters.append(matter)
+    clean["court_matters"] = sanitized_matters
+
+    sanitized_events: list[dict[str, Any]] = []
+    for raw_event in clean.get("recent_events") or []:
+        if not isinstance(raw_event, dict):
+            continue
+        kind = str(raw_event.get("kind") or "")
+        if kind not in _PUBLIC_HOSTED_EVENT_KINDS:
+            continue
+        sanitized_events.append({
+            "id": int(raw_event["id"]),
+            "tick": int(raw_event["tick"]),
+            "phase": str(raw_event.get("phase") or ""),
+            "kind": kind,
+        })
+    clean["recent_events"] = sanitized_events
+    return clean
+
+
+def install_hosted_living_civ_routes(app, world) -> None:
+    """Install privacy-filtered Living Civilization endpoints for hosted workers.
+
+    Installed explicitly by the hosted worker and supervisor wrappers rather than
+    raw ``create_app(..., hosted_safe=True)`` so standalone hosted-safe apps
+    continue to fail closed. All endpoints reject ``truth`` queries, enforce
+    ordinary ``CommunicationPolicy`` access (never ``operator_truth``), never
+    query ``memories``, and strip private finances, portfolios, and LifePlans.
+    """
+    router = APIRouter(prefix="/api/v2/civilization", tags=["living-civilization-hosted"])
+
+    def _ordinary_comm_principal(request: Request) -> Principal:
+        for key in request.query_params.keys():
+            if key.lower() == "truth":
+                raise HTTPException(
+                    status_code=403,
+                    detail={"code": "hosted_truth_forbidden"},
+                )
+        store = world.store
+        return ordinary_principal_for_store(
+            store, getattr(world, "config", None), as_of_tick=int(store.tick)
+        )
+
+    @router.get("/overview")
+    async def hosted_civilization_overview(request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        raw = build_civilization_overview(
+            world, principal=comm_principal, truth_audit=None
+        )
+        bankrupt_firm_ids = frozenset(
+            int(row["id"])
+            for row in world.store.query("SELECT id FROM firms WHERE status='bankrupt'")
+        )
+        return _sanitize_hosted_overview(raw, bankrupt_firm_ids=bankrupt_firm_ids)
+
+    @router.get("/pulse")
+    async def hosted_civilization_pulse(request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        raw = build_civilization_pulse(
+            world, principal=comm_principal, truth_audit=None
+        )
+        return _sanitize_hosted_pulse(raw)
+
+    @router.get("/citizen/{agent_id}")
+    async def hosted_civilization_citizen_biography(agent_id: int, request: Request):
+        comm_principal = _ordinary_comm_principal(request)
+        raw = build_citizen_biography(
+            world, agent_id, principal=comm_principal, truth_audit=None
+        )
+        return _sanitize_hosted_citizen_biography(raw)
 
     app.include_router(router)
