@@ -21,5 +21,11 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: resolve(import.meta.dirname, "../server/static"),
     emptyOutDir: true,
+    rolldownOptions: {
+      input: {
+        index: resolve(import.meta.dirname, "index.html"),
+        welcome: resolve(import.meta.dirname, "welcome.html"),
+      },
+    },
   },
 }));

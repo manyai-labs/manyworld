@@ -22,7 +22,25 @@ python -m pip install --require-hashes -r requirements.lock
 
 On macOS or Linux, activate with `source .venv/bin/activate`.
 
-## First run: evolving live agents
+## First run with scripted citizens
+
+Start a 60-person city without a provider account or model download.
+
+```bash
+python run.py --config runs/flagship-unsealing.yaml --serve
+```
+
+Open [the city](http://127.0.0.1:8000/) and choose **Advance one tick** six
+times. Look for the bank rumor under **Conversations & news**, then check
+**Businesses & banks** for evidence of any money moving. The
+[scenario guide](local-release-v0.1.md) explains which messages observers can
+read. In **Tools**, open the [Manyworld tour](http://127.0.0.1:8000/static/welcome.html)
+to try a banking decision with example balances in a separate tab.
+
+## Optional live agents
+
+The following setup uses paid services. Review the
+[provider configuration](configuration.md) and costs before approving live inference.
 
 ```powershell
 Copy-Item .env.example .env

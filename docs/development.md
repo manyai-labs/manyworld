@@ -160,6 +160,18 @@ The Tailwind source scan explicitly excludes `dashboard/public/` and
 `dashboard/scripts/` so generated legal text and notice tooling cannot change
 the application stylesheet or its content hash.
 
+### Public introduction
+
+With dashboard dependencies installed, run `pnpm --dir dashboard dev` from
+the repository root and open `/welcome.html` on the Vite origin. This page
+works without FastAPI. The signed-out hosted app uses the same introduction
+at `/` with access controls. The local simulator still opens City at `/`.
+
+`pnpm --dir dashboard build` generates both entries. Check
+`/static/welcome.html` on the Python server and run
+`pnpm --dir dashboard exec playwright test welcome.spec.ts` for the standalone
+tour, responsive navigation, hosted access, and optional broadcast.
+
 ### Provider-free real-backend menu smoke
 
 The repeatable city-to-price-study gate creates its own isolated world and serves

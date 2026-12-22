@@ -11,9 +11,10 @@ import {
 import { WorldOSApp } from "../app/WorldOSApp";
 import { SeasonBroadcastView } from "../workspaces/SeasonBroadcastView";
 import { AgentConnectionsPanel } from "./AgentConnectionsPanel";
+import { Welcome } from "../intro/Welcome";
 import { Badge, Empty, Panel } from "./ui";
 
-function HostedSpectatorLanding({ spectator, onOpenSignIn }) {
+function HostedSpectatorLanding({ spectator }) {
   const router = useMemo(
     () => createMemoryRouter(
       [{
@@ -30,13 +31,10 @@ function HostedSpectatorLanding({ spectator, onOpenSignIn }) {
                   Zero session cookies · Lag-enforced unsealing
                 </span>
               </div>
-              <button
-                type="button"
-                className="season-broadcast__button"
-                onClick={onOpenSignIn}
-              >
-                Operator / Agent Sign In
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <a className="season-broadcast__button" href="#top">Back to Manyworld</a>
+                <a className="season-broadcast__button" href="#access">Operator / Agent Sign In</a>
+              </div>
             </div>
             <main className="mx-auto max-w-[1400px] p-4 sm:p-6">
               <SeasonBroadcastView
@@ -52,7 +50,7 @@ function HostedSpectatorLanding({ spectator, onOpenSignIn }) {
       }],
       { initialEntries: ["/season"] },
     ),
-    [spectator.broadcast_path, spectator.dossier_html_path, spectator.season_title, onOpenSignIn],
+    [spectator.broadcast_path, spectator.dossier_html_path, spectator.season_title],
   );
   return <RouterProvider router={router} />;
 }
@@ -106,6 +104,14 @@ function HostedAccess({ config, onAuthenticated }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  function selectForm(next) {
+    if (next === view) return;
+    setView(next);
+    setError("");
+    setNotice("");
+    setPassword("");
+  }
+
   async function login(event) {
     event.preventDefault();
     if (!isUuid(tenantId)) {
@@ -153,23 +159,16 @@ function HostedAccess({ config, onAuthenticated }) {
     }
   }
 
-  return <main className="mx-auto flex min-h-screen max-w-6xl items-center px-4 py-10">
-    <div className="grid w-full gap-4 lg:grid-cols-[1fr_460px]">
-      <section className="rounded-2xl border border-mint-300/15 bg-ink-900/80 p-7">
-        <div className="eyebrow">Manyworld · Hosted</div>
-        <h1 className="mt-3 max-w-xl text-4xl font-semibold text-slate-100">One deterministic world per tenant run.</h1>
-        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-slate-400">Sessions stay in secure HttpOnly cookies. Tenant and run selection remain in this browser tab only; credentials are never placed in browser storage.</p>
-        <div className="mt-8 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Isolation</div><p className="mt-2 text-xs text-slate-500">Tenant-scoped catalog, run, and artifact boundaries.</p></div>
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Roles</div><p className="mt-2 text-xs text-slate-500">Agent owners manage their connectors; administrators operate runs.</p></div>
-          <div className="rounded-xl border border-mint-300/10 bg-ink-950/45 p-4"><div className="eyebrow">Evidence</div><p className="mt-2 text-xs text-slate-500">Immutable snapshots at completed boundaries.</p></div>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-mint-300/15 bg-ink-850 p-6">
+  return <>
+      <div>
+        <p className="mw-kicker">Hosted access</p>
+        <h2>Open your team’s simulations.</h2>
+        <p className="mw-body">Use the tenant UUID your administrator sent you. If you’re new here, choose <strong>Use invite</strong> to set up your account.</p>
+      </div>
+      <div className="mw-login">
         <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
-          <button aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => setView("login")}>Sign in</button>
-          <button aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => setView("register")}>Use invite</button>
+          <button aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => selectForm("login")}>Sign in</button>
+          <button aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => selectForm("register")}>Use invite</button>
         </div>
         {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
         {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
@@ -185,9 +184,8 @@ function HostedAccess({ config, onAuthenticated }) {
           <label className="block text-xs text-slate-400">New password<input className="field mt-1" type="password" minLength={12} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
           <button className="button button-primary w-full" disabled={busy}>{busy ? "Registering…" : "Register"}</button>
         </form>}
-      </section>
-    </div>
-  </main>;
+      </div>
+  </>;
 }
 
 function RunDirectory({ config, session, runs, members, busy, error, onRefresh, onSelect, onCreated, onMembersChanged }) {
@@ -303,9 +301,15 @@ export function HostedShell({ config }) {
   const [members, setMembers] = useState([]);
   const [selectedRun, setSelectedRun] = useState(null);
   const [directoryOpen, setDirectoryOpen] = useState(true);
-  const [showSignIn, setShowSignIn] = useState(false);
+  const [broadcast, setBroadcast] = useState(() => window.location.hash === "#broadcast");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const update = () => setBroadcast(window.location.hash === "#broadcast");
+    window.addEventListener("hashchange", update);
+    return () => window.removeEventListener("hashchange", update);
+  }, []);
 
   const syncRouting = useCallback((nextSession, nextRun) => {
     configureHostedRouting({
@@ -365,24 +369,11 @@ export function HostedShell({ config }) {
   }
 
   if (!session) {
-    if (config?.spectator?.enabled && !showSignIn) {
-      return <HostedSpectatorLanding spectator={config.spectator} onOpenSignIn={() => setShowSignIn(true)} />;
+    if (config?.spectator?.enabled && broadcast) {
+      return <HostedSpectatorLanding spectator={config.spectator} />;
     }
-    return <>
-      {config?.spectator?.enabled && (
-        <div className="season-broadcast__spectator-bar">
-          <span className="world-os-kicker">Manyworld · Hosted Access</span>
-          <button
-            type="button"
-            className="season-broadcast__button"
-            onClick={() => setShowSignIn(false)}
-          >
-            ← Back to Live Season Broadcast
-          </button>
-        </div>
-      )}
-      <HostedAccess config={config} onAuthenticated={authenticated} />
-    </>;
+    return <Welcome broadcast={config?.spectator?.enabled}
+      access={<HostedAccess config={config} onAuthenticated={authenticated} />} />;
   }
   return <div className="min-h-screen">
     <SessionBar session={session} selectedRun={selectedRun} onChooseRun={() => { syncRouting(session, selectedRun); setDirectoryOpen(true); }} onLogout={logout} />

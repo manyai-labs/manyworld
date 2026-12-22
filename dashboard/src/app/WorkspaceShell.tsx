@@ -432,6 +432,11 @@ export function WorkspaceShell() {
               ) : null;
             })
           )}
+          {!hosted && <a
+            href={import.meta.env.BASE_URL + "welcome.html"}
+            target="_blank" rel="noreferrer" aria-label="Manyworld tour (opens in a new tab)"
+            onClick={e => e.currentTarget.closest("details")?.removeAttribute("open")}
+          >Manyworld tour <span aria-hidden="true">↗</span></a>}
         </nav></details>
         {!hosted && !isCivilization && <CitizenMenu
           runId={runId ?? ""}
