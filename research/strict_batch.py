@@ -19,9 +19,10 @@ from pathlib import Path
 import platform
 import re
 import sqlite3
+import subprocess
 from typing import Any, Iterator
 
-from research.artifacts import code_identity, file_sha256, publish_json
+from research.artifacts import code_identity, digest_json, file_sha256, publish_json
 
 _ATTEMPT_RE = re.compile(r"^attempt-[1-9][0-9]*$")
 _VOLATILE_OR_SECRET_KEYS = frozenset({
@@ -30,6 +31,11 @@ _VOLATILE_OR_SECRET_KEYS = frozenset({
     "token", "password", "auth", "authorization", "credential",
     "credentials", "private_key", "access_key", "base_url",
 })
+_SECRET_KEY_SUBSTRINGS = (
+    "secret", "api_key", "apikey", "password", "private_key", "access_key",
+    "auth_token", "access_token", "refresh_token", "bearer_token",
+    "session_token", "id_token", "csrf_token", "api_token", "oauth_token",
+)
 
 
 @dataclass(frozen=True)
@@ -83,8 +89,38 @@ def _validate_seeds(seeds: list[int] | tuple[int, ...]) -> tuple[int, ...]:
     return tuple(out)
 
 
-def _current_code_identity_sha() -> str:
-    return _sha256_canonical(code_identity())
+def _current_code_identity_sha(exclude_dir: str | Path | None = None) -> str:
+    if exclude_dir is None:
+        return _sha256_canonical(code_identity())
+    root = Path(__file__).resolve().parents[1].resolve()
+    excl = Path(exclude_dir).resolve()
+    try:
+        excl.relative_to(root)
+    except ValueError:
+        return _sha256_canonical(code_identity())
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, stderr=subprocess.DEVNULL
+        ).decode().strip()
+        paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=root, stderr=subprocess.DEVNULL
+        ).decode().split("\0")
+    except (OSError, subprocess.CalledProcessError, UnicodeError):
+        raise RuntimeError("research execution requires a readable Git source identity") from None
+    files: dict[str, str] = {}
+    for name in sorted(set(paths)):
+        if not name:
+            continue
+        p = (root / name).resolve()
+        try:
+            p.relative_to(excl)
+            continue
+        except ValueError:
+            pass
+        if p.is_file():
+            files[name] = file_sha256(p)
+    return _sha256_canonical({"git_commit": commit, "source_tree_sha256": digest_json(files)})
 
 
 def _strip_volatile_and_secrets(obj: Any) -> Any:
@@ -94,7 +130,8 @@ def _strip_volatile_and_secrets(obj: Any) -> Any:
             lk = str(k).lower()
             if (
                 lk in _VOLATILE_OR_SECRET_KEYS
-                or any(tok in lk for tok in ("secret", "token", "api_key", "password"))
+                or lk.endswith("_token")
+                or any(tok in lk for tok in _SECRET_KEY_SUBSTRINGS)
             ):
                 continue
             out[str(k)] = _strip_volatile_and_secrets(v)
@@ -104,9 +141,13 @@ def _strip_volatile_and_secrets(obj: Any) -> Any:
     return obj
 
 
-def assert_code_identity_matches(expected_sha256: str) -> str:
+def assert_code_identity_matches(
+    expected_sha256: str,
+    *,
+    exclude_dir: str | Path | None = None,
+) -> str:
     """Verify the executing checkout matches ``expected_sha256`` before an attempt starts."""
-    measured = _current_code_identity_sha()
+    measured = _current_code_identity_sha(exclude_dir=exclude_dir)
     if measured != str(expected_sha256):
         raise ValueError(
             f"executing checkout code_identity_sha256 {measured!r} does not match "
@@ -115,7 +156,11 @@ def assert_code_identity_matches(expected_sha256: str) -> str:
     return measured
 
 
-def build_runtime_provenance(config: dict[str, Any] | None = None) -> dict[str, Any]:
+def build_runtime_provenance(
+    config: dict[str, Any] | None = None,
+    *,
+    exclude_dir: str | Path | None = None,
+) -> dict[str, Any]:
     """Build seed-independent provenance for strict cross-seed equality verification."""
     cfg = config if isinstance(config, dict) else {}
     llm_raw = cfg.get("llm") if isinstance(cfg.get("llm"), dict) else {}
@@ -146,7 +191,7 @@ def build_runtime_provenance(config: dict[str, Any] | None = None) -> dict[str, 
         "sqlite_version": sqlite3.sqlite_version,
     }
     return {
-        "code_identity_sha256": _current_code_identity_sha(),
+        "code_identity_sha256": _current_code_identity_sha(exclude_dir=exclude_dir),
         "llm_settings": llm_settings,
         "execution_settings": execution_settings,
         "runtime_fingerprint": runtime_fingerprint,
@@ -176,7 +221,7 @@ def create_strict_plan(
         raise ValueError("ticks must be an integer >= 1")
     temps_raw = spec.get("llm_temperatures") or {}
     temps = {str(k): float(v) for k, v in temps_raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
-    measured_code_id = _current_code_identity_sha()
+    measured_code_id = _current_code_identity_sha(exclude_dir=target)
     supplied_code_id = spec.get("code_identity_sha256")
     if supplied_code_id is not None and str(supplied_code_id) != measured_code_id:
         raise ValueError(

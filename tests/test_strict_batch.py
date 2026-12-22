@@ -226,3 +226,30 @@ def test_run_experiment_strict_batch_produces_verifiable_artifacts(tmp_path: Pat
             quiet=True,
             strict_batch=True,
         )
+
+
+def test_strict_batch_provenance_preserves_token_limits_and_strips_secret_tokens():
+    p1 = build_runtime_provenance({
+        "engine_semantics_version": 30,
+        "llm": {
+            "decision_max_tokens": 900,
+            "max_output_tokens": 512,
+            "api_key": "sk-secret",
+            "auth_token": "tok-secret",
+        },
+    })
+    p2 = build_runtime_provenance({
+        "engine_semantics_version": 30,
+        "llm": {
+            "decision_max_tokens": 1800,
+            "max_output_tokens": 512,
+            "api_key": "sk-other",
+            "auth_token": "tok-other",
+        },
+    })
+    assert p1["llm_settings"]["decision_max_tokens"] == 900
+    assert p2["llm_settings"]["decision_max_tokens"] == 1800
+    assert p1["llm_settings"]["max_output_tokens"] == 512
+    assert "api_key" not in p1["llm_settings"]
+    assert "auth_token" not in p1["llm_settings"]
+    assert p1["llm_settings"] != p2["llm_settings"]

@@ -693,8 +693,32 @@ class World:
                     run_id=self.gateway.run_id, tick=tick, phase=phase)
                 if phase == "NIGHT_CLOSE":
                     def _run_night_close():
-                        with self.store.savepoint(f"tick_{tick}_night_close"):
-                            self._phase_night_close(tick)
+                        fp = getattr(getattr(self.economy, "gov", None), "fiscal_policy", None)
+                        fp_cfg_snap = (
+                            dict(fp.cfg)
+                            if fp is not None and isinstance(getattr(fp, "cfg", None), dict)
+                            else None
+                        )
+                        econ_cfg = getattr(self.economy, "config", None)
+                        had_econ_fp = isinstance(econ_cfg, dict) and "fiscal_policy" in econ_cfg
+                        econ_fp_snap = (
+                            dict(econ_cfg["fiscal_policy"])
+                            if had_econ_fp and isinstance(econ_cfg["fiscal_policy"], dict)
+                            else None
+                        )
+                        try:
+                            with self.store.savepoint(f"tick_{tick}_night_close"):
+                                self._phase_night_close(tick)
+                        except BaseException:
+                            if fp is not None and fp_cfg_snap is not None:
+                                fp.cfg.clear()
+                                fp.cfg.update(fp_cfg_snap)
+                            if isinstance(econ_cfg, dict):
+                                if had_econ_fp and econ_fp_snap is not None:
+                                    econ_cfg["fiscal_policy"] = econ_fp_snap
+                                elif not had_econ_fp:
+                                    econ_cfg.pop("fiscal_policy", None)
+                            raise
                     try:
                         await self._run_writer(
                             _run_night_close,

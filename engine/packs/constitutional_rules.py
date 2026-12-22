@@ -637,16 +637,25 @@ class ConstitutionalSandbox:
                 raw = (cfg.get("communications") or {}).get("unseal_lag_ticks")
                 if raw is not None:
                     return int(raw)
-        elif rule_key == "fiscal_policy.saez_ema_alpha":
+        elif rule_key in ("fiscal_policy.saez_ema_alpha", "fiscal_policy.us_fed_scale_factor"):
+            cfg_key = "saez_ema_alpha" if rule_key.endswith("saez_ema_alpha") else "us_fed_scale_factor"
+            default_val = 0.02 if cfg_key == "saez_ema_alpha" else 1.0
+            if self._has_table(store, "rule_revisions"):
+                rev_row = store.query_one(
+                    "SELECT new_value_json FROM rule_revisions "
+                    "WHERE rule_key=? AND status='active' "
+                    "ORDER BY applied_tick DESC, effective_tick DESC, id DESC LIMIT 1",
+                    (rule_key,),
+                )
+                if rev_row is not None:
+                    return float(json.loads(rev_row["new_value_json"]))
             gov = (getattr(economy, "gov", None) or getattr(economy, "government", None)) if economy is not None else None
             fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+            base_cfg = getattr(fp, "_base_cfg", None) if fp is not None else None
+            if isinstance(base_cfg, dict):
+                return float(base_cfg.get(cfg_key, default_val))
             if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
-                return float(fp.cfg.get("saez_ema_alpha", 0.02))
-        elif rule_key == "fiscal_policy.us_fed_scale_factor":
-            gov = (getattr(economy, "gov", None) or getattr(economy, "government", None)) if economy is not None else None
-            fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
-            if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
-                return float(fp.cfg.get("us_fed_scale_factor", 1.0))
+                return float(fp.cfg.get(cfg_key, default_val))
 
         # Fallback to active policy_rules row or declared default.
         pr = store.query_one(

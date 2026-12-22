@@ -323,7 +323,36 @@ class FiscalPolicyService:
         self.store = store
         self.engine_semantics_version = int(engine_semantics_version)
         self.cfg = validate_fiscal_policy_config(raw_config, engine_semantics_version=self.engine_semantics_version)
+        self._base_cfg = dict(self.cfg)
         self._has_tables_cache: bool | None = None
+        self._has_rule_revisions_cache: bool | None = None
+
+    def _has_rule_revisions_table(self) -> bool:
+        if self._has_rule_revisions_cache is None:
+            row = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rule_revisions'"
+            )
+            self._has_rule_revisions_cache = row is not None
+        return self._has_rule_revisions_cache
+
+    def _effective_governed_float(self, rule_key: str, cfg_key: str) -> float:
+        """Read governed fiscal parameter from active SQLite rule_revisions (rollback-safe)."""
+        if self._has_rule_revisions_table():
+            row = self.store.query_one(
+                "SELECT new_value_json FROM rule_revisions "
+                "WHERE rule_key=? AND status='active' "
+                "ORDER BY applied_tick DESC, effective_tick DESC, id DESC LIMIT 1",
+                (rule_key,),
+            )
+            if row is not None:
+                try:
+                    val = float(json.loads(str(row["new_value_json"])))
+                    if math.isfinite(val) and val > 0.0:
+                        return val
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    pass
+            return float(self._base_cfg[cfg_key])
+        return float(self.cfg[cfg_key])
 
     def has_tables(self) -> bool:
         if self._has_tables_cache is None:
@@ -347,7 +376,8 @@ class FiscalPolicyService:
                 return tuple(TaxBracket(int(c), int(r)) for c, r in zip(cutoffs, rates))
         if regime == "fixed_brackets":
             return self.cfg["brackets"]
-        return scale_us_federal_2018_brackets(self.cfg["us_fed_scale_factor"])
+        scale_factor = self._effective_governed_float("fiscal_policy.us_fed_scale_factor", "us_fed_scale_factor")
+        return scale_us_federal_2018_brackets(scale_factor)
 
     def brackets_at(self, tick: int) -> tuple[TaxBracket, ...]:
         regime = self.cfg["regime"]
@@ -365,7 +395,8 @@ class FiscalPolicyService:
                 return tuple(TaxBracket(int(c), int(r)) for c, r in zip(cutoffs, rates))
         if regime == "fixed_brackets":
             return self.cfg["brackets"]
-        return scale_us_federal_2018_brackets(self.cfg["us_fed_scale_factor"])
+        scale_factor = self._effective_governed_float("fiscal_policy.us_fed_scale_factor", "us_fed_scale_factor")
+        return scale_us_federal_2018_brackets(scale_factor)
 
     def marginal_rate_bps_at(self, tick: int, gross_cents: int) -> int:
         brackets = self.brackets_at(tick)
@@ -388,7 +419,9 @@ class FiscalPolicyService:
     ) -> dict[str, Any]:
         if not self.has_tables():
             raise RuntimeError("fiscal_tax_schedules / fiscal_saez_state missing (requires migration v039)")
-        base_brackets = scale_us_federal_2018_brackets(self.cfg["us_fed_scale_factor"])
+        scale_factor = self._effective_governed_float("fiscal_policy.us_fed_scale_factor", "us_fed_scale_factor")
+        ema_alpha = self._effective_governed_float("fiscal_policy.saez_ema_alpha", "saez_ema_alpha")
+        base_brackets = scale_us_federal_2018_brackets(scale_factor)
         cutoffs = [b.cutoff_cents for b in base_brackets]
         prev_row = self.store.query_one(
             "SELECT ema_elasticity, derived_rates_json FROM fiscal_saez_state ORDER BY tick DESC, id DESC LIMIT 1"
@@ -400,7 +433,7 @@ class FiscalPolicyService:
             cutoffs,
             prev_ema_elasticity=prev_ema,
             prev_rates_bps=prev_rates,
-            alpha=self.cfg["saez_ema_alpha"],
+            alpha=ema_alpha,
             min_samples=self.cfg["saez_min_samples"],
             min_tau_std=self.cfg["saez_min_tau_std"],
         )
@@ -442,7 +475,7 @@ class FiscalPolicyService:
             "regime": "saez",
             "cutoffs_cents": cutoffs,
             "rates_bps": list(est.derived_rates_bps),
-            "scale_factor": self.cfg["us_fed_scale_factor"],
+            "scale_factor": scale_factor,
             "rebate_mode": self.cfg["rebate_mode"],
             "source_saez_id": saez_id,
         }
@@ -457,7 +490,7 @@ class FiscalPolicyService:
                     int(tick), "saez",
                     json.dumps(cutoffs, separators=(",", ":")),
                     json.dumps(list(est.derived_rates_bps), separators=(",", ":")),
-                    float(self.cfg["us_fed_scale_factor"]),
+                    float(scale_factor),
                     self.cfg["rebate_mode"],
                     sched_sha,
                     saez_id,

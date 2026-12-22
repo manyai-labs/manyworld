@@ -429,3 +429,64 @@ def test_rebate_does_not_omit_same_tick_payroll_and_replay_event_pointer_registe
         assert ledger.reconcile()[0] is True
     finally:
         store.close()
+
+
+def test_constitutional_fiscal_rollback_does_not_leak_in_memory_values(tmp_path: Path):
+    from engine.government import Government
+    from engine.packs.constitutional_rules import ConstitutionalSandbox
+
+    store = Store(str(tmp_path / "const_fiscal_rollback.db"))
+    try:
+        ledger = Ledger(store)
+        gov = Government(
+            store,
+            ledger,
+            {"enabled": True},
+            engine_semantics_version=30,
+            fiscal_policy_cfg={"regime": "us_federal_2018_scaled", "us_fed_scale_factor": 1.0, "saez_ema_alpha": 0.02},
+        )
+
+        class _Eco:
+            def __init__(self, g):
+                self.gov = g
+                self.ledger = ledger
+                self.config = {"fiscal_policy": dict(g.fiscal_policy.cfg)}
+
+        eco = _Eco(gov)
+        sandbox = ConstitutionalSandbox()
+        base_tax, _ = gov.fiscal_policy.compute_withholding(2_000_000)
+
+        sandbox.record_enacted_revisions(
+            store,
+            tick=1,
+            bill_id=None,
+            policy_changes={"fiscal_policy.us_fed_scale_factor": 2.0, "fiscal_policy.saez_ema_alpha": 0.05},
+            effective_lag_ticks=1,
+            action_type="test_enactment",
+            actor_id=None,
+            economy=eco,
+        )
+        store.commit()
+
+        # Simulate a NIGHT_CLOSE savepoint rolling back AFTER apply_due_revisions mutated fp.cfg.
+        with pytest.raises(RuntimeError, match="night_close_abort"):
+            with store.savepoint("night_close_abort"):
+                sandbox.apply_due_revisions(store, tick=2, economy=eco, ledger=ledger)
+                raise RuntimeError("night_close_abort")
+
+        # SQLite rolled back the activation, so durable reads MUST return base values (1.0 / 0.02),
+        # never the rolled-back 2.0 / 0.05!
+        assert sandbox.current_value(store, "fiscal_policy.us_fed_scale_factor", economy=eco) == pytest.approx(1.0)
+        assert sandbox.current_value(store, "fiscal_policy.saez_ema_alpha", economy=eco) == pytest.approx(0.02)
+        after_rollback_tax, _ = gov.fiscal_policy.compute_withholding(2_000_000)
+        assert after_rollback_tax == base_tax
+
+        # Saez update on a subsequent retry must also use base alpha=0.02 and scale=1.0.
+        obs = [(50_000 + i * 20_000, 1000 + (i % 4) * 500) for i in range(20)]
+        res = gov.fiscal_policy.persist_saez_update(2, obs)
+        sched_row = store.query_one("SELECT scale_factor FROM fiscal_tax_schedules WHERE id=?", (res["schedule_id"],))
+        assert sched_row is not None and float(sched_row["scale_factor"]) == pytest.approx(1.0)
+        expected_ema = 0.02 * float(res["estimate"].instant_elasticity) + 0.98 * 0.25
+        assert res["estimate"].ema_elasticity == pytest.approx(expected_ema)
+    finally:
+        store.close()

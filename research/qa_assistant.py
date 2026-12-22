@@ -5,7 +5,9 @@ Guarantees:
 - ``CommunicationPolicy`` (``AccessBasis`` deny-by-default) gates every message body.
 - Redacts API keys, tokens, secrets, and private paths in ``get_public_config()``.
 - Bounds turn count to ``1 <= max_turns <= 8``.
-- Enforces ``SpendApprovalRequiredError`` before any non-free provider call.
+- Enforces ``SpendApprovalRequiredError`` on configured simulation LLM routes and
+  declared responder providers (caller-injected Python ``responder`` callbacks remain
+  caller-owned and must route any paid LLM calls through ``Gateway``).
 - Zero ``eval()``, zero arbitrary SQL exposed to LLMs.
 """
 from __future__ import annotations
@@ -185,6 +187,8 @@ class ReadOnlySimQA:
                 "transcript": transcript,
                 "tools": sorted(tool_handlers.keys()),
             })
+            if isinstance(reply, dict) and reply.get("provider"):
+                enforce_spend_boundary(spec, [{"llm": {"provider": str(reply["provider"])}}])
             tool_call = reply.get("tool_call")
             if tool_call:
                 name = str(tool_call.get("name", ""))

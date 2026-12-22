@@ -139,3 +139,13 @@ def test_qa_assistant_get_state_summary_passes_keyword_as_of_tick(tmp_path: Path
     ans = asyncio.run(qa.answer("Summarize state"))
     assert ans["turns_used"] == 2
     assert ans["tool_trace"][0]["tool"] == "get_state_summary"
+
+    # A responder declaring a paid provider must trigger SpendApprovalRequiredError.
+    qa_paid_resp = ReadOnlySimQA(
+        db_path,
+        principal=viewer,
+        config={"llm": {"provider": "mock"}},
+        responder=lambda _ctx: {"provider": "anthropic", "answer": "paid"},
+    )
+    with pytest.raises(SpendApprovalRequiredError):
+        asyncio.run(qa_paid_resp.answer("Paid responder check"))

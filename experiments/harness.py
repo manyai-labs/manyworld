@@ -147,7 +147,9 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
                 run_data_dir.mkdir(parents=True, exist_ok=True)
             for arm in arms:
                 if strict_batch and strict_plan is not None:
-                    measured_code_ids.add(assert_code_identity_matches(strict_plan.code_identity_sha256))
+                    measured_code_ids.add(
+                        assert_code_identity_matches(strict_plan.code_identity_sha256, exclude_dir=data_dir)
+                    )
                 if not quiet:
                     print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
                 try:
@@ -173,11 +175,13 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
                     r["execution_status"] == "completed" and r["eligibility"]["status"] == "eligible"
                     for r in seed_rows
                 ):
-                    checked_code_id = assert_code_identity_matches(strict_plan.code_identity_sha256)
+                    checked_code_id = assert_code_identity_matches(
+                        strict_plan.code_identity_sha256, exclude_dir=data_dir
+                    )
                     measured_code_ids.add(checked_code_id)
                     if len(measured_code_ids) != 1:
                         raise ValueError(f"executing checkout changed during seed {seed}")
-                    provenance = build_runtime_provenance(spec.get("config"))
+                    provenance = build_runtime_provenance(spec.get("config"), exclude_dir=data_dir)
                     publish_json(
                         data_dir / "runs" / str(seed) / "completed.json",
                         {
