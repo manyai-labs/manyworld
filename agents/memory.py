@@ -215,6 +215,34 @@ def _validate_embeddings_config(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+DETERMINISTIC_HASH_MODEL_ID = "deterministic-hash-q15"
+
+
+def build_deterministic_hash_encoder(dimensions: int) -> Callable[[str], list[float]]:
+    """Deterministic local SHA-256 signed feature-hashing encoder for provider-free Q15 recall."""
+    dims = int(dimensions)
+
+    def _encode(text: str) -> list[float]:
+        vec = [0.0] * dims
+        tokens = [t for t in re.findall(r"[a-z0-9_]+", str(text or "").lower()) if t]
+        features: list[str] = []
+        for tok in tokens:
+            features.append(f"w:{tok}")
+            if len(tok) >= 3:
+                for i in range(len(tok) - 2):
+                    features.append(f"g:{tok[i:i + 3]}")
+        if not features:
+            features = ["__empty__"]
+        for feat in features:
+            digest = hashlib.sha256(feat.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:4], "big") % dims
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[idx] += sign
+        return vec
+
+    return _encode
+
+
 class Memory:
     def __init__(
         self,
@@ -246,6 +274,20 @@ class Memory:
             "memory.consolidation_cooldown_ticks", 1, 365,
         )
         self.embeddings_cfg = _validate_embeddings_config(memory_cfg.get("embeddings") or {})
+        if (
+            self.embeddings_cfg["enabled"]
+            and self._external_research_active()
+            and self.embedding_encoder is None
+        ):
+            if self.embeddings_cfg["model_id"] == DETERMINISTIC_HASH_MODEL_ID:
+                self.embedding_encoder = build_deterministic_hash_encoder(
+                    self.embeddings_cfg["dimensions"]
+                )
+            else:
+                raise ValueError(
+                    f"memory.embeddings.enabled=true with model_id={self.embeddings_cfg['model_id']!r} "
+                    f"requires an explicit embedding_encoder (or model_id={DETERMINISTIC_HASH_MODEL_ID!r})"
+                )
         self._access_batch_depth = 0
         self._pending_access_updates: dict[int, int] = {}
         self._fts5_available: Optional[bool] = None

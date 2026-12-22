@@ -112,3 +112,36 @@ def test_strict_batch_require_gates_enforces_analysis_gates_json(tmp_path: Path)
         evaluate_gate(phase, state=full_state, structural_result={"passed": True}, attestation={"passed": True})
     write_gates_json(ad / "analysis_gates.json", full_state)
     assert verify_completed_runs(batch) == [ad]
+
+
+def test_run_experiment_strict_batch_produces_verifiable_artifacts(tmp_path: Path):
+    from experiments.harness import run_experiment
+    from run_config import load_config
+
+    base_cfg = load_config("runs/base.yaml")
+    base_cfg["checkpoint_every"] = 0
+    spec = {
+        "name": "strict_smoke",
+        "config": base_cfg,
+        "seeds": [101],
+        "ticks": 1,
+        "control": True,
+        "shocks": [],
+        "metrics": ["gdp_proxy"],
+        "event_outcomes": [],
+    }
+    payload = run_experiment(
+        spec,
+        out_dir=str(tmp_path / "out"),
+        data_root=str(tmp_path / "data"),
+        quiet=True,
+        strict_batch=True,
+    )
+    assert payload["strict_batch"]["verified"] is True
+    assert payload["strict_batch"]["arms"] == ["treatment", "control"]
+    batch_data = Path(payload["batch"]["data_dir"])
+    plan = verify_strict_plan(batch_data)
+    assert plan.arms == ("treatment", "control")
+    verified = verify_completed_runs(batch_data)
+    assert len(verified) == 1
+    assert (batch_data / "runs" / "101" / "completed.json").is_file()

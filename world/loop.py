@@ -1164,6 +1164,15 @@ class World:
             except ProductionError as error:
                 raise ReconciliationError(f"tick {tick} NIGHT_CLOSE: {error}") from error
             self._bank_liquidity_sweep(tick)
+        if self.engine_semantics_version >= 30:
+            from world.directed_trust import DirectedTrustService
+            trust_svc = DirectedTrustService(self.store, self.config)
+            if (
+                trust_svc.cfg["enabled"]
+                and trust_svc.cfg["decay_bps_per_tick"] > 0
+                and trust_svc.has_table()
+            ):
+                trust_svc.decay_all(tick=tick)
         if self.engine_semantics_version < 2:
             # Markerless historical databases retain their original tick contract.
             self.metrics.snapshot(tick)

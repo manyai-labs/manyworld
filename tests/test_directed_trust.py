@@ -80,3 +80,27 @@ def test_directed_trust_schema_v35_compat(tmp_path: Path, monkeypatch):
         assert svc.outgoing(1) == []
     finally:
         store.close()
+
+
+def test_world_night_close_decays_directed_trust_edges(tmp_path: Path):
+    import asyncio
+    from run_config import load_config
+    from world.bootstrap import open_run
+
+    cfg = load_config("runs/founding-town-s30.yaml")
+    cfg["checkpoint_every"] = 0
+    cfg["external_gateway"]["public_join"]["passport_db_path"] = str(tmp_path / "passports.db")
+    cfg.setdefault("social", {}).setdefault("directed_trust", {})["decay_bps_per_tick"] = 500
+    store, world, _ = open_run(cfg, None, None, data_dir=tmp_path)
+    try:
+        citizens = store.query("SELECT id FROM agents WHERE kind='citizen' AND alive=1 ORDER BY id LIMIT 2")
+        a1, a2 = int(citizens[0]["id"]), int(citizens[1]["id"])
+        svc = DirectedTrustService(store, cfg)
+        svc.update_trust(a1, a2, 3000, tick=0)
+        store.commit()
+        assert svc.get_trust_bps(a1, a2) == 8000
+        asyncio.run(world.step())
+        # NIGHT_CLOSE decay_all(tick=1) must decay 8000 -> 7500 toward neutral 5000!
+        assert svc.get_trust_bps(a1, a2) == 7500
+    finally:
+        world.close()

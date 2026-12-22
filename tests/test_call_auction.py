@@ -158,3 +158,49 @@ def test_call_auction_two_sided_stp_maximizes_volume_and_respects_priority(tmp_p
         assert ledger.reconcile()[0] is True
     finally:
         store.close()
+
+
+def test_call_auction_proportional_largest_remainder_at_marginal_price(tmp_path: Path):
+    store, ledger, ex, fid, (a0, a1, a2) = _setup_market(
+        tmp_path,
+        "ca_prop.db",
+        clearing_mode="call_auction",
+        supply_rationing_mode="proportional_largest_remainder",
+    )
+    try:
+        # Two equally priced 10-unit buys at 100 against one 10-unit sell at 100 -> 5 each!
+        ex.place_order(1, a0, fid, "buy", 10, 100)
+        ex.place_order(1, a1, fid, "buy", 10, 100)
+        ex.place_order(1, a2, fid, "sell", 10, 100)
+        fills = ex.match_firm(1, fid)
+        by_buyer: dict[int, int] = {}
+        for f in fills:
+            by_buyer[f.buyer_id] = by_buyer.get(f.buyer_id, 0) + f.qty
+        assert by_buyer == {a0: 5, a1: 5}
+        ex.expire_session(1)
+
+        # Inframarginal priority + marginal proportional split:
+        # a0 bids 120 for 4 (inframarginal -> full 4); a1 & a2 bid 100 for 10 each against sell of 10 by a0?
+        # Use a0 selling 10? No, add a 4th agent a3 as seller so STP doesn't block anyone.
+        treasury = ledger.system_account("sys:treasury", currency_code="USD")
+        a3 = int(store.execute(
+            "INSERT INTO agents(kind, name, age, health, alive) VALUES('citizen', 'A3', 30, 'healthy', 1)"
+        ).lastrowid)
+        chk3 = ledger.create_account("agent", a3, "checking", currency_code="USD")
+        store.update("agents", a3, checking_account_id=chk3)
+        ledger.transfer(0, treasury, chk3, 100_000, kind="seed")
+        ex._adjust_shares(fid, "agent", a3, 20)
+        store.commit()
+
+        ex.place_order(2, a0, fid, "buy", 4, 120)
+        ex.place_order(2, a1, fid, "buy", 10, 100)
+        ex.place_order(2, a2, fid, "buy", 10, 100)
+        ex.place_order(2, a3, fid, "sell", 10, 100)
+        fills2 = ex.match_firm(2, fid)
+        by_buyer2: dict[int, int] = {}
+        for f in fills2:
+            by_buyer2[f.buyer_id] = by_buyer2.get(f.buyer_id, 0) + f.qty
+        assert by_buyer2 == {a0: 4, a1: 3, a2: 3}
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()

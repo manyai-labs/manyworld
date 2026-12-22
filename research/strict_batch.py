@@ -198,6 +198,12 @@ def verify_completed_runs(batch_dir: str | Path) -> list[Path]:
             raise ValueError(f"resumed attempt disqualified from strict batch: seed={seed} attempt={attempt_name}")
         if str(comp.get("code_identity_sha256", "")) != plan.code_identity_sha256:
             raise ValueError(f"code_identity_sha256 mismatch for seed {seed}")
+        arms_record = comp.get("arms")
+        if isinstance(arms_record, dict):
+            for arm_name in plan.arms:
+                arm_info = arms_record.get(arm_name)
+                if not isinstance(arm_info, dict) or arm_info.get("execution_status") != "completed":
+                    raise ValueError(f"incomplete arm {arm_name!r} for seed {seed}")
         if plan.require_gates:
             from research.analysis_gates import PHASE_ORDER
 

@@ -175,8 +175,7 @@ class PriorityProviderGate:
             self.active = max(0, self.active - 1)
             if self._adaptive is not None and latency_ms is not None:
                 self.record_outcome(latency_ms=latency_ms, overloaded=overloaded)
-            else:
-                self._dispatch_locked()
+            self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:
         while self.active < self.capacity and self._waiters:

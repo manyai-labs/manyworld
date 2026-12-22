@@ -299,6 +299,44 @@ def test_observe_many_captures_embeddings_for_8_and_10_tuples(tmp_path: Path):
         store.close()
 
 
+def test_runtime_embeddings_deterministic_hash_encoder_and_fail_closed(tmp_path: Path):
+    # Unsupported model_id with enabled=True and no injected encoder MUST fail closed.
+    s_bad, cfg_bad = _sem30_store(
+        tmp_path,
+        "emb_unsupported.db",
+        embeddings={"enabled": True, "model_id": "external-unwired-v1", "dimensions": 32},
+    )
+    try:
+        with pytest.raises(ValueError, match="requires an explicit embedding_encoder"):
+            Memory(s_bad, cfg_bad)
+    finally:
+        s_bad.close()
+
+    # Built-in deterministic-hash-q15 auto-binds without external injection and works end-to-end.
+    store, cfg = _sem30_store(
+        tmp_path,
+        "emb_builtin.db",
+        embeddings={
+            "enabled": True,
+            "model_id": "deterministic-hash-q15",
+            "dimensions": 32,
+            "hybrid_weights": {"recency": 1000, "importance": 1000, "relevance": 8000},
+            "top_k_multiplier": 5,
+        },
+    )
+    try:
+        aid = _make_agent(store, "Alice")
+        mem = Memory(store, cfg)
+        assert mem.embedding_encoder is not None
+        mem.observe(aid, 1, "deposited savings at national bank vault")
+        mem.observe(aid, 1, "bought fresh sourdough bread at corner bakery")
+        assert int(store.scalar("SELECT COUNT(*) FROM memory_embeddings")) == 2
+        res = mem.retrieve(aid, 2, k=2, query_text="national bank vault savings", mark_access=False)
+        assert "bank" in res[0]["text"]
+    finally:
+        store.close()
+
+
 def test_schema_v35_readonly_compatibility(tmp_path: Path, monkeypatch):
     db_path = tmp_path / "old35.db"
     original = migration_registry._MIGRATIONS

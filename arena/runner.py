@@ -177,6 +177,154 @@ def _builtin_policy(name: str) -> Callable[[dict[str, Any]], AgentDecision]:
             return AgentDecision(action=study, rationale_summary="Investing in skill XP.")
         return conservative(turn)
 
+    def _catalog_descriptor(
+        catalog: list[dict[str, Any]],
+        action_type: str,
+    ) -> dict[str, Any] | None:
+        for item in catalog:
+            if not isinstance(item, dict) or item.get("type") != action_type:
+                continue
+            if not item.get("enabled", True) or not item.get("available", True):
+                continue
+            return item
+        return None
+
+    def _field_by_name(entry: dict[str, Any], name: str) -> dict[str, Any] | None:
+        return next(
+            (f for f in (entry.get("fields") or []) if isinstance(f, dict) and f.get("name") == name),
+            None,
+        )
+
+    def _build_buy_goods_action(
+        catalog: list[dict[str, Any]],
+        obs: dict[str, Any],
+        *,
+        budget_cents: int | None = None,
+        maximize_qty: bool = False,
+    ) -> dict[str, Any] | None:
+        exact = _catalog_exact(catalog, "buy_goods")
+        if exact is not None:
+            return exact
+        entry = _catalog_descriptor(catalog, "buy_goods")
+        if entry is None:
+            return None
+        firm_field = _field_by_name(entry, "firm_id")
+        options = [opt for opt in ((firm_field or {}).get("options") or []) if isinstance(opt, dict) and opt.get("value") is not None]
+        if not options:
+            return None
+        prices_by_firm = {
+            int(p["firm_id"]): p
+            for p in (obs.get("prices") or [])
+            if isinstance(p, dict) and p.get("firm_id") is not None
+        }
+        checking = max(0, _checking_balance_cents(obs))
+        spend_cap = checking if budget_cents is None else min(checking, max(0, int(budget_cents)))
+        qty_field = _field_by_name(entry, "qty")
+        min_qty = max(1, int((qty_field or {}).get("min", 1) or 1))
+        default_qty = max(min_qty, int((qty_field or {}).get("default", min_qty) or min_qty))
+
+        chosen_fid: int | None = None
+        chosen_price = 0
+        chosen_inv = 0
+        candidates: list[tuple[int, int, int]] = []
+        for opt in options:
+            fid = int(opt["value"])
+            info = prices_by_firm.get(fid)
+            if info is not None:
+                unit_p = int(info.get("price", 0) or 0)
+                inv = int(info.get("inventory", 0) or 0)
+                if inv >= min_qty and unit_p > 0 and spend_cap >= unit_p * min_qty:
+                    candidates.append((unit_p, fid, inv))
+            elif spend_cap > 0:
+                candidates.append((0, fid, default_qty))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda t: (t[0], t[1]))
+        chosen_price, chosen_fid, chosen_inv = candidates[0]
+        if chosen_price > 0:
+            max_aff = spend_cap // chosen_price
+            qty = max(min_qty, min(chosen_inv, max_aff)) if (maximize_qty or budget_cents is not None) else min(default_qty, chosen_inv, max_aff)
+        else:
+            qty = default_qty
+        if qty < min_qty:
+            return None
+        return {"type": "buy_goods", "firm_id": int(chosen_fid), "qty": int(qty)}
+
+    def _build_apply_job_action(
+        catalog: list[dict[str, Any]],
+        obs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        exact = _catalog_exact(catalog, "apply_job")
+        if exact is not None:
+            return exact
+        entry = _catalog_descriptor(catalog, "apply_job")
+        if entry is None:
+            return None
+        job_field = _field_by_name(entry, "job_id")
+        options = [opt for opt in ((job_field or {}).get("options") or []) if isinstance(opt, dict) and opt.get("value") is not None]
+        if not options:
+            return None
+        wages_by_job = {
+            int(j["job_id"]): int(j.get("wage", 0) or 0)
+            for j in (obs.get("jobs") or [])
+            if isinstance(j, dict) and j.get("job_id") is not None
+        }
+        best_opt = max(options, key=lambda o: (wages_by_job.get(int(o["value"]), 0), -int(o["value"])))
+        return {"type": "apply_job", "job_id": int(best_opt["value"])}
+
+    def _build_place_order_action(
+        catalog: list[dict[str, Any]],
+        obs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        exact = _catalog_exact(catalog, "place_order")
+        if exact is not None:
+            return exact
+        entry = _catalog_descriptor(catalog, "place_order")
+        if entry is None:
+            return None
+        firm_field = _field_by_name(entry, "firm_id")
+        options = [opt for opt in ((firm_field or {}).get("options") or []) if isinstance(opt, dict) and opt.get("value") is not None]
+        if not options:
+            return None
+        fid = int(options[0]["value"])
+        qty_field = _field_by_name(entry, "qty")
+        qty = max(1, int((qty_field or {}).get("default", 1) or 1))
+        limit_field = _field_by_name(entry, "limit_price")
+        limit_price = max(0, int((limit_field or {}).get("default", 0) or 0))
+        listed = {
+            int(f["firm_id"]): int(f.get("last_price", 0) or 0)
+            for f in (obs.get("listed_firms") or [])
+            if isinstance(f, dict) and f.get("firm_id") is not None
+        }
+        checking = max(0, _checking_balance_cents(obs))
+        ref_price = listed.get(fid, 0)
+        if ref_price > 0 and checking >= ref_price:
+            limit_price = ref_price
+        elif checking <= 0:
+            return None
+        return {"type": "place_order", "firm_id": fid, "side": "buy", "qty": qty, "limit_price": limit_price}
+
+    def _build_set_price_action(
+        catalog: list[dict[str, Any]],
+        obs: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        exact = _catalog_exact(catalog, "set_price")
+        if exact is not None:
+            return exact
+        entry = _catalog_descriptor(catalog, "set_price")
+        if entry is None:
+            return None
+        firm_field = _field_by_name(entry, "firm_id")
+        price_field = _field_by_name(entry, "price")
+        my_firm = obs.get("my_firm") if isinstance(obs.get("my_firm"), dict) else {}
+        firm_id = (firm_field or {}).get("default", my_firm.get("id"))
+        if firm_id is None:
+            return None
+        min_price = max(1, int((price_field or {}).get("min", 1) or 1))
+        cur_price = int((price_field or {}).get("default", my_firm.get("price", min_price)) or min_price)
+        undercut = max(min_price, (cur_price * 80) // 100)
+        return {"type": "set_price", "firm_id": int(firm_id), "price": int(undercut)}
+
     def carroll_buffer_stock(turn: dict[str, Any]) -> AgentDecision:
         """Deterministic Carroll buffer-stock household baseline (ACL24-EconAgent adapted)."""
         import math
@@ -198,7 +346,7 @@ def _builtin_policy(name: str) -> Callable[[dict[str, Any]], AgentDecision]:
         d = (wealth / float(last_income)) - h1
         spend_frac = max(0.0, min(1.0, 1.0 + (d - h1 * g) / max(1e-6, 1.0 + g)))
         budget = int(wealth * spend_frac)
-        buy_action = _catalog_exact(catalog, "buy_goods")
+        buy_action = _build_buy_goods_action(catalog, obs, budget_cents=budget)
         if buy_action is not None and budget > 0:
             return AgentDecision(action=buy_action, rationale_summary=f"Carroll buffer-stock spend_frac={spend_frac:.3f}.")
         max_income = max(last_income, curr_income, 1)
@@ -206,21 +354,23 @@ def _builtin_policy(name: str) -> Callable[[dict[str, Any]], AgentDecision]:
         p_work = max(0.0, min(1.0, (max_income / max(1.0, wealth * (1.0 + r_dec))) ** gamma))
         draw = daily_draw(seed, "carroll_work", tick, actor_id)
         if math.isfinite(draw) and draw < p_work:
-            job = _catalog_exact(catalog, "apply_job")
+            job = _build_apply_job_action(catalog, obs)
             if job is not None:
                 return AgentDecision(action=job, rationale_summary=f"Carroll labor draw p_work={p_work:.3f}.")
         return AgentDecision(action={"type": "do_nothing"}, rationale_summary="Carroll buffer-stock hold.")
 
     def hoarder_bidder(turn: dict[str, Any]) -> AgentDecision:
+        obs = turn.get("observations") or {}
         catalog = list(turn.get("action_catalog") or [])
-        buy = _catalog_exact(catalog, "buy_goods") or _catalog_exact(catalog, "place_order")
+        buy = _build_buy_goods_action(catalog, obs, maximize_qty=True) or _build_place_order_action(catalog, obs)
         if buy is not None:
             return AgentDecision(action=buy, rationale_summary="Hoarder bidder accumulating scarce inventory.")
         return do_nothing(turn)
 
     def predatory_pricer(turn: dict[str, Any]) -> AgentDecision:
+        obs = turn.get("observations") or {}
         catalog = list(turn.get("action_catalog") or [])
-        set_price = _catalog_exact(catalog, "set_price")
+        set_price = _build_set_price_action(catalog, obs)
         if set_price is not None:
             return AgentDecision(action=set_price, rationale_summary="Predatory pricer probing margin floor.")
         return do_nothing(turn)

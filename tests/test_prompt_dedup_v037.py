@@ -209,6 +209,37 @@ def test_adaptive_semaphore_aimd_and_validation():
     asyncio.run(_exercise_release())
 
 
+def test_adaptive_gate_release_dispatches_queued_waiter_below_round_size():
+    gate = PriorityProviderGate(
+        1,
+        adaptive_cfg={
+            "enabled": True,
+            "initial": 1,
+            "min_limit": 1,
+            "max_limit": 4,
+            "overload_ratio_threshold": 0.10,
+            "slow_latency_ms": 500,
+            "backoff_factor": 0.7,
+            "ramp_cap": 4,
+            "cooldown_rounds": 1,
+        },
+    )
+
+    async def _run():
+        await gate.acquire(1)
+        waiter = asyncio.create_task(gate.acquire(1))
+        await asyncio.sleep(0)
+        assert gate.active == 1 and gate.queued == 1
+        # Releasing with latency_ms before reaching round_size=16 MUST still wake the queued waiter!
+        await gate.release(latency_ms=25.0, overloaded=False)
+        await asyncio.wait_for(waiter, timeout=1.0)
+        assert gate.active == 1 and gate.queued == 0
+        await gate.release(latency_ms=25.0, overloaded=False)
+        assert gate.active == 0 and gate.queued == 0
+
+    asyncio.run(_run())
+
+
 def test_gateway_live_release_feeds_adaptive_gate_metrics(tmp_path: Path):
     import time
 
