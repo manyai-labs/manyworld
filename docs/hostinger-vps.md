@@ -111,6 +111,9 @@ Both profiles run deterministic scripted native citizens (`$0` server LLM cost)
 with `external_gateway.enabled: true`. Isolated simulation workers strip ambient
 provider API keys from child environments, so operators incur no background LLM
 spend while external participants bring their own models over MCP or REST.
+Because created runs persist their profile slug in the catalog, any rollback
+image must retain `founding-town` and `founding-town-s30` in its supervisor
+profile allowlist to reopen those runs on startup.
 
 ### Optional public read-only spectator mode
 
@@ -118,8 +121,12 @@ Public spectator mode is **disabled by default** when the spectator variables in
 `deploy/hostinger/.env` are left blank. To publish one hosted run as a public
 read-only spectator site (zero session cookies, lag-enforced communication
 unsealing, privacy-filtered Living Civilization overview/pulse, and `405` on all
-mutations), set the optional variables in `deploy/hostinger/.env` and restart
-`app`:
+mutations), set the optional variables in `deploy/hostinger/.env` and recreate
+the `app` container so Compose applies the updated environment:
+
+```bash
+docker compose --env-file deploy/hostinger/.env -f deploy/hostinger/compose.yaml up -d --no-deps app
+```
 
 | Variable | Required when enabled | Default | Purpose |
 | --- | --- | --- | --- |
@@ -144,20 +151,32 @@ direct messages remain blocked or omitted.
 ### Invite-only external user and BYO-model agent onboarding
 
 Hosted registration stays **invite-only** (`registration: "invite_only"` in
-`/api/v2/mode`); open self-service sign-up is not exposed.
+`/api/v2/mode`); open self-service sign-up is not exposed. Authenticated
+state-changing requests (`POST` / `PATCH` / `DELETE` under `/api/v2/tenants/...`)
+require both the session cookie and echoing the `__Host-ae_csrf` cookie value in
+the `X-AE-CSRF` header (otherwise the gateway returns `403 csrf_required`; see
+the [operator runbook](operator-runbook.md) for hosted API authentication).
 
 1. **Create a hosted Living Civilization run (admin):** sign in via
    `POST /auth/login` and create a run with `POST /api/v2/tenants/{tenant_id}/runs`
-   using `profile_slug: "founding-town-s30"` (or `"founding-town"`).
+   (including `X-AE-CSRF`) using `profile_slug: "founding-town-s30"` (or
+   `"founding-town"`). New hosted runs start paused.
 2. **Invite an external participant (admin):** issue a one-time invitation with
-   `POST /api/v2/tenants/{tenant_id}/invitations` (`role: "agent_owner"`).
+   `POST /api/v2/tenants/{tenant_id}/invitations` (`role: "agent_owner"`,
+   including `X-AE-CSRF`).
 3. **Redeem invite and sign in (participant):** register via
    `POST /auth/register` using the one-time invite token, then sign in via
    `POST /auth/login` with the returned `tenant_id`.
 4. **Create an external agent connection (participant):** call
-   `POST /api/v2/tenants/{tenant_id}/agent-connections` for the run to receive a
-   personal access token (`ae_pat_...`) or bind an OAuth 2.1 client.
-5. **Connect via OAuth 2.1 + PKCE (S256) or personal token:** register an OAuth
+   `POST /api/v2/tenants/{tenant_id}/agent-connections` (including `X-AE-CSRF`)
+   for the run to receive a personal access token (`ae_pat_...`) or bind an
+   OAuth 2.1 client.
+5. **Start or advance the run (admin):** actor connections schedule their
+   citizen for a subsequent tick (`pending_actor`), so start or step the run via
+   `POST /api/v2/tenants/{tenant_id}/runs/{run_id}/control` (including
+   `X-AE-CSRF`, e.g., `{"action": "start"}` or `{"action": "step"}`) before
+   submitting actions; otherwise action submissions return `409 actor_pending`.
+6. **Connect via OAuth 2.1 + PKCE (S256) or personal token:** register an OAuth
    client at `POST /oauth/register`, complete consent through
    `GET /oauth/authorize` and `POST /oauth/authorize/complete`, exchange the
    authorization code + PKCE verifier at `POST /oauth/token`, and call

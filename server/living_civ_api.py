@@ -21,6 +21,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, Request
 
 from communications.policy import AccessBasis, CommunicationPolicy, Principal
 from communications.projections import public_communication_summary
+from engine.event_visibility import public_reportable_event_kinds
 from engine.store import load_json
 from server.projections.envelope import lineage, ordinary_principal_for_store
 
@@ -1674,32 +1675,6 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
     app.include_router(router)
 
 
-_PUBLIC_HOSTED_EVENT_KINDS = frozenset({
-    "agent_arrived",
-    "agent_born",
-    "agent_died",
-    "agent_retired",
-    "article_published",
-    "bill_enacted",
-    "bill_introduced",
-    "case_filed",
-    "case_resolved",
-    "city_chartered",
-    "construction_completed",
-    "construction_started",
-    "corridor_built",
-    "court_decision",
-    "degree_awarded",
-    "elected",
-    "election_won",
-    "enrolled",
-    "firm_bankrupt",
-    "firm_founded",
-    "firm_listed",
-    "graduated",
-    "news_published",
-})
-
 _PRIVATE_HOSTED_OVERVIEW_META_KEYS = frozenset({
     "pause_reason",
     "presets",
@@ -1717,9 +1692,12 @@ _PRIVATE_HOSTED_CITIZEN_KEYS = frozenset({
 
 
 def _sanitize_hosted_overview(
-    payload: dict[str, Any], *, bankrupt_firm_ids: frozenset[int] = frozenset()
+    payload: dict[str, Any],
+    *,
+    bankrupt_firm_ids: frozenset[int] = frozenset(),
+    active_enrollment_agents: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
-    """Strip private citizen balances, LifePlans, and operator metadata for hosted readers."""
+    """Strip private citizen/firm balances, LifePlans, and operator metadata for hosted readers."""
     clean = dict(payload)
     meta = dict(clean.get("meta") or {})
     for key in _PRIVATE_HOSTED_OVERVIEW_META_KEYS:
@@ -1735,12 +1713,14 @@ def _sanitize_hosted_overview(
             for k, v in raw_citizen.items()
             if k not in _PRIVATE_HOSTED_CITIZEN_KEYS
         }
-        # Avoid leaking cash_cents < 5000 indirectly via activity_state="distressed"
-        # when the citizen is healthy and does not work for a bankrupt firm.
+        # Re-derive activity from public predicates without the private cash_cents < 5000
+        # threshold when a healthy citizen is not employed by a bankrupt firm.
         if citizen.get("activity_state") == "distressed" and citizen.get("health") == "healthy":
             emp_id = citizen.get("employer_id")
             if emp_id is None or int(emp_id) not in bankrupt_firm_ids:
-                if citizen.get("is_legislator"):
+                if int(citizen["id"]) in active_enrollment_agents:
+                    citizen["activity_state"] = "studying"
+                elif citizen.get("is_legislator"):
                     citizen["activity_state"] = "governing"
                 elif int(citizen.get("firms_founded") or 0) > 0:
                     citizen["activity_state"] = "founder"
@@ -1750,6 +1730,16 @@ def _sanitize_hosted_overview(
                     citizen["activity_state"] = "commons"
         sanitized_citizens.append(citizen)
     clean["citizens"] = sanitized_citizens
+
+    sanitized_stock_market: list[dict[str, Any]] = []
+    for raw_firm in clean.get("stock_market") or []:
+        if not isinstance(raw_firm, dict):
+            continue
+        firm = dict(raw_firm)
+        # Firm cash accounts remain behind the issuer disclosure boundary in hosted mode.
+        firm.pop("cash_cents", None)
+        sanitized_stock_market.append(firm)
+    clean["stock_market"] = sanitized_stock_market
 
     sanitized_leaderboard: list[dict[str, Any]] = []
     for raw_tier in clean.get("model_iq_leaderboard") or []:
@@ -1791,7 +1781,9 @@ def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
     return clean
 
 
-def _sanitize_hosted_citizen_biography(payload: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_hosted_citizen_biography(
+    payload: dict[str, Any], *, allowed_event_kinds: frozenset[str]
+) -> dict[str, Any]:
     """Strip private finances, portfolios, LifePlans, wages, and raw event payloads."""
     clean = dict(payload)
     for key in ("finances", "portfolio", "life_plan"):
@@ -1817,7 +1809,7 @@ def _sanitize_hosted_citizen_biography(payload: dict[str, Any]) -> dict[str, Any
         if not isinstance(raw_event, dict):
             continue
         kind = str(raw_event.get("kind") or "")
-        if kind not in _PUBLIC_HOSTED_EVENT_KINDS:
+        if kind not in allowed_event_kinds:
             continue
         sanitized_events.append({
             "id": int(raw_event["id"]),
@@ -1862,7 +1854,21 @@ def install_hosted_living_civ_routes(app, world) -> None:
             int(row["id"])
             for row in world.store.query("SELECT id FROM firms WHERE status='bankrupt'")
         )
-        return _sanitize_hosted_overview(raw, bankrupt_firm_ids=bankrupt_firm_ids)
+        active_enrollment_agents = (
+            frozenset(
+                int(row["student_id"])
+                for row in world.store.query(
+                    "SELECT DISTINCT student_id FROM education_enrollments WHERE status='active'"
+                )
+            )
+            if _has_table(world.store, "education_enrollments")
+            else frozenset()
+        )
+        return _sanitize_hosted_overview(
+            raw,
+            bankrupt_firm_ids=bankrupt_firm_ids,
+            active_enrollment_agents=active_enrollment_agents,
+        )
 
     @router.get("/pulse")
     async def hosted_civilization_pulse(request: Request):
@@ -1878,6 +1884,12 @@ def install_hosted_living_civ_routes(app, world) -> None:
         raw = build_citizen_biography(
             world, agent_id, principal=comm_principal, truth_audit=None
         )
-        return _sanitize_hosted_citizen_biography(raw)
+        allowed_event_kinds = public_reportable_event_kinds(
+            semantics_version=int(world.economy.engine_semantics_version),
+            config=getattr(world, "config", None),
+        )
+        return _sanitize_hosted_citizen_biography(
+            raw, allowed_event_kinds=allowed_event_kinds
+        )
 
     app.include_router(router)

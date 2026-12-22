@@ -183,7 +183,7 @@ def _seed_private_canaries(world: Any) -> int:
     )
     assert trial_res["ok"], trial_res
 
-    # 5. Private financial event on agent 1 (must be filtered out of hosted recent_events)
+    # 5. Private financial event (must be excluded) + public lifecycle event (must be included without payload)
     store.insert(
         "events",
         tick=tick,
@@ -192,6 +192,15 @@ def _seed_private_canaries(world: Any) -> int:
         subject_type="agent",
         subject_id=a1,
         payload_json=json.dumps({"secret_note": CANARY_MEMORY, "amount_cents": 777777}),
+    )
+    store.insert(
+        "events",
+        tick=tick,
+        phase="lifecycle",
+        kind="arrival",
+        subject_type="agent",
+        subject_id=a1,
+        payload_json=json.dumps({"secret_note": CANARY_MEMORY}),
     )
     store.commit()
     return a1
@@ -466,6 +475,9 @@ def test_hosted_world_and_spectator_living_civ_privacy_inprocess(
             assert "presets" not in spec_overview["meta"]
             assert "pause_reason" not in spec_overview["meta"]
             assert "total_spend_usd" not in spec_overview["meta"]
+            assert spec_overview["stock_market"]
+            for firm in spec_overview["stock_market"]:
+                assert "cash_cents" not in firm, firm
             assert spec_overview["citizens"]
             for cit in spec_overview["citizens"]:
                 for forbidden_key in (
@@ -514,9 +526,40 @@ def test_hosted_world_and_spectator_living_civ_privacy_inprocess(
                 assert "wage_cents" not in bio["employment"]
             for matter in bio.get("court_matters") or []:
                 assert "rationale_summary" not in matter
+            ev_kinds = [ev["kind"] for ev in (bio.get("recent_events") or [])]
+            assert "arrival" in ev_kinds
+            assert "bank_deposit" not in ev_kinds
+            assert "life_plan_updated" not in ev_kinds
             for ev in bio.get("recent_events") or []:
                 assert "payload" not in ev
-                assert ev["kind"] != "bank_deposit"
+
+            # Verify hosted activity sanitizer preserves "studying" for low-cash healthy students
+            # without revealing private cash threshold (< 5000 cents).
+            from server.living_civ_api import _sanitize_hosted_overview
+
+            student_sanitized = _sanitize_hosted_overview(
+                {
+                    "meta": {"presets": ["x"], "pause_reason": "err", "total_spend_usd": 1.0},
+                    "citizens": [
+                        {
+                            "id": 99,
+                            "health": "healthy",
+                            "employer_id": 1,
+                            "is_legislator": False,
+                            "firms_founded": 0,
+                            "activity_state": "distressed",
+                            "cash_cents": 100,
+                            "net_worth_cents": 100,
+                        }
+                    ],
+                    "stock_market": [{"id": 1, "name": "Firm 1", "cash_cents": 500_000}],
+                    "model_iq_leaderboard": [],
+                },
+                bankrupt_firm_ids=frozenset(),
+                active_enrollment_agents=frozenset({99}),
+            )
+            assert student_sanitized["citizens"][0]["activity_state"] == "studying"
+            assert "cash_cents" not in student_sanitized["stock_market"][0]
     finally:
         asyncio.run(supervisor.shutdown())
 
