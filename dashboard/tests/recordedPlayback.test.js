@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  buildDayLegMarkers,
   buildEventMarkers,
   clampElapsed,
   playbackElapsed,
@@ -8,6 +9,7 @@ import {
   stepPlaybackToEvent,
   updatePlayback,
 } from "../src/lib/recordedPlayback.js";
+import { dayClock, legPlan } from "../src/lib/liveCity.js";
 
 test("play, pause, resume and speed changes preserve a continuous presentation clock", () => {
   let clock = { elapsed: 0, startedAt: null, speed: 1 };
@@ -46,4 +48,33 @@ test("seekPlayback, buildEventMarkers and stepPlaybackToEvent operate determinis
   const back1 = stepPlaybackToEvent(fwd2, markers, -1, 1000, 1000);
   assert.equal(back1.elapsed, 500);
   assert.deepEqual(stepPlaybackToEvent(paused, [], 1, 1000, 1000), paused);
+});
+
+test("buildDayLegMarkers maps weighted legs without wrapping evening to morning", () => {
+  const agents = [
+    // movers: leg0 (morning->business)=2, leg1 (business->evening)=1, leg2 (evening->morning)=2 -> total=5
+    { anchors: [{ placeId: 1 }, { placeId: 2 }, { placeId: 2 }] },
+    { anchors: [{ placeId: 1 }, { placeId: 2 }, { placeId: 3 }] },
+  ];
+  const plan = legPlan(agents, { dayMs: 90000 });
+  const markers = buildDayLegMarkers(plan, 5);
+  assert.equal(markers.length, 3);
+  assert.deepEqual(markers.map(m => m.kind), ["morning", "business", "evening"]);
+  // Weighted boundaries: leg0=2/5 (0..36000), leg1=1/5 (36000..54000), leg2=2/5 (54000..90000).
+  assert.deepEqual(markers.map(m => m.elapsed), [0, 36000, 54000]);
+  assert.equal(dayClock(markers[0].elapsed, plan).nearIndex, 0);
+  assert.equal(dayClock(markers[1].elapsed, plan).nearIndex, 1);
+  assert.equal(dayClock(markers[2].elapsed, plan).nearIndex, 2);
+  assert.ok(markers[2].elapsed < plan.dayMs);
+
+  // When evening->morning has 0 movers, evening marker still resolves to nearIndex 2 without wrapping.
+  const twoLegAgents = [
+    { anchors: [{ placeId: 1 }, { placeId: 2 }, { placeId: 1 }] },
+  ];
+  const twoLegPlan = legPlan(twoLegAgents, { dayMs: 90000 });
+  const twoMarkers = buildDayLegMarkers(twoLegPlan, 6);
+  const eveningMarker = twoMarkers.find(m => m.kind === "evening");
+  assert.ok(eveningMarker);
+  assert.ok(eveningMarker.elapsed < twoLegPlan.dayMs);
+  assert.equal(dayClock(eveningMarker.elapsed, twoLegPlan).nearIndex, 2);
 });

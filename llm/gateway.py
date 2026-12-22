@@ -44,6 +44,7 @@ from .replay_store import (
     _logical_replay_call,
     _logical_replay_digest,
     compute_replay_execution_stats,
+    copy_prompt_blobs_for_request,
     event_payload_identity,
     inflate_prompt_refs,
     init_replay_inherited_prefix,
@@ -2295,14 +2296,37 @@ class Gateway:
     def _log_replay_call(self, req: LLMRequest, cache_key: str, row) -> int:
         """Copy original accounting so governor stages and scheduling replay exactly."""
         level_before = self.governor.level()
-        call_id = self.store.insert(
-            "llm_calls", tick=req.tick, agent_id=req.agent_id, role=req.role,
+        request_json = row["request_json"]
+        copied_refs: list[tuple[str, str]] = []
+        if request_json and f'"{PROMPT_REF_SENTINEL}"' in str(request_json):
+            if self._has_prompt_dedup_tables():
+                copied_refs = copy_prompt_blobs_for_request(
+                    self.replay_conn, self.store.conn, str(request_json),
+                )
+            elif self.replay_conn is not None:
+                request_json = inflate_prompt_refs(
+                    self.replay_conn, str(request_json), has_blob_table=True,
+                )
+        insert_kwargs: dict[str, Any] = dict(
+            tick=req.tick, agent_id=req.agent_id, role=req.role,
             provider=row["provider"], model=row["model"], purpose=req.purpose,
-            cache_key=row["cache_key"] or cache_key, request_json=row["request_json"],
+            cache_key=row["cache_key"] or cache_key, request_json=request_json,
             response_json=row["response_json"], in_tokens=int(row["in_tokens"]),
             out_tokens=int(row["out_tokens"]), cached=int(row["cached"]),
             cost_usd=float(row["cost_usd"]), latency_ms=int(row["latency_ms"] or 0),
-            created_at=row["created_at"] or datetime.now(timezone.utc).isoformat())
+            created_at=row["created_at"] or datetime.now(timezone.utc).isoformat(),
+        )
+        if self._has_cached_in_tokens_col():
+            row_keys = row.keys() if hasattr(row, "keys") else ()
+            if "cached_in_tokens" in row_keys:
+                insert_kwargs["cached_in_tokens"] = max(0, int(row["cached_in_tokens"] or 0))
+        call_id = self.store.insert("llm_calls", **insert_kwargs)
+        if copied_refs:
+            self.store.executemany(
+                "INSERT OR REPLACE INTO prompt_blob_refs(llm_call_id, field_path, sha256) "
+                "VALUES (?,?,?)",
+                [(call_id, fp, digest) for fp, digest in copied_refs],
+            )
         self.governor.record_cost(call_id, float(row["cost_usd"]), req.purpose)
         self._log_governor_transitions(req.tick, level_before)
         return call_id

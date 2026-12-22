@@ -1253,7 +1253,14 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             principal=principal,
         )
         markers = build_rule_revision_markers(revisions)
-        registry = GovernableParameterRegistry().describe()
+        eco = getattr(world, "economy", None)
+        sandbox = getattr(eco, "constitutional_sandbox", None) if eco is not None else None
+        if sandbox is not None and hasattr(sandbox, "registry"):
+            registry = sandbox.registry.describe()
+        else:
+            raw_sem = (getattr(world, "config", None) or {}).get("engine_semantics_version")
+            sem_ver = int(raw_sem) if raw_sem is not None else None
+            registry = GovernableParameterRegistry(engine_semantics_version=sem_ver).describe()
         pol_cfg = (getattr(world, "config", None) or {}).get("political_model") or {}
         data = {
             "constitutional_sandbox_enabled": bool(

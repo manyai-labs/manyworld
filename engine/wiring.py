@@ -157,7 +157,9 @@ def wire_core_institutions(
         config.get("information_economy"),
         engine_semantics_version=semantics,
     )
-    economy.constitutional_sandbox = ConstitutionalSandbox()
+    economy.constitutional_sandbox = ConstitutionalSandbox(
+        engine_semantics_version=semantics
+    )
     economy.politics = PoliticalEconomy(
         store,
         economy.ledger,

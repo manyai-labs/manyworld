@@ -53,6 +53,53 @@ def store_prompt_blob(conn, text: str, *, min_chunk_length: int = 50) -> str | d
     return {PROMPT_REF_SENTINEL: digest}
 
 
+def copy_prompt_blobs_for_request(
+    source_conn: Optional[sqlite3.Connection],
+    dest_conn: sqlite3.Connection,
+    request_json: str | None,
+) -> list[tuple[str, str]]:
+    """Copy referenced ``prompt_blobs`` from source replay DB into destination DB.
+
+    Returns ``[(field_path, sha256), ...]`` for ``prompt_blob_refs`` insertion.
+    Fails closed with ``ReplayReferenceError`` if any referenced blob is missing
+    or corrupt in the replay source.
+    """
+    if not request_json or f'"{PROMPT_REF_SENTINEL}"' not in request_json:
+        return []
+    try:
+        doc = json.loads(request_json)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(doc, dict):
+        return []
+    refs: list[tuple[str, str]] = []
+    for field in ("system", "user"):
+        val = doc.get(field)
+        if isinstance(val, dict) and set(val.keys()) == {PROMPT_REF_SENTINEL}:
+            digest = val[PROMPT_REF_SENTINEL]
+            if not (isinstance(digest, str) and len(digest) == 64):
+                raise ReplayReferenceError(f"invalid prompt_blob ref on {field}")
+            if source_conn is None or not _has_prompt_blobs_table(source_conn):
+                raise ReplayReferenceError(f"missing source prompt_blobs table for {field} ({digest})")
+            row = source_conn.execute(
+                "SELECT content, byte_len FROM prompt_blobs WHERE sha256=?",
+                (digest,),
+            ).fetchone()
+            if row is None:
+                raise ReplayReferenceError(f"missing prompt_blob {digest} for {field}")
+            content = str(row[0])
+            encoded = content.encode("utf-8")
+            actual = hashlib.sha256(encoded).hexdigest()
+            if actual != digest:
+                raise ReplayReferenceError(f"corrupt prompt_blob {digest} (got {actual})")
+            dest_conn.execute(
+                "INSERT OR IGNORE INTO prompt_blobs(sha256, byte_len, content) VALUES (?,?,?)",
+                (digest, len(encoded), content),
+            )
+            refs.append((field, digest))
+    return refs
+
+
 def inflate_prompt_refs(
     conn: Optional[sqlite3.Connection],
     request_json: str | None,

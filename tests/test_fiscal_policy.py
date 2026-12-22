@@ -201,3 +201,65 @@ def test_fiscal_rebate_persists_last_tick_across_government_restart(tmp_path: Pa
         assert ledger.reconcile()[0] is True
     finally:
         store.close()
+
+
+def test_constitutional_revision_applies_and_restores_fiscal_parameters(tmp_path: Path):
+    from engine.government import Government
+    from engine.packs.constitutional_rules import ConstitutionalSandbox
+
+    store = Store(str(tmp_path / "const_fiscal.db"))
+    try:
+        ledger = Ledger(store)
+        gov = Government(
+            store,
+            ledger,
+            {"enabled": True},
+            engine_semantics_version=30,
+            fiscal_policy_cfg={"regime": "us_federal_2018_scaled", "us_fed_scale_factor": 1.0, "saez_ema_alpha": 0.02},
+        )
+
+        class _Eco:
+            def __init__(self, g):
+                self.government = g
+                self.ledger = ledger
+                self.config = {"fiscal_policy": dict(g.fiscal_policy.cfg)}
+
+        eco = _Eco(gov)
+        sandbox = ConstitutionalSandbox()
+        assert sandbox.current_value(store, "fiscal_policy.us_fed_scale_factor", economy=eco) == pytest.approx(1.0)
+        assert sandbox.current_value(store, "fiscal_policy.saez_ema_alpha", economy=eco) == pytest.approx(0.02)
+
+        before_tax, _ = gov.fiscal_policy.compute_withholding(2_000_000)
+        sandbox.record_enacted_revisions(
+            store,
+            tick=1,
+            bill_id=None,
+            policy_changes={"fiscal_policy.us_fed_scale_factor": 2.0, "fiscal_policy.saez_ema_alpha": 0.05},
+            effective_lag_ticks=1,
+            action_type="test_enactment",
+            actor_id=None,
+            economy=eco,
+        )
+        activated = sandbox.apply_due_revisions(store, tick=2, economy=eco, ledger=ledger)
+        assert len(activated) == 2
+        assert gov.fiscal_policy.cfg["us_fed_scale_factor"] == pytest.approx(2.0)
+        assert gov.fiscal_policy.cfg["saez_ema_alpha"] == pytest.approx(0.05)
+        after_tax, _ = gov.fiscal_policy.compute_withholding(2_000_000)
+        assert after_tax != before_tax
+
+        # Simulate resume: fresh Government restores active constitutional fiscal values via sync_active_revisions.
+        gov_resumed = Government(
+            store,
+            ledger,
+            {"enabled": True},
+            engine_semantics_version=30,
+            fiscal_policy_cfg={"regime": "us_federal_2018_scaled", "us_fed_scale_factor": 1.0, "saez_ema_alpha": 0.02},
+        )
+        eco_resumed = _Eco(gov_resumed)
+        sandbox.sync_active_revisions(store, eco_resumed)
+        assert gov_resumed.fiscal_policy.cfg["us_fed_scale_factor"] == pytest.approx(2.0)
+        assert gov_resumed.fiscal_policy.cfg["saez_ema_alpha"] == pytest.approx(0.05)
+        resumed_tax, _ = gov_resumed.fiscal_policy.compute_withholding(2_000_000)
+        assert resumed_tax == after_tax
+    finally:
+        store.close()

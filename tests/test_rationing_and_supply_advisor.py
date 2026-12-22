@@ -142,3 +142,83 @@ def test_supply_chain_advisor_diamond_dag_and_cycle_rejection(tmp_path: Path):
             pn.balance_chain(1, 1)
     finally:
         store.close()
+
+
+def test_supply_advisor_capital_constraint_and_sem29_context_gating(tmp_path: Path):
+    store = Store(str(tmp_path / "cap_gate.db"))
+    try:
+        ledger = Ledger(store)
+        treasury = ledger.system_account("sys:treasury", currency_code="USD")
+        owner = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Owner',30,'healthy',1)").lastrowid)
+        store.execute("INSERT OR IGNORE INTO regions(id,name,currency_code) VALUES(1,'North','USD')")
+        fid = int(store.execute(
+            "INSERT INTO firms(name,sector,status,currency_code,shares_outstanding,product_json,inventory,founded_tick,region_id) "
+            "VALUES('Weavery','mfg','private','USD',100,'{\"product\":\"cloth\",\"unit_price_cents\":100,\"output_per_worker\":5}',0,0,1)"
+        ).lastrowid)
+        facct = ledger.create_account("firm", fid, "checking", currency_code="USD")
+        store.update("firms", fid, account_id=facct)
+        ledger.transfer(0, treasury, facct, 50_000, kind="seed")
+        sup_id = int(store.execute(
+            "INSERT INTO firms(name,sector,status,currency_code,shares_outstanding,product_json,inventory,founded_tick,region_id) "
+            "VALUES('YarnCo','mfg','private','USD',100,'{\"product\":\"yarn\",\"unit_price_cents\":10,\"output_per_worker\":5}',100,0,1)"
+        ).lastrowid)
+        sup_acct = ledger.create_account("firm", sup_id, "checking", currency_code="USD")
+        store.update("firms", sup_id, account_id=sup_acct)
+        store.execute(
+            "INSERT INTO production_sites(firm_id,product_key,opening_inventory,resource_units) VALUES(?,'yarn',100,NULL)",
+            (sup_id,),
+        )
+        store.execute(
+            "INSERT INTO production_sites(firm_id,product_key,opening_inventory,resource_units,capital_product_key,machine_daily_units,machine_lifetime_units) "
+            "VALUES(?,'cloth',0,NULL,'loom',4,10)",
+            (fid,),
+        )
+        store.execute("INSERT INTO production_recipe_inputs(firm_id,product_key,units_per_output) VALUES(?,'yarn',1)", (fid,))
+        txn = ledger.transfer(0, facct, sup_acct, 1000, kind="supplier_purchase")
+        store.execute(
+            "INSERT INTO supplier_orders(tick,buyer_firm_id,supplier_firm_id,actor_id,request_key,product_key,quantity,unit_price_cents,currency_code,buyer_account_id,supplier_account_id,status,transaction_id) "
+            "VALUES(0,?,?,?,'k-yarn','yarn',100,10,'USD',?,?,'fulfilled',?)",
+            (fid, sup_id, owner, facct, sup_acct, txn),
+        )
+        store.commit()
+
+        class _Ctrl:
+            def controls(self, a, f):
+                return a == owner and f == fid
+
+        class _Eco(_FakeNetEconomy):
+            def __init__(self, s, sem_ver):
+                super().__init__(s)
+                self.engine_semantics_version = sem_ver
+                self.business_control = _Ctrl()
+
+        # Zero usable machines -> capital_capacity == 0 MUST bottleneck despite 100 units of yarn!
+        pn30 = ProductionNetwork(_Eco(store, 30), {"sites": []})
+        assert pn30.max_batches(fid, 1) == 0
+        assert pn30.limiting_input(fid, 1) == "capital_capacity"
+
+        # Install 1 machine (daily=4, lifetime=10) -> capital_capacity == 4.
+        loom_txn = ledger.transfer(0, facct, sup_acct, 100, kind="supplier_purchase")
+        loom_order = int(store.execute(
+            "INSERT INTO supplier_orders(tick,buyer_firm_id,supplier_firm_id,actor_id,request_key,product_key,quantity,unit_price_cents,currency_code,buyer_account_id,supplier_account_id,status,transaction_id) "
+            "VALUES(0,?,?,?,'k-loom','loom',1,100,'USD',?,?,'fulfilled',?)",
+            (fid, sup_id, owner, facct, sup_acct, loom_txn),
+        ).lastrowid)
+        store.execute(
+            "INSERT INTO production_capital(firm_id,actor_id,request_key,installed_tick,order_id) VALUES(?,?,'cap-1',0,?)",
+            (fid, owner, loom_order),
+        )
+        store.commit()
+        assert pn30.max_batches(fid, 1) == 4
+        assert pn30.limiting_input(fid, 1) == "capital_capacity"
+
+        # decision_context MUST omit 'bottleneck' under Semantics 29 and include it under Semantics 30.
+        ctx30 = pn30.decision_context(owner, 1)
+        assert ctx30 is not None and "bottleneck" in ctx30["sites"][0]
+        assert ctx30["sites"][0]["bottleneck"]["max_batches"] == 4
+
+        pn29 = ProductionNetwork(_Eco(store, 29), {"sites": []})
+        ctx29 = pn29.decision_context(owner, 1)
+        assert ctx29 is not None and "bottleneck" not in ctx29["sites"][0]
+    finally:
+        store.close()

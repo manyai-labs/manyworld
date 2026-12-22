@@ -424,6 +424,53 @@ def test_v4_domain_candidates_utility_probe_gating():
     assert "utility_probe" in d30.candidates_json
 
 
+def test_typed_decision_policy_wires_configured_utility_probes_at_runtime():
+    from agents.typed_policy import TypedDecisionPolicy
+
+    ctx = {
+        "tick": 1,
+        "purpose": "decision",
+        "agent": {"id": 1, "age": 30, "health": "healthy", "retired": False, "dependents": 0},
+        "state": {"checking_balance": 10_000, "currency_code": "USD", "employed": True, "wage": 500},
+        "prices": [{"firm_id": 1, "price": 1000, "inventory": 5, "currency_code": "USD", "product": "bread"}],
+        "pending_job_ids": [],
+        "beliefs": {"sentiment": 0.5},
+        "memories": [],
+    }
+    base_dp = {
+        "version": "bounded-economic-choice-v3",
+        "primary": {"provider": "scripted", "model": "scripted"},
+        "activation_tick": 1,
+    }
+    cfg29 = {
+        "seed": 1,
+        "engine_semantics_version": 29,
+        "llm": {"decision_policy": base_dp},
+        "cognition": {"utility_probes": {"enabled": True, "default_model": "crra", "default_eta": 1.5}},
+    }
+    m29 = TypedDecisionPolicy(None, cfg29).prepare(ctx, 1)
+    assert m29 is not None and "utility_delta_milli" not in m29.candidates_json
+
+    cfg30 = {**cfg29, "engine_semantics_version": 30}
+    m30 = TypedDecisionPolicy(None, cfg30).prepare(ctx, 1)
+    assert m30 is not None and "utility_delta_milli" in m30.candidates_json
+
+    # Also verify v4 runtime wiring via TypedDecisionPolicy.
+    cfg30_v4 = {
+        **cfg30,
+        "llm": {
+            "decision_policy": {
+                **base_dp,
+                "version": POLICY_VERSION_V4,
+                "domains": ["consumption", "career"],
+                "strategic_review_interval_ticks": 0,
+            }
+        },
+    }
+    m30_v4 = TypedDecisionPolicy(None, cfg30_v4).prepare(ctx, 1)
+    assert m30_v4 is not None and "utility_probe" in m30_v4.candidates_json
+
+
 def test_life_plan_escalate_wake_and_action_template_reflex(tmp_path: Path):
     store, cfg = _setup_store(tmp_path, "lp_reflex.db")
     try:

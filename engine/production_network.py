@@ -646,7 +646,8 @@ class ProductionNetwork:
             cash = account["balance_cents"]
             snapshot["firm_cash_cents"] = cash
             snapshot["currency_code"] = firm["currency_code"]
-            snapshot["bottleneck"] = self._bottleneck_report(firm_id, tick)
+            if self.e.engine_semantics_version >= 30:
+                snapshot["bottleneck"] = self._bottleneck_report(firm_id, tick)
             sites.append(snapshot)
             desired = int(self.e.firms.product(firm)["output_per_worker"]) * max(1,len(self.e.firms.active_employees(firm_id)))
             needs = {key:max(0,desired*units-snapshot["material_stock"][key]) for key,units in snapshot["recipe"].items()}
@@ -693,9 +694,16 @@ class ProductionNetwork:
         res_rem = snapshot.get("resource_remaining_units")
         if res_rem is not None:
             limits.append((max(0, int(res_rem)), "resource_reserve"))
-        cap = snapshot.get("capital")
-        if isinstance(cap, dict) and cap.get("daily_capacity") is not None:
-            limits.append((max(0, int(cap["daily_capacity"])), "capital_capacity"))
+        site = self.site(firm_id)
+        if site is not None and site["capital_product_key"]:
+            machines = self._machines(site, tick + 1)
+            daily_units = max(0, int(site["machine_daily_units"] or 0))
+            life_units = max(0, int(site["machine_lifetime_units"] or 0))
+            cap_daily = sum(
+                max(0, min(daily_units, life_units - int(m["worn"])))
+                for m in machines
+            )
+            limits.append((cap_daily, "capital_capacity"))
         if not limits:
             return {
                 "firm_id": int(firm_id),

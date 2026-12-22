@@ -48,6 +48,54 @@ export function buildEventMarkers(events, { maxTick = 1, durationMs = 1 } = {}) 
   return markers;
 }
 
+const DAY_SLOT_LABELS = [
+  { index: 0, kind: "morning", label: "Morning" },
+  { index: 1, kind: "business", label: "Business" },
+  { index: 2, kind: "evening", label: "Evening" },
+];
+
+/**
+ * Derive scrub markers directly from a day's movement-weighted playback legs.
+ * Each marker sits strictly inside [0, dayMs - 1] at the leg boundary for that
+ * phase so `dayClock()` never wraps Evening back onto Morning of the next cycle.
+ */
+export function buildDayLegMarkers(plan, tick = 0) {
+  const legs = Array.isArray(plan?.legs) ? plan.legs : [];
+  const dayMs = Number.isFinite(plan?.dayMs) && plan.dayMs > 0 ? plan.dayMs : 1;
+  const maxWithin = Math.max(0, Math.round(dayMs) - 1);
+  if (legs.length < 3) {
+    return DAY_SLOT_LABELS.map((slot, idx) => ({
+      id: `t${tick}-${slot.kind}`,
+      tick: idx,
+      kind: slot.kind,
+      label: slot.label,
+      elapsed: Math.min(maxWithin, Math.round((idx / 3) * dayMs)),
+    }));
+  }
+  const markers = [];
+  for (const slot of DAY_SLOT_LABELS) {
+    const leg = legs[slot.index];
+    const prevLeg = legs[(slot.index + 2) % 3];
+    let elapsed = null;
+    if (leg && leg.ms > 0) {
+      elapsed = Math.min(maxWithin, Math.max(0, Math.round(leg.startMs)));
+    } else if (prevLeg && prevLeg.ms > 0) {
+      elapsed = Math.min(maxWithin, Math.max(0, Math.round(prevLeg.endMs) - 1));
+    }
+    if (elapsed !== null) {
+      markers.push({
+        id: `t${tick}-${slot.kind}`,
+        tick: slot.index,
+        kind: slot.kind,
+        label: slot.label,
+        elapsed,
+      });
+    }
+  }
+  markers.sort((a, b) => a.elapsed - b.elapsed || a.tick - b.tick);
+  return markers;
+}
+
 /** Jump to the previous or next event marker relative to current elapsed. */
 export function stepPlaybackToEvent(clock, markers, direction, durationMs, now) {
   if (!Array.isArray(markers) || markers.length === 0) return clock;

@@ -361,14 +361,31 @@ def default_governable_parameters() -> tuple[GovernableParameter, ...]:
     )
 
 
+SEMANTICS_30_ONLY_GOVERNABLE_KEYS = frozenset({
+    "fiscal_policy.saez_ema_alpha",
+    "fiscal_policy.us_fed_scale_factor",
+})
+
+
 class GovernableParameterRegistry:
     """Fail-closed registry validating constitutional parameter proposals across Domain Packs."""
 
-    def __init__(self, parameters: Iterable[GovernableParameter] | None = None) -> None:
+    def __init__(
+        self,
+        parameters: Iterable[GovernableParameter] | None = None,
+        *,
+        engine_semantics_version: int | None = None,
+    ) -> None:
         self._params: dict[str, GovernableParameter] = {}
-        for param in (
-            default_governable_parameters() if parameters is None else parameters
-        ):
+        if parameters is None:
+            source = default_governable_parameters()
+            if engine_semantics_version is not None and int(engine_semantics_version) < 30:
+                source = tuple(
+                    p for p in source if p.rule_key not in SEMANTICS_30_ONLY_GOVERNABLE_KEYS
+                )
+        else:
+            source = parameters
+        for param in source:
             self.register(param)
 
     def register(self, param: GovernableParameter) -> None:
@@ -539,8 +556,15 @@ class GovernableParameterRegistry:
 class ConstitutionalSandbox:
     """Applies, audits, and traces bounded institutional rule revisions across Domain Packs."""
 
-    def __init__(self, registry: GovernableParameterRegistry | None = None) -> None:
-        self.registry = registry or GovernableParameterRegistry()
+    def __init__(
+        self,
+        registry: GovernableParameterRegistry | None = None,
+        *,
+        engine_semantics_version: int | None = None,
+    ) -> None:
+        self.registry = registry or GovernableParameterRegistry(
+            engine_semantics_version=engine_semantics_version
+        )
 
     @staticmethod
     def _has_table(store: Store, name: str) -> bool:
@@ -613,6 +637,16 @@ class ConstitutionalSandbox:
                 raw = (cfg.get("communications") or {}).get("unseal_lag_ticks")
                 if raw is not None:
                     return int(raw)
+        elif rule_key == "fiscal_policy.saez_ema_alpha":
+            gov = getattr(economy, "government", None) if economy is not None else None
+            fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+            if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                return float(fp.cfg.get("saez_ema_alpha", 0.02))
+        elif rule_key == "fiscal_policy.us_fed_scale_factor":
+            gov = getattr(economy, "government", None) if economy is not None else None
+            fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+            if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                return float(fp.cfg.get("us_fed_scale_factor", 1.0))
 
         # Fallback to active policy_rules row or declared default.
         pr = store.query_one(
@@ -1074,6 +1108,26 @@ class ConstitutionalSandbox:
             if economy is not None and isinstance(getattr(economy, "config", None), dict):
                 economy.config.setdefault("communications", {})["unseal_lag_ticks"] = int(value)
             applied_detail["target"] = "communications.unseal_lag_ticks"
+        elif rule_key == "fiscal_policy.saez_ema_alpha":
+            alpha = float(value)
+            if economy is not None:
+                gov = getattr(economy, "government", None)
+                fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+                if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                    fp.cfg["saez_ema_alpha"] = alpha
+                if isinstance(getattr(economy, "config", None), dict):
+                    economy.config.setdefault("fiscal_policy", {})["saez_ema_alpha"] = alpha
+            applied_detail["target"] = "government.fiscal_policy.saez_ema_alpha"
+        elif rule_key == "fiscal_policy.us_fed_scale_factor":
+            scale = float(value)
+            if economy is not None:
+                gov = getattr(economy, "government", None)
+                fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+                if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                    fp.cfg["us_fed_scale_factor"] = scale
+                if isinstance(getattr(economy, "config", None), dict):
+                    economy.config.setdefault("fiscal_policy", {})["us_fed_scale_factor"] = scale
+            applied_detail["target"] = "government.fiscal_policy.us_fed_scale_factor"
 
         if record_metrics and not isinstance(value, bool) and isinstance(value, (int, float)):
             store.record_metric(tick, f"rule_param:{rule_key}", float(value))

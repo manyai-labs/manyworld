@@ -99,10 +99,72 @@ def test_cache_hit_rate_clamping_and_llm_stats_buckets(tmp_path: Path):
 
 
 def test_prompt_slices_sort_keys_gating():
+    from agents.prompt_slices import (
+        LIVING_CIVILIZATION_ACTIONS_SUFFIX,
+        LIVING_CIVILIZATION_S30_ACTIONS_SUFFIX,
+        assemble_domain_system_prompt,
+    )
+
     ctx_a = {"compute_plan": {"b": 1, "a": 2}}
     ctx_b = {"compute_plan": {"a": 2, "b": 1}}
     assert render_cognition_and_civic_user_slices(ctx_a, sort_keys=True) == render_cognition_and_civic_user_slices(ctx_b, sort_keys=True)
     assert render_cognition_and_civic_user_slices(ctx_a, sort_keys=False) != render_cognition_and_civic_user_slices(ctx_b, sort_keys=False)
+
+    # Semantics 29 MUST preserve historical system prompt verbatim (no S30 enum hint leakage).
+    sys29 = assemble_domain_system_prompt({}, semantics_version=29, config={}, grounding_active=False)
+    sys30 = assemble_domain_system_prompt({}, semantics_version=30, config={}, grounding_active=False)
+    assert LIVING_CIVILIZATION_ACTIONS_SUFFIX in sys29
+    assert "put free-text aspirations in notes" not in sys29
+    assert LIVING_CIVILIZATION_S30_ACTIONS_SUFFIX in sys30
+    assert "put free-text aspirations in notes" in sys30
+
+
+def test_replay_preserves_referenced_prompt_blobs_in_destination(tmp_path: Path):
+    from llm.gateway import Gateway, LLMRequest
+
+    src_path = tmp_path / "src_dedup.db"
+    rep_path = tmp_path / "rep_dedup.db"
+    cfg_src = {
+        "engine_semantics_version": 30,
+        "llm": {
+            "default_route": {"provider": "mock", "model": "mock-1"},
+            "prompt_dedup": {"enabled": True, "min_chunk_length": 40},
+        },
+    }
+    src = Store(str(src_path))
+    src.init_run_meta("src-dedup", 1, cfg_src)
+    gw_src = Gateway(src, cfg_src)
+    long_sys = "S" * 120
+    long_usr = "U" * 120
+    req = LLMRequest(tick=1, role="citizen", purpose="decision", system=long_sys, user=long_usr)
+    asyncio.run(gw_src.complete(req))
+    src.commit()
+    gw_src.close()
+    src.close()
+
+    cfg_rep = {
+        **cfg_src,
+        "replay": True,
+        "replay_source_path": str(src_path),
+    }
+    rep = Store(str(rep_path))
+    rep.init_run_meta("rep-dedup", 1, cfg_rep)
+    gw_rep = Gateway(rep, cfg_rep)
+    try:
+        asyncio.run(gw_rep.complete(req))
+        rep.commit()
+        row = rep.query_one("SELECT request_json FROM llm_calls ORDER BY id DESC LIMIT 1")
+        assert row is not None
+        assert '"_ref"' in str(row["request_json"])
+        # Replayed output DB MUST contain the referenced prompt_blobs and inflate cleanly!
+        inflated = json.loads(inflate_prompt_refs(rep.conn, str(row["request_json"]), has_blob_table=True))
+        assert inflated["system"] == long_sys
+        assert inflated["user"] == long_usr
+        assert int(rep.scalar("SELECT COUNT(*) FROM prompt_blobs")) == 2
+        assert int(rep.scalar("SELECT COUNT(*) FROM prompt_blob_refs")) == 2
+    finally:
+        gw_rep.close()
+        rep.close()
 
 
 def test_adaptive_semaphore_aimd_and_validation():

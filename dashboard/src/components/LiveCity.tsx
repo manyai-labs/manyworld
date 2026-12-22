@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { ProjectionEnvelope } from "../generated/worldOs";
 import {
-  buildEventMarkers,
+  buildDayLegMarkers,
   playbackElapsed,
   seekPlayback,
   stepPlaybackToEvent,
@@ -472,17 +472,10 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
   const [playbackPlaying, setPlaybackPlaying] = useState(false);
   const [scrubMs, setScrubMs] = useState(0);
   const dayDurationMs = plan.dayMs ?? DAY_MS;
-  const scrubMarkers = useMemo(() => {
-    const t = mapTick ?? 0;
-    return buildEventMarkers(
-      [
-        { id: `t${t}-morning`, tick: 0, kind: "morning", label: "Morning" },
-        { id: `t${t}-business`, tick: 1, kind: "business", label: "Business" },
-        { id: `t${t}-evening`, tick: 2, kind: "evening", label: "Evening" },
-      ],
-      { maxTick: 2, durationMs: dayDurationMs },
-    );
-  }, [mapTick, dayDurationMs]);
+  const scrubMarkers = useMemo(
+    () => buildDayLegMarkers(plan, mapTick ?? 0),
+    [plan, mapTick],
+  );
   const lastFrame = useRef<{
     clock: Clock;
     positions: Map<number, { x: number; y: number; offsetX: number; offsetY: number }>;
