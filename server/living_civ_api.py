@@ -1137,6 +1137,7 @@ def build_citizen_biography(
     *,
     principal: Principal | None = None,
     truth_audit=None,
+    allowed_event_kinds: frozenset[str] | None = None,
 ) -> dict[str, Any]:
     store = world.store
     if agent_id < 1 or agent_id > 9_223_372_036_854_775_807:
@@ -1292,6 +1293,23 @@ def build_citizen_biography(
             is not None
         )
 
+    if allowed_event_kinds is None:
+        event_rows = store.query(
+            "SELECT id, tick, phase, kind, payload_json FROM events "
+            "WHERE subject_type='agent' AND subject_id=? ORDER BY id DESC LIMIT 20",
+            (aid,),
+        )
+    elif allowed_event_kinds:
+        sorted_kinds = sorted(allowed_event_kinds)
+        placeholders = ",".join("?" for _ in sorted_kinds)
+        event_rows = store.query(
+            "SELECT id, tick, phase, kind, payload_json FROM events "
+            f"WHERE subject_type='agent' AND subject_id=? AND kind IN ({placeholders}) "
+            "ORDER BY id DESC LIMIT 20",
+            (aid, *sorted_kinds),
+        )
+    else:
+        event_rows = []
     recent_events = [
         {
             "id": int(r["id"]),
@@ -1300,11 +1318,7 @@ def build_citizen_biography(
             "kind": str(r["kind"]),
             "payload": load_json(r["payload_json"], {}),
         }
-        for r in store.query(
-            "SELECT id, tick, phase, kind, payload_json FROM events "
-            "WHERE subject_type='agent' AND subject_id=? ORDER BY id DESC LIMIT 20",
-            (aid,),
-        )
+        for r in event_rows
     ]
 
     news_mentions: list[dict[str, Any]] = []
@@ -1881,12 +1895,16 @@ def install_hosted_living_civ_routes(app, world) -> None:
     @router.get("/citizen/{agent_id}")
     async def hosted_civilization_citizen_biography(agent_id: int, request: Request):
         comm_principal = _ordinary_comm_principal(request)
-        raw = build_citizen_biography(
-            world, agent_id, principal=comm_principal, truth_audit=None
-        )
         allowed_event_kinds = public_reportable_event_kinds(
             semantics_version=int(world.economy.engine_semantics_version),
             config=getattr(world, "config", None),
+        )
+        raw = build_citizen_biography(
+            world,
+            agent_id,
+            principal=comm_principal,
+            truth_audit=None,
+            allowed_event_kinds=allowed_event_kinds,
         )
         return _sanitize_hosted_citizen_biography(
             raw, allowed_event_kinds=allowed_event_kinds

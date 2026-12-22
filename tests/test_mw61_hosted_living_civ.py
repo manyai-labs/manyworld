@@ -183,16 +183,8 @@ def _seed_private_canaries(world: Any) -> int:
     )
     assert trial_res["ok"], trial_res
 
-    # 5. Private financial event (must be excluded) + public lifecycle event (must be included without payload)
-    store.insert(
-        "events",
-        tick=tick,
-        phase="banking",
-        kind="bank_deposit",
-        subject_type="agent",
-        subject_id=a1,
-        payload_json=json.dumps({"secret_note": CANARY_MEMORY, "amount_cents": 777777}),
-    )
+    # 5. Public lifecycle event followed by >20 private financial events (verifies SQL kind
+    #    filtering applies before LIMIT 20 so public events are never crowded out).
     store.insert(
         "events",
         tick=tick,
@@ -202,6 +194,16 @@ def _seed_private_canaries(world: Any) -> int:
         subject_id=a1,
         payload_json=json.dumps({"secret_note": CANARY_MEMORY}),
     )
+    for idx in range(25):
+        store.insert(
+            "events",
+            tick=tick,
+            phase="banking",
+            kind="bank_deposit",
+            subject_type="agent",
+            subject_id=a1,
+            payload_json=json.dumps({"secret_note": CANARY_MEMORY, "amount_cents": 777777 + idx}),
+        )
     store.commit()
     return a1
 
