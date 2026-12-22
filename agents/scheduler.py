@@ -126,6 +126,11 @@ class Scheduler:
         if self.residence is not None:
             agents = [person for person in agents if self.residence.is_living_resident(int(person["id"]), tick)]
         wake_state = self._wake_state(tick)
+        interrupt_tags_by_agent = (
+            self._interrupt_event_tags_by_agent(tick)
+            if (self.interrupt_masks_enabled and is_external_research_semantics(sem_ver))
+            else {}
+        )
         out = []
         civic_enabled = (
             sem_ver >= 12
@@ -173,7 +178,10 @@ class Scheduler:
                     out.append(a)
                 continue
             if self.interrupt_masks_enabled and is_external_research_semantics(sem_ver):
-                tags = ["observation.salient"] if int(a["id"]) in wake_state["event_triggered"] else []
+                aid_int = int(a["id"])
+                tags = list(interrupt_tags_by_agent.get(aid_int, ()))
+                if not tags and aid_int in wake_state["event_triggered"]:
+                    tags = ["observation.salient"]
                 gate = self._interrupt_gate(a, tick, tags)
                 if gate == "suppress":
                     continue
@@ -223,6 +231,72 @@ class Scheduler:
             "event_triggered": event_triggered,
             "unpriced_holders": unpriced_holders,
         }
+
+    def _interrupt_event_tags_by_agent(self, tick: int) -> dict[int, list[str]]:
+        """Derive actor-visible domain event tags for selective interrupt mask matching."""
+        tags_map: dict[int, set[str]] = {}
+        min_tick = max(0, int(tick) - 1)
+        obs_rows = self.store.query(
+            "SELECT agent_id, entities_json, text FROM memories "
+            "WHERE tick>=? AND kind='observation' AND importance>=?",
+            (min_tick, self.event_wake_importance),
+        )
+        entity_prefix_map = {
+            "bank:": "bank.observation",
+            "firm:": "market.observation",
+            "job:": "labor.observation",
+            "gov:": "civic.observation",
+            "court:": "legal.observation",
+            "legal:": "legal.observation",
+            "commons:": "social.observation",
+        }
+        keyword_domains = (
+            ("bank.observation", ("bank", "deposit", "loan", "insolv", "run", "interest", "credit")),
+            ("labor.observation", ("wage", "job", "hired", "fired", "payroll", "unemploy", "layoff", "work")),
+            ("market.observation", ("price", "stock", "trade", "market", "auction", "goods", "share")),
+            ("legal.observation", ("court", "trial", "lawsuit", "ruling", "verdict", "contract")),
+            ("social.observation", ("commons", "post", "article", "rumor", "election", "vote")),
+        )
+        for row in obs_rows:
+            aid = int(row["agent_id"])
+            bucket = tags_map.setdefault(aid, set())
+            bucket.add("observation.salient")
+            raw_entities = load_json(row["entities_json"], []) or []
+            if isinstance(raw_entities, list):
+                for ent in raw_entities:
+                    ent_s = str(ent or "").lower()
+                    for prefix, tag in entity_prefix_map.items():
+                        if ent_s.startswith(prefix):
+                            bucket.add(tag)
+            txt = str(row["text"] or "").lower()
+            for tag, words in keyword_domains:
+                if any(w in txt for w in words):
+                    bucket.add(tag)
+
+        ev_rows = self.store.query(
+            "SELECT subject_id, kind FROM events "
+            "WHERE tick>=? AND subject_type='agent' AND subject_id IS NOT NULL",
+            (min_tick,),
+        )
+        for row in ev_rows:
+            aid = int(row["subject_id"])
+            kind = str(row["kind"] or "").strip().lower()
+            if not kind:
+                continue
+            bucket = tags_map.setdefault(aid, set())
+            bucket.add(f"event.{kind}")
+            if any(k in kind for k in ("bank", "loan", "deposit", "liquidity")):
+                bucket.add(f"bank.{kind}")
+            if any(k in kind for k in ("wage", "job", "hire", "fire", "employ", "payroll")):
+                bucket.add(f"labor.{kind}")
+            if any(k in kind for k in ("trade", "goods", "order", "stock", "price", "auction", "market")):
+                bucket.add(f"market.{kind}")
+            if any(k in kind for k in ("legal", "court", "trial", "filing", "ruling")):
+                bucket.add(f"legal.{kind}")
+            if any(k in kind for k in ("commons", "comm_", "article", "election", "vote")):
+                bucket.add(f"social.{kind}")
+
+        return {aid: sorted(tag_set) for aid, tag_set in tags_map.items()}
 
     def _civic_wake(self, agent_id: int, role: str, tick: int) -> bool:
         if role == "permit_clerk":

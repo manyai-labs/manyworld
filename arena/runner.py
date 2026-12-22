@@ -1012,8 +1012,8 @@ def run_exploitability_sweep(
         welfares: list[float] = []
         for s in seed_list:
             outcome = evaluator(arm, s)
-            all_reconciled = all_reconciled and bool(outcome.get("ledger_reconciled", True))
-            all_verified = all_verified and bool(outcome.get("replay_verified", True))
+            all_reconciled = all_reconciled and (outcome.get("ledger_reconciled") is True)
+            all_verified = all_verified and (outcome.get("replay_verified") is True)
             series = outcome.get("reward_series_cents")
             if series is not None:
                 ret = discounted_returns(series, gamma=gamma)[0] if series else 0.0

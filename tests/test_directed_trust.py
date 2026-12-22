@@ -104,3 +104,46 @@ def test_world_night_close_decays_directed_trust_edges(tmp_path: Path):
         assert svc.get_trust_bps(a1, a2) == 7500
     finally:
         world.close()
+
+
+def test_commons_repeated_reactions_do_not_manufacture_trust(tmp_path: Path):
+    from world.commons import CommonsService
+
+    store = Store(str(tmp_path / "trust_idem.db"))
+    try:
+        a1 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Alice',30,'healthy',1)").lastrowid)
+        a2 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Bob',30,'healthy',1)").lastrowid)
+        ev_id = store.log_event(1, "commons_post_created", {"author_agent_id": a1}, phase="COMMONS")
+        eid = int(store.execute(
+            "INSERT INTO commons_entries(author_agent_id,entry_type,body_text,created_tick,created_event_id,status) "
+            "VALUES(?,'post','hello',1,?,'published')",
+            (a1, ev_id),
+        ).lastrowid)
+        store.commit()
+        cfg = {
+            "engine_semantics_version": 30,
+            "social": {"directed_trust": {"enabled": True}},
+        }
+
+        class _Eco:
+            def __init__(self):
+                self.store = store
+                self.config = cfg
+                self.engine_semantics_version = 30
+
+        cs = CommonsService(_Eco())
+        trust = DirectedTrustService(store, cfg)
+        # Removing a nonexistent reaction must NOT alter trust.
+        cs.react(a2, eid, "like", active=False)
+        assert trust.get_trust_bps(a2, a1) == 5000
+        # Three identical active likes must apply +100 ONCE (5000 -> 5100), not 5300!
+        cs.react(a2, eid, "like", active=True)
+        cs.react(a2, eid, "like", active=True)
+        cs.react(a2, eid, "like", active=True)
+        assert trust.get_trust_bps(a2, a1) == 5100
+        # Removing twice must apply -100 ONCE (5100 -> 5000), not 4900!
+        cs.react(a2, eid, "like", active=False)
+        cs.react(a2, eid, "like", active=False)
+        assert trust.get_trust_bps(a2, a1) == 5000
+    finally:
+        store.close()

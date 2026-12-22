@@ -471,6 +471,39 @@ def test_typed_decision_policy_wires_configured_utility_probes_at_runtime():
     assert m30_v4 is not None and "utility_probe" in m30_v4.candidates_json
 
 
+def test_scheduler_propagates_domain_event_tags_to_selective_interrupt_masks(tmp_path: Path):
+    store, cfg = _setup_store(
+        tmp_path,
+        "sched_tags.db",
+        behavior={"interrupt_masks": {"enabled": True, "max_buffered_events": 16}},
+    )
+    try:
+        aid = _make_agent(store, "BankWatcher")
+        store.execute(
+            "INSERT INTO agent_interrupt_subscriptions(agent_id,mask_prefixes_json,timer_tick,buffered_events_json,updated_tick) "
+            "VALUES(?,'[\"bank.\"]',99,'[]',0)",
+            (aid,),
+        )
+        # Salient bank observation must emit a 'bank.*' tag and wake the citizen BEFORE timer_tick=99!
+        store.insert(
+            "memories",
+            agent_id=aid,
+            tick=1,
+            kind="observation",
+            text="Bank liquidity strain and deposit run reported",
+            importance=5.0,
+            entities_json='["bank:1"]',
+            last_accessed_tick=1,
+            demoted=0,
+        )
+        store.commit()
+        sched = Scheduler(store, cfg)
+        woken = [int(a["id"]) for a in sched.scheduled_agents(tick=2)]
+        assert aid in woken
+    finally:
+        store.close()
+
+
 def test_life_plan_escalate_wake_and_action_template_reflex(tmp_path: Path):
     store, cfg = _setup_store(tmp_path, "lp_reflex.db")
     try:

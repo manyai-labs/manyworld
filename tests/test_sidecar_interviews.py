@@ -77,3 +77,36 @@ def test_sidecar_interview_readonly_and_role_assistant_and_spend_guard(tmp_path:
                 config={"llm": {"provider": "openai", "model": "gpt-4o"}},
             )
         )
+
+
+def test_sidecar_interview_distinct_inputs_produce_distinct_default_ids(tmp_path: Path):
+    db_path = tmp_path / "sim_ids.db"
+    store = Store(str(db_path))
+    a1 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Alice',30,'healthy',1)").lastrowid)
+    a2 = int(store.execute("INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Bob',30,'healthy',1)").lastrowid)
+    store.commit()
+    store.close()
+
+    out_dir = tmp_path / "shared_out"
+    p_a = [InterviewPrompt("q1", "Question A?")]
+    p_b = [InterviewPrompt("q2", "Question B?")]
+    r1 = asyncio.run(run_sidecar_interview(db_path, [a1], p_a, output_dir=out_dir, config={"llm": {"provider": "mock"}}))
+    r2 = asyncio.run(run_sidecar_interview(db_path, [a2], p_a, output_dir=out_dir, config={"llm": {"provider": "mock"}}))
+    r3 = asyncio.run(run_sidecar_interview(db_path, [a1], p_b, output_dir=out_dir, config={"llm": {"provider": "mock"}}))
+    assert len({r1["run_id"], r2["run_id"], r3["run_id"]}) == 3
+
+    # Re-running the exact same interview into the same output_dir fails fast BEFORE invoking responders.
+    calls = {"n": 0}
+
+    def _counting_responder(_req):
+        calls["n"] += 1
+        return "should not run"
+
+    with pytest.raises(FileExistsError):
+        asyncio.run(
+            run_sidecar_interview(
+                db_path, [a1], p_a, output_dir=out_dir, config={"llm": {"provider": "mock"}},
+                responder=_counting_responder,
+            )
+        )
+    assert calls["n"] == 0

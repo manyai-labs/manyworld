@@ -161,6 +161,42 @@ async def run_sidecar_interview(
     conn = _open_dedicated_ro_file(db_file)
     try:
         tick = int(as_of_tick if as_of_tick is not None else (conn.scalar("SELECT MAX(tick) FROM events") or 0))
+        prompt_sig = [
+            {
+                "question_id": p.question_id,
+                "text": p.text,
+                "likert": (
+                    {
+                        "item_id": p.likert.item_id,
+                        "statement": p.likert.statement,
+                        "dimension": p.likert.dimension,
+                        "reverse_scored": bool(p.likert.reverse_scored),
+                        "n_points": int(p.likert.n_points),
+                    }
+                    if p.likert is not None
+                    else None
+                ),
+            }
+            for p in prompts
+        ]
+        identity_payload = json.dumps(
+            {
+                "db_sha256": sha_before,
+                "tick": tick,
+                "seed": int(seed),
+                "agent_ids": [int(a) for a in agent_ids],
+                "prompts": prompt_sig,
+                "config": config,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        rid = run_id or hashlib.sha256(identity_payload.encode("utf-8")).hexdigest()[:16]
+        jsonl_path = target_dir / f"{rid}.jsonl"
+        psych_path = target_dir / f"{rid}.psychometrics.json"
+        if jsonl_path.exists() or psych_path.exists():
+            raise FileExistsError(f"sidecar interview output already exists for run_id={rid!r}")
         records: list[dict[str, Any]] = []
         likert_by_agent: dict[int, dict[str, float]] = {}
         likert_meta: dict[str, tuple[bool, int]] = {}
@@ -233,12 +269,10 @@ async def run_sidecar_interview(
     for rec in records:
         rec["db_sha256_after"] = sha_after
 
-    rid = run_id or hashlib.sha256(f"{sha_before}:{tick}:{seed}:{len(records)}".encode("utf-8")).hexdigest()[:16]
     jsonl_bytes = "".join(
         json.dumps(rec, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
         for rec in records
     ).encode("utf-8")
-    jsonl_path = target_dir / f"{rid}.jsonl"
     publish_bytes(jsonl_path, jsonl_bytes)
 
     alpha, n_complete = subscale_alpha(list(likert_by_agent.values()), likert_meta) if likert_meta else (None, 0)
@@ -250,7 +284,6 @@ async def run_sidecar_interview(
         "cronbach_alpha": alpha,
         "n_complete_respondents": n_complete,
     }
-    psych_path = target_dir / f"{rid}.psychometrics.json"
     publish_bytes(
         psych_path,
         json.dumps(psych, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"),

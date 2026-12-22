@@ -322,15 +322,28 @@ class CommonsService:
             raise CommonsError(400, "invalid reaction")
         status = "active" if active else "removed"
         policy = (self.economy.config.get("llm", {}).get("decision_policy") or {})
-        if (self.economy.engine_semantics_version >= 20
-                and policy.get("version") == "bounded-economic-choice-v4"
-                and "commons" in policy.get("services", [])
-                and self.store.tick >= policy.get("activation_tick", 1)):
+        social_cfg = (self.economy.config.get("social") or {})
+        trust_cfg = social_cfg.get("directed_trust") or {}
+        trust_enabled = (
+            is_external_research_semantics(self.economy.engine_semantics_version)
+            and bool(trust_cfg.get("enabled", False))
+            and actor_id != int(entry["author_agent_id"])
+        )
+        v4_idempotent = (
+            self.economy.engine_semantics_version >= 20
+            and policy.get("version") == "bounded-economic-choice-v4"
+            and "commons" in policy.get("services", [])
+            and self.store.tick >= policy.get("activation_tick", 1)
+        )
+        prior = None
+        if v4_idempotent or trust_enabled:
             prior = self.store.query_one(
                 "SELECT status FROM commons_reactions WHERE entry_id=? AND agent_id=? AND reaction=?",
                 (entry_id, actor_id, reaction))
-            if (prior and prior["status"] == status) or (not prior and not active):
-                return {"ok": True, "status": status, "idempotent": True}
+        if v4_idempotent and ((prior and prior["status"] == status) or (not prior and not active)):
+            return {"ok": True, "status": status, "idempotent": True}
+        prior_active = prior is not None and str(prior["status"]) == "active"
+        reaction_state_changed = active != prior_active
         self.store.execute(
             "INSERT INTO commons_reactions(entry_id,agent_id,reaction,created_tick,status) "
             "VALUES(?,?,?,?,?) ON CONFLICT(entry_id,agent_id,reaction) DO UPDATE SET "
@@ -349,13 +362,7 @@ class CommonsService:
              "status": status}, phase="COMMONS", subject_type="agent",
             subject_id=actor_id, importance=0.2)
         author_id = int(entry["author_agent_id"])
-        social_cfg = (self.economy.config.get("social") or {})
-        trust_cfg = social_cfg.get("directed_trust") or {}
-        if (
-            is_external_research_semantics(self.economy.engine_semantics_version)
-            and bool(trust_cfg.get("enabled", False))
-            and actor_id != author_id
-        ):
+        if trust_enabled and reaction_state_changed:
             from world.directed_trust import DirectedTrustService
             delta = {"like": 100, "agree": 150, "insightful": 200, "disagree": -150}[reaction]
             if not active:
