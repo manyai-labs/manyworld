@@ -8,7 +8,9 @@ multiplier stretches citizen cadences under budget pressure.
 """
 from __future__ import annotations
 
-from engine.semantics import semantics_version
+import json
+
+from engine.semantics import is_external_research_semantics, semantics_version
 from engine.store import Store, load_json
 
 
@@ -28,6 +30,81 @@ class Scheduler:
         self.retired_news_every = max(1, int(
             config.get("lifecycle", {}).get("retired_news_every", 1)))
         self.residence = None
+        self._has_interrupt_table_cache: bool | None = None
+        from engine.reflexes import validate_interrupt_config
+        im_cfg = validate_interrupt_config(config)
+        self.interrupt_masks_enabled = bool(im_cfg["enabled"])
+        self.interrupt_max_buffered = int(im_cfg["max_buffered_events"])
+
+    def _has_interrupt_table(self) -> bool:
+        if self._has_interrupt_table_cache is None:
+            self._has_interrupt_table_cache = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_interrupt_subscriptions'"
+            ) is not None
+        return self._has_interrupt_table_cache
+
+    def _safety_override_reason(self, agent, tick: int) -> str | None:
+        if str(agent["health"] or "healthy") in {"sick", "critical"}:
+            return "health_shock"
+        aid = int(agent["id"])
+        if self.store.query_one(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legal_matters'"
+        ) is not None:
+            open_matter = self.store.query_one(
+                "SELECT 1 FROM legal_matters WHERE status IN ('filed','pleading','hearing','settlement_offered') "
+                "AND ((claimant_type='agent' AND claimant_id=?) OR (respondent_type='agent' AND respondent_id=?)) LIMIT 1",
+                (aid, aid),
+            )
+            if open_matter is not None:
+                return "active_court_matter"
+        return None
+
+    def _interrupt_gate(self, agent, tick: int, event_tags: list[str]) -> str:
+        """Return 'wake' | 'allow' | 'suppress' for agent under its interrupt subscription."""
+        if not (self.interrupt_masks_enabled and is_external_research_semantics(self.engine_semantics_version)):
+            return "allow"
+        if not self._has_interrupt_table():
+            return "allow"
+        aid = int(agent["id"])
+        sub = self.store.query_one(
+            "SELECT mask_prefixes_json, timer_tick, buffered_events_json "
+            "FROM agent_interrupt_subscriptions WHERE agent_id=?",
+            (aid,),
+        )
+        if sub is None:
+            return "allow"
+        readonly = bool(getattr(self.store, "read_only", False))
+        if self._safety_override_reason(agent, tick) is not None:
+            return "allow"
+        timer_tick = int(sub["timer_tick"])
+        if int(tick) >= timer_tick:
+            # Timer fired: clear buffer and rotate timer deterministically.
+            if not readonly:
+                self.store.execute(
+                    "UPDATE agent_interrupt_subscriptions SET buffered_events_json='[]', "
+                    "timer_tick=?, updated_tick=? WHERE agent_id=?",
+                    (int(tick) + max(1, self.base_act_every), int(tick), aid),
+                )
+            return "wake"
+        from engine.reflexes import match_interrupt_tag
+        prefixes = json.loads(str(sub["mask_prefixes_json"] or '[""]'))
+        if any(match_interrupt_tag(prefixes, str(tag)) for tag in event_tags):
+            if not readonly:
+                self.store.execute(
+                    "UPDATE agent_interrupt_subscriptions SET buffered_events_json='[]', updated_tick=? WHERE agent_id=?",
+                    (int(tick), aid),
+                )
+            return "wake"
+        if event_tags and not readonly:
+            buf = list(json.loads(str(sub["buffered_events_json"] or "[]")))
+            buf.extend(str(tag) for tag in event_tags)
+            if len(buf) > self.interrupt_max_buffered:
+                buf = buf[-self.interrupt_max_buffered:]
+            self.store.execute(
+                "UPDATE agent_interrupt_subscriptions SET buffered_events_json=?, updated_tick=? WHERE agent_id=?",
+                (json.dumps(buf, separators=(",", ":")), int(tick), aid),
+            )
+        return "suppress"
 
     def scheduled_agents(self, tick: int, cadence_multiplier: int = 1, citizens_enabled: bool = True) -> list:
         sem_ver = semantics_version(self.config, default=1)
@@ -49,6 +126,11 @@ class Scheduler:
         if self.residence is not None:
             agents = [person for person in agents if self.residence.is_living_resident(int(person["id"]), tick)]
         wake_state = self._wake_state(tick)
+        interrupt_tags_by_agent = (
+            self._interrupt_event_tags_by_agent(tick)
+            if (self.interrupt_masks_enabled and is_external_research_semantics(sem_ver))
+            else {}
+        )
         out = []
         civic_enabled = (
             sem_ver >= 12
@@ -95,6 +177,17 @@ class Scheduler:
                 if int(a["id"]) in wake_state["event_triggered"]:
                     out.append(a)
                 continue
+            if self.interrupt_masks_enabled and is_external_research_semantics(sem_ver):
+                aid_int = int(a["id"])
+                tags = list(interrupt_tags_by_agent.get(aid_int, ()))
+                if not tags and aid_int in wake_state["event_triggered"]:
+                    tags = ["observation.salient"]
+                gate = self._interrupt_gate(a, tick, tags)
+                if gate == "suppress":
+                    continue
+                if gate == "wake":
+                    out.append(a)
+                    continue
             agent_cadence_multiplier = max(1, cadence_multiplier)
             if (sem_ver >= 11
                     and str(a["population_tier"] or "periphery") != "core"):
@@ -138,6 +231,72 @@ class Scheduler:
             "event_triggered": event_triggered,
             "unpriced_holders": unpriced_holders,
         }
+
+    def _interrupt_event_tags_by_agent(self, tick: int) -> dict[int, list[str]]:
+        """Derive actor-visible domain event tags for selective interrupt mask matching."""
+        tags_map: dict[int, set[str]] = {}
+        min_tick = max(0, int(tick) - 1)
+        obs_rows = self.store.query(
+            "SELECT agent_id, entities_json, text FROM memories "
+            "WHERE tick>=? AND kind='observation' AND importance>=?",
+            (min_tick, self.event_wake_importance),
+        )
+        entity_prefix_map = {
+            "bank:": "bank.observation",
+            "firm:": "market.observation",
+            "job:": "labor.observation",
+            "gov:": "civic.observation",
+            "court:": "legal.observation",
+            "legal:": "legal.observation",
+            "commons:": "social.observation",
+        }
+        keyword_domains = (
+            ("bank.observation", ("bank", "deposit", "loan", "insolv", "run", "interest", "credit")),
+            ("labor.observation", ("wage", "job", "hired", "fired", "payroll", "unemploy", "layoff", "work")),
+            ("market.observation", ("price", "stock", "trade", "market", "auction", "goods", "share")),
+            ("legal.observation", ("court", "trial", "lawsuit", "ruling", "verdict", "contract")),
+            ("social.observation", ("commons", "post", "article", "rumor", "election", "vote")),
+        )
+        for row in obs_rows:
+            aid = int(row["agent_id"])
+            bucket = tags_map.setdefault(aid, set())
+            bucket.add("observation.salient")
+            raw_entities = load_json(row["entities_json"], []) or []
+            if isinstance(raw_entities, list):
+                for ent in raw_entities:
+                    ent_s = str(ent or "").lower()
+                    for prefix, tag in entity_prefix_map.items():
+                        if ent_s.startswith(prefix):
+                            bucket.add(tag)
+            txt = str(row["text"] or "").lower()
+            for tag, words in keyword_domains:
+                if any(w in txt for w in words):
+                    bucket.add(tag)
+
+        ev_rows = self.store.query(
+            "SELECT subject_id, kind FROM events "
+            "WHERE tick>=? AND subject_type='agent' AND subject_id IS NOT NULL",
+            (min_tick,),
+        )
+        for row in ev_rows:
+            aid = int(row["subject_id"])
+            kind = str(row["kind"] or "").strip().lower()
+            if not kind:
+                continue
+            bucket = tags_map.setdefault(aid, set())
+            bucket.add(f"event.{kind}")
+            if any(k in kind for k in ("bank", "loan", "deposit", "liquidity")):
+                bucket.add(f"bank.{kind}")
+            if any(k in kind for k in ("wage", "job", "hire", "fire", "employ", "payroll")):
+                bucket.add(f"labor.{kind}")
+            if any(k in kind for k in ("trade", "goods", "order", "stock", "price", "auction", "market")):
+                bucket.add(f"market.{kind}")
+            if any(k in kind for k in ("legal", "court", "trial", "filing", "ruling")):
+                bucket.add(f"legal.{kind}")
+            if any(k in kind for k in ("commons", "comm_", "article", "election", "vote")):
+                bucket.add(f"social.{kind}")
+
+        return {aid: sorted(tag_set) for aid, tag_set in tags_map.items()}
 
     def _civic_wake(self, agent_id: int, role: str, tick: int) -> bool:
         if role == "permit_clerk":

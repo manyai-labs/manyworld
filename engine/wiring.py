@@ -49,6 +49,7 @@ from .vc import VentureCapital
 from .wage_awards import WageAwards
 from .courts import CourtSystem
 from .life_plan import LifePlanService
+from .reflexes import ReflexService
 
 
 def wire_core_institutions(
@@ -80,12 +81,22 @@ def wire_core_institutions(
     exchange_cfg = config.get("exchange", {}) or {}
     cb = exchange_cfg.get("circuit_breaker_drop")
     order_ttl_ticks = max(1, int(exchange_cfg.get("order_ttl_ticks", 1)))
+    supply_rationing_cfg = config.get("supply_rationing") or {}
+    from .rationing import validate_supply_rationing_config
+    supply_rationing = validate_supply_rationing_config(
+        supply_rationing_cfg, engine_semantics_version=semantics
+    )
     economy.exchange = Exchange(
         store,
         economy.ledger,
         circuit_breaker_drop=float(cb) if cb else None,
         engine_semantics_version=semantics,
         order_ttl_ticks=order_ttl_ticks,
+        clearing_mode=str(exchange_cfg.get("clearing_mode", "continuous")),
+        max_open_orders_per_agent_per_firm=exchange_cfg.get("max_open_orders_per_agent_per_firm", 0),
+        call_auction_min_batch_orders=exchange_cfg.get("call_auction_min_batch_orders", 2),
+        market_maker=exchange_cfg.get("market_maker"),
+        supply_rationing_mode=supply_rationing["mode"],
     )
     economy.bank = Bank(
         store,
@@ -123,6 +134,7 @@ def wire_core_institutions(
         economy.ledger,
         config.get("government"),
         engine_semantics_version=semantics,
+        fiscal_policy_cfg=config.get("fiscal_policy"),
     )
     economy.vc = VentureCapital(store, economy.ledger, engine_semantics_version=semantics)
     economy.legal = LegalInstitution(store, economy.ledger, config.get("legal"))
@@ -145,7 +157,9 @@ def wire_core_institutions(
         config.get("information_economy"),
         engine_semantics_version=semantics,
     )
-    economy.constitutional_sandbox = ConstitutionalSandbox()
+    economy.constitutional_sandbox = ConstitutionalSandbox(
+        engine_semantics_version=semantics
+    )
     economy.politics = PoliticalEconomy(
         store,
         economy.ledger,
@@ -185,6 +199,7 @@ def wire_civic_and_estate_services(economy: Any, config: dict) -> None:
     economy.ballots = RecordedBallots(economy)
     economy.courts = CourtSystem(economy)
     economy.life_plans = LifePlanService(economy)
+    economy.reflexes = ReflexService(economy)
 
 
 def bind_cross_subsystem_hooks(economy: Any) -> None:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from engine.semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
+from engine.semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION, is_external_research_semantics
 
 
 VALID_CAREER_GOALS = frozenset({
@@ -201,6 +201,12 @@ class LifePlanService:
         )
         if open_matter is not None:
             return True, "active_court_matter"
+        if is_external_research_semantics(self.e.engine_semantics_version):
+            from engine.reflexes import ReflexService
+            svc = getattr(self.e, "reflexes", None) or ReflexService(self.e)
+            fired = svc.evaluate_for_agent(agent_id, int(tick), emit_kind_filter="escalate_wake", phase="MORNING")
+            if fired:
+                return True, f"reflex:{fired[0]['rule_name']}"
         interval = max(1, int(plan.get("review_interval_ticks", 14)))
         last_update = int(plan.get("updated_tick", 0))
         if int(tick) - last_update >= interval:
@@ -239,6 +245,16 @@ class LifePlanService:
         )
         region_id = agent["region_id"]
         actions: list[dict[str, Any]] = []
+        if is_external_research_semantics(self.e.engine_semantics_version):
+            from engine.reflexes import ReflexService
+            svc = getattr(self.e, "reflexes", None) or ReflexService(self.e)
+            fired = svc.evaluate_for_agent(int(agent_id), int(tick), emit_kind_filter="action_template", phase="EXECUTION")
+            for item in fired:
+                if len(actions) >= max_actions:
+                    break
+                tpl = dict(item.get("emit_payload") or {})
+                if tpl.get("type"):
+                    actions.append(tpl)
 
         # 1. Job search when unemployed, healthy, non-retired adult.
         if (

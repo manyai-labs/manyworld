@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from itertools import product
 
-from llm.decisions import canonical_json, decision_hash, validate_evaluation
+from llm.decisions import MAX_REQUEST_BYTES, canonical_json, decision_hash, validate_evaluation
 from llm.decision_config import POLICY_VERSION, POLICY_VERSION_V2, POLICY_VERSION_V3, POLICY_VERSION_V4
 
 
@@ -176,12 +176,46 @@ def compile_candidates(context: dict, tick: int, policy: dict) -> DecisionMenu:
                 employment.append(([action], {"wage_cents": wage, "job_title": title}))
 
     candidates = []
+    probe_cfg = policy.get("utility_probes") or context.get("utility_probes") or {}
+    sem_ver = int(policy.get("engine_semantics_version", context.get("engine_semantics_version", 1)) or 1)
+    from engine.semantics import is_external_research_semantics
+    probes_active = bool(probe_cfg.get("enabled", False)) and is_external_research_semantics(sem_ver)
+    validated_probe_cfg = None
+    if probes_active:
+        from .utility_probes import validate_utility_probes_config
+        validated_probe_cfg = validate_utility_probes_config({"cognition": {"utility_probes": probe_cfg}})
+    reserve_floor = cash - cash * policy["spending_bps"] // 10000
+    probe_annotations: list[dict[str, object]] = []
     for (goods_actions, goods_facts), (job_actions, job_facts) in product(shopping, employment):
         actions = goods_actions + job_actions
         identity = "c_" + decision_hash(actions)[:20] if actions else "wait"
-        candidates.append({"id": identity, "actions": actions, "facts": {
+        facts = {
             **goods_facts, **job_facts, "currency_code": currency,
-            "remaining_cash_cents": cash - goods_facts["spending_cents"]}})
+            "remaining_cash_cents": cash - goods_facts["spending_cents"],
+        }
+        if probes_active and validated_probe_cfg is not None:
+            from .utility_probes import evaluate_candidate_utility_delta_milli, liquidity_advisory
+            probe = evaluate_candidate_utility_delta_milli(
+                cash,
+                -int(goods_facts["spending_cents"]),
+                model=validated_probe_cfg["default_model"],
+                eta=validated_probe_cfg["default_eta"],
+                rho=validated_probe_cfg["default_rho"],
+            )
+            liq = liquidity_advisory(
+                facts["remaining_cash_cents"],
+                reserve_floor,
+                reserve_buffer_months=validated_probe_cfg["reserve_buffer_months"],
+            )
+            compact_probe: dict[str, object] = {
+                "utility_delta_milli": probe["utility_delta_milli"],
+                "liquidity_advisory": liq,
+            }
+            if probe["post_wealth_below_floor"]:
+                compact_probe["post_wealth_below_floor"] = True
+            facts.update(compact_probe)
+            probe_annotations.append(compact_probe)
+        candidates.append({"id": identity, "actions": actions, "facts": facts})
     candidates.sort(key=lambda candidate: candidate["id"])
     candidates.append({"id": "escalate", "actions": [], "facts": {
         "meaning": "The available choices do not cover this situation; request the declared escalation."}})
@@ -198,6 +232,12 @@ def compile_candidates(context: dict, tick: int, policy: dict) -> DecisionMenu:
         "memory_projection": "up to six actor-visible memories, each bounded to 384 characters",
         "candidate_order": [c["id"] for c in candidates],
     }
+    if probes_active and validated_probe_cfg is not None:
+        eta_val = float(validated_probe_cfg["default_eta"])
+        projection["utility_probe_model"] = {
+            "utility_model": validated_probe_cfg["default_model"],
+            "risk_label": "CONSERVATIVE" if eta_val >= 2.0 else ("MODERATE" if eta_val >= 1.0 else "AGGRESSIVE"),
+        }
     instructions = (
             "Choose the supplied shopping and employment bundle that best fits this citizen's "
             "finances, dependents, risk preferences and experiences. Amounts and compatibility "
@@ -218,8 +258,25 @@ def compile_candidates(context: dict, tick: int, policy: dict) -> DecisionMenu:
             "just because a larger purchase is affordable. Wait is appropriate when active "
             "choices are unsuitable or no affordable goods or eligible jobs remain. Cash "
             "preservation alone is not the entire objective. Job applications are not guaranteed hires.")
-    evaluation = validate_evaluation({"state": projection, "questions": {"action": {
-        "type": "choice", "instructions": instructions,
-        "criteria": {c["id"]: {"actions": c["actions"], **c["facts"]} for c in candidates}}}})
+
+    def _build_eval_payload() -> dict:
+        return {"state": projection, "questions": {"action": {
+            "type": "choice", "instructions": instructions,
+            "criteria": {c["id"]: {"actions": c["actions"], **c["facts"]} for c in candidates}}}}
+
+    eval_payload = _build_eval_payload()
+    if probes_active and probe_annotations and len(canonical_json(eval_payload).encode("utf-8")) > MAX_REQUEST_BYTES:
+        # Step down to minimal scalar delta per candidate before omitting probes.
+        for c in candidates:
+            c["facts"].pop("liquidity_advisory", None)
+            c["facts"].pop("post_wealth_below_floor", None)
+        eval_payload = _build_eval_payload()
+        if len(canonical_json(eval_payload).encode("utf-8")) > MAX_REQUEST_BYTES:
+            for c in candidates:
+                c["facts"].pop("utility_delta_milli", None)
+            projection["utility_probes_omitted"] = "evaluation_size_budget"
+            eval_payload = _build_eval_payload()
+
+    evaluation = validate_evaluation(eval_payload)
     return DecisionMenu(decision_hash(context), canonical_json(candidates), canonical_json(evaluation),
                         baseline, unsupported, COMPILER_VERSIONS[version])

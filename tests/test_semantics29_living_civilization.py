@@ -71,7 +71,7 @@ def test_semantics29_constants_legacy_boundary_and_hash_contract(founding_world)
     store, world, cfg, _ = founding_world
     assert LIVING_CIVILIZATION_SEMANTICS_VERSION == 29
     assert FROZEN_LEGACY_MAX_SEMANTICS_VERSION == 28
-    assert CURRENT_ENGINE_SEMANTICS_VERSION == 29
+    assert CURRENT_ENGINE_SEMANTICS_VERSION >= LIVING_CIVILIZATION_SEMANTICS_VERSION
     assert LIVING_CIVILIZATION_SEMANTICS_VERSION in SUPPORTED_ENGINE_SEMANTICS
     assert is_living_civilization(cfg) is True
     assert is_living_civilization(28) is False

@@ -331,6 +331,10 @@ const KIND_CODES: Record<string, string> = {
   /* -- government and fiscal -- */
   benefit_paid: "BENP",
   benefits_paid: "BENS",
+  fiscal_schedule_updated: "FSCH",
+  fiscal_rebate_paid: "FRBT",
+  reflex_fired: "RFLX",
+  call_auction_cleared: "CAUC",
   election_held: "ELCT",
   ballot_opened: "BLOP",
   ballot_cast: "BLVT",

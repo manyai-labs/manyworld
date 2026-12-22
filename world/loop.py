@@ -238,6 +238,23 @@ class World:
         if executor is not None:
             self._writer_executor = None
             executor.shutdown(wait=True)
+        telemetry_cfg = (self.config.get("llm") or {}).get("telemetry") or {}
+        if (
+            bool(telemetry_cfg.get("enabled", False))
+            and not getattr(self.store, "read_only", False)
+            and str(getattr(self.store, "path", ":memory:")) != ":memory:"
+            and hasattr(self.gateway, "telemetry_stats_filename")
+        ):
+            try:
+                from pathlib import Path
+                from llm.gateway import write_llm_stats_json
+                write_llm_stats_json(
+                    self.store.conn,
+                    Path(self.store.path).with_suffix(""),
+                    self.gateway.telemetry_stats_filename,
+                )
+            except Exception:
+                logger.warning("Failed to write LLM telemetry stats on close", exc_info=True)
         self.gateway.close()
         self.store.close()
 
@@ -676,8 +693,32 @@ class World:
                     run_id=self.gateway.run_id, tick=tick, phase=phase)
                 if phase == "NIGHT_CLOSE":
                     def _run_night_close():
-                        with self.store.savepoint(f"tick_{tick}_night_close"):
-                            self._phase_night_close(tick)
+                        fp = getattr(getattr(self.economy, "gov", None), "fiscal_policy", None)
+                        fp_cfg_snap = (
+                            dict(fp.cfg)
+                            if fp is not None and isinstance(getattr(fp, "cfg", None), dict)
+                            else None
+                        )
+                        econ_cfg = getattr(self.economy, "config", None)
+                        had_econ_fp = isinstance(econ_cfg, dict) and "fiscal_policy" in econ_cfg
+                        econ_fp_snap = (
+                            dict(econ_cfg["fiscal_policy"])
+                            if had_econ_fp and isinstance(econ_cfg["fiscal_policy"], dict)
+                            else None
+                        )
+                        try:
+                            with self.store.savepoint(f"tick_{tick}_night_close"):
+                                self._phase_night_close(tick)
+                        except BaseException:
+                            if fp is not None and fp_cfg_snap is not None:
+                                fp.cfg.clear()
+                                fp.cfg.update(fp_cfg_snap)
+                            if isinstance(econ_cfg, dict):
+                                if had_econ_fp and econ_fp_snap is not None:
+                                    econ_cfg["fiscal_policy"] = econ_fp_snap
+                                elif not had_econ_fp:
+                                    econ_cfg.pop("fiscal_policy", None)
+                            raise
                     try:
                         await self._run_writer(
                             _run_night_close,
@@ -1147,6 +1188,15 @@ class World:
             except ProductionError as error:
                 raise ReconciliationError(f"tick {tick} NIGHT_CLOSE: {error}") from error
             self._bank_liquidity_sweep(tick)
+        if self.engine_semantics_version >= 30:
+            from world.directed_trust import DirectedTrustService
+            trust_svc = DirectedTrustService(self.store, self.config)
+            if (
+                trust_svc.cfg["enabled"]
+                and trust_svc.cfg["decay_bps_per_tick"] > 0
+                and trust_svc.has_table()
+            ):
+                trust_svc.decay_all(tick=tick)
         if self.engine_semantics_version < 2:
             # Markerless historical databases retain their original tick contract.
             self.metrics.snapshot(tick)

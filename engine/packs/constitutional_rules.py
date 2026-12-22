@@ -172,6 +172,34 @@ def default_governable_parameters() -> tuple[GovernableParameter, ...]:
             description="Post-merger market concentration HHI threshold triggering antitrust scrutiny.",
         ),
         GovernableParameter(
+            rule_key="fiscal_policy.saez_ema_alpha",
+            pack_name="labor_firms",
+            value_type="float",
+            default_value=0.02,
+            min_value=0.001,
+            max_value=0.20,
+            max_step_delta=0.05,
+            min_effective_lag_ticks=1,
+            conservation_safe=True,
+            conservation_invariant="Governs EMA smoothing weight for prospective Saez elasticity estimation only.",
+            unit="ratio",
+            description="EMA weight applied to online Saez labor elasticity updates (0.001-0.20).",
+        ),
+        GovernableParameter(
+            rule_key="fiscal_policy.us_fed_scale_factor",
+            pack_name="labor_firms",
+            value_type="float",
+            default_value=1.0,
+            min_value=0.01,
+            max_value=100.0,
+            max_step_delta=None,
+            min_effective_lag_ticks=1,
+            conservation_safe=True,
+            conservation_invariant="Scales prospective 2018 federal income tax bracket thresholds; zero balance mutation.",
+            unit="ratio",
+            description="Scaling divisor for US Federal 2018 tax bracket cutoffs (0.01-100.0).",
+        ),
+        GovernableParameter(
             rule_key="competition.delta_threshold",
             pack_name="labor_firms",
             value_type="float",
@@ -333,14 +361,31 @@ def default_governable_parameters() -> tuple[GovernableParameter, ...]:
     )
 
 
+SEMANTICS_30_ONLY_GOVERNABLE_KEYS = frozenset({
+    "fiscal_policy.saez_ema_alpha",
+    "fiscal_policy.us_fed_scale_factor",
+})
+
+
 class GovernableParameterRegistry:
     """Fail-closed registry validating constitutional parameter proposals across Domain Packs."""
 
-    def __init__(self, parameters: Iterable[GovernableParameter] | None = None) -> None:
+    def __init__(
+        self,
+        parameters: Iterable[GovernableParameter] | None = None,
+        *,
+        engine_semantics_version: int | None = None,
+    ) -> None:
         self._params: dict[str, GovernableParameter] = {}
-        for param in (
-            default_governable_parameters() if parameters is None else parameters
-        ):
+        if parameters is None:
+            source = default_governable_parameters()
+            if engine_semantics_version is not None and int(engine_semantics_version) < 30:
+                source = tuple(
+                    p for p in source if p.rule_key not in SEMANTICS_30_ONLY_GOVERNABLE_KEYS
+                )
+        else:
+            source = parameters
+        for param in source:
             self.register(param)
 
     def register(self, param: GovernableParameter) -> None:
@@ -511,8 +556,15 @@ class GovernableParameterRegistry:
 class ConstitutionalSandbox:
     """Applies, audits, and traces bounded institutional rule revisions across Domain Packs."""
 
-    def __init__(self, registry: GovernableParameterRegistry | None = None) -> None:
-        self.registry = registry or GovernableParameterRegistry()
+    def __init__(
+        self,
+        registry: GovernableParameterRegistry | None = None,
+        *,
+        engine_semantics_version: int | None = None,
+    ) -> None:
+        self.registry = registry or GovernableParameterRegistry(
+            engine_semantics_version=engine_semantics_version
+        )
 
     @staticmethod
     def _has_table(store: Store, name: str) -> bool:
@@ -585,6 +637,25 @@ class ConstitutionalSandbox:
                 raw = (cfg.get("communications") or {}).get("unseal_lag_ticks")
                 if raw is not None:
                     return int(raw)
+        elif rule_key in ("fiscal_policy.saez_ema_alpha", "fiscal_policy.us_fed_scale_factor"):
+            cfg_key = "saez_ema_alpha" if rule_key.endswith("saez_ema_alpha") else "us_fed_scale_factor"
+            default_val = 0.02 if cfg_key == "saez_ema_alpha" else 1.0
+            if self._has_table(store, "rule_revisions"):
+                rev_row = store.query_one(
+                    "SELECT new_value_json FROM rule_revisions "
+                    "WHERE rule_key=? AND status='active' "
+                    "ORDER BY applied_tick DESC, effective_tick DESC, id DESC LIMIT 1",
+                    (rule_key,),
+                )
+                if rev_row is not None:
+                    return float(json.loads(rev_row["new_value_json"]))
+            gov = (getattr(economy, "gov", None) or getattr(economy, "government", None)) if economy is not None else None
+            fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+            base_cfg = getattr(fp, "_base_cfg", None) if fp is not None else None
+            if isinstance(base_cfg, dict):
+                return float(base_cfg.get(cfg_key, default_val))
+            if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                return float(fp.cfg.get(cfg_key, default_val))
 
         # Fallback to active policy_rules row or declared default.
         pr = store.query_one(
@@ -1046,6 +1117,26 @@ class ConstitutionalSandbox:
             if economy is not None and isinstance(getattr(economy, "config", None), dict):
                 economy.config.setdefault("communications", {})["unseal_lag_ticks"] = int(value)
             applied_detail["target"] = "communications.unseal_lag_ticks"
+        elif rule_key == "fiscal_policy.saez_ema_alpha":
+            alpha = float(value)
+            if economy is not None:
+                gov = getattr(economy, "gov", None) or getattr(economy, "government", None)
+                fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+                if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                    fp.cfg["saez_ema_alpha"] = alpha
+                if isinstance(getattr(economy, "config", None), dict):
+                    economy.config.setdefault("fiscal_policy", {})["saez_ema_alpha"] = alpha
+            applied_detail["target"] = "government.fiscal_policy.saez_ema_alpha"
+        elif rule_key == "fiscal_policy.us_fed_scale_factor":
+            scale = float(value)
+            if economy is not None:
+                gov = getattr(economy, "gov", None) or getattr(economy, "government", None)
+                fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
+                if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
+                    fp.cfg["us_fed_scale_factor"] = scale
+                if isinstance(getattr(economy, "config", None), dict):
+                    economy.config.setdefault("fiscal_policy", {})["us_fed_scale_factor"] = scale
+            applied_detail["target"] = "government.fiscal_policy.us_fed_scale_factor"
 
         if record_metrics and not isinstance(value, bool) and isinstance(value, (int, float)):
             store.record_metric(tick, f"rule_param:{rule_key}", float(value))

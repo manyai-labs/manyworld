@@ -1244,6 +1244,13 @@ class ActionExecutor:
         limit = action.get("limit_price")
         order_type = "market" if limit in (None, 0) else "limit"
         limit_cents = int(limit) if limit not in (None, 0) else None
+        cap = int(getattr(self.e.exchange, "max_open_orders_per_agent_per_firm", 0) or 0)
+        if cap > 0 and self.engine_semantics_version >= 30:
+            open_count = int(self.store.scalar(
+                "SELECT COUNT(*) FROM orders WHERE agent_id=? AND firm_id=? AND status IN ('open','partial')",
+                (actor_id, firm_id), default=0))
+            if open_count >= cap:
+                return {"ok": False, "reason": f"open order limit reached ({open_count}/{cap})"}
         if side == "sell":
             held = self.e.exchange.shares_held(firm_id, "agent", actor_id)
             if held < qty:

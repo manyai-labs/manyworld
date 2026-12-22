@@ -1,8 +1,8 @@
 # Manyworld — Implementation Status & PRD Gap Assessment
 
-> **Current assessment date:** 2026-12-13
+> **Current assessment date:** 2026-12-21
 >
-> **Maintained maximum contract for new runs:** schema 33 / semantics 27
+> **Maintained maximum contract for new runs:** schema 41 / semantics 30
 >
 > **Status authority:** this file is the single maintained release-status
 > ledger. Root and World OS specifications define behavior and intended
@@ -11,7 +11,7 @@
 > “released,” “shipped,” or “provider-ready.”
 >
 > **Compatibility boundary:** stored historical runs retain their recorded
-> schema and semantics. Supporting schema 33 / semantics 27 for new runs does
+> schema and semantics. Supporting schema 41 / semantics 30 for new runs does
 > not rewrite or upgrade historical evidence.
 
 ## Baseline reconciliation & Roadmap v2 Phases 1–3 — 2026-12-05 (`MW-8`)
@@ -178,6 +178,9 @@ See [the deployment guide](hostinger-vps.md). Public hosted rollout gates remain
 | Semantics 25 / schema 33 | Explicit reserve-only versus capital-supplemented cash funding, loan-book buffers, collateral and operating cash coverage | Opt-in W8 credit slice merged in #165 | [Bank funding guide](semantics25-bank-funding.md); no regulatory equity or empirical forecast claim. |
 | Semantics 26 / schema 33 | Prior-day public investment observations, recorded cash-flow disclosures and private dated issuer reconciliation | Opt-in W8 firm finance slice merged in #166 | [Firm finance guide](semantics26-firm-finance.md); existing primary issuance, cash merger and delisting receipts, not total-return/HFT evidence. |
 | Semantics 27 / schema 33 | External authorship boundary enforcement, self-inbox/events API, grounded EVENING conversations, prompt-cache/adapter hardening and in-process async `StrategicCohortRunner` | Opt-in MW-52 agent harness merged in #170–#172 | Local unit and integration verified; hosted/live endurance remains rollout-gated. |
+| Semantics 28 / schema 33 | Live 30-day test remediation across engine, agents, server, and dashboard | Merged in #190 | Historical v1–v27 replay unchanged. |
+| Semantics 29 / schema 35 | Living Civilization & Cognitive Research Lab (`MW-53`–`MW-58`): Expanding Founding Town, typed civic buildings, hospitals, dynamic universities, city chartering, LOD `LifePlan`, adversarial courts, investigative journalism, Model-IQ cohort stratification, Venice AI support, and 2.5D Living City UI (`MW-59`, PR `#198`) | Locally verified (`#196`–`#197` on `main`; `#198` polish in review) | Hosted Living Civilization proxy routes and profile allowlisting tracked separately in `MW-61`; hosted/public deployment remains rollout-gated. |
+| Semantics 30 / schema 41 | External Research Specs `01`–`07` (`MW-60`, `v036`–`v041`, `hash-contract-v17.json`): memory lineage DAG & semantic embeddings, SHA-256 prompt dedup & cache telemetry, allowlisted reflexes & utility probes, progressive/Saez fiscal policy & exploitability sweep, uniform-price call auction & supply planner, Commons `hot` v2 / directed trust / sidecar interviews & Q&A, `--strict-batch` locks/gates & Observatory UX; provider-free profile `runs/founding-town-s30.yaml` | Locally verified + 10-day Venice live test (`cb4c7ec580`, `452/452` calls, `Ledger.reconcile() == True`, `hash-contract-v17` pass) | Preserves `hash-contract-v16.json` and v1–v29 replay verbatim; live automated Market Maker remains intentionally fail-closed (`exchange.market_maker.enabled: true` rejected); hosted rollout remains separately gated. |
 | Schemas 26–27 | 26 reserved for an unregistered population draft; 27 adds separate urban construction with hash-contract-v9 | Additive development migrations | No new engine semantics; historical runs retain their recorded contracts. |
 
 Adjacent implemented boundaries that do not create another engine semantics

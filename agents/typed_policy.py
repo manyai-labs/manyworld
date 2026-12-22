@@ -23,6 +23,9 @@ class TypedDecisionPolicy:
         self.gateway = gateway
         self.policy = decision_policy(config)
         self.seed = int(config.get("seed", 0))
+        self.engine_semantics_version = int(config.get("engine_semantics_version", 1) or 1)
+        raw_probes = ((config.get("cognition") or {}).get("utility_probes") or None)
+        self.utility_probes = dict(raw_probes) if isinstance(raw_probes, dict) else None
 
     def prepare(self, context: dict, tick: int) -> DecisionMenu | None:
         policy = self.policy
@@ -58,7 +61,18 @@ class TypedDecisionPolicy:
         assignment = int(decision_hash({"seed": self.seed, "agent": agent_id, "policy": policy["version"]})[:16], 16)
         if assignment / 2**64 >= policy["population_fraction"]:
             return None
-        return compile_candidates(context, tick, policy)
+        compile_policy = policy
+        if (
+            self.utility_probes is not None
+            and bool(self.utility_probes.get("enabled", False))
+            and self.engine_semantics_version >= 30
+        ):
+            compile_policy = {
+                **policy,
+                "utility_probes": self.utility_probes,
+                "engine_semantics_version": self.engine_semantics_version,
+            }
+        return compile_candidates(context, tick, compile_policy)
 
     def _call_receipt(self, response: LLMResponse) -> dict:
         row = self.gateway.store.query_one("SELECT latency_ms,response_json FROM llm_calls WHERE id=?",

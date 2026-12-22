@@ -26,14 +26,139 @@ from .transport import ProviderUnavailable, ReplayReferenceError
 logger = get_logger("llm")
 
 
-def _logical_replay_call(row: Any) -> str:
+PROMPT_REF_SENTINEL = "_ref"
+
+
+def _has_prompt_blobs_table(conn: Optional[sqlite3.Connection]) -> bool:
+    if conn is None:
+        return False
+    try:
+        return conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_blobs'"
+        ).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+def store_prompt_blob(conn, text: str, *, min_chunk_length: int = 50) -> str | dict[str, str]:
+    """Return inline text if short, else store by 64-hex SHA-256 and return {'_ref': sha}."""
+    if not isinstance(text, str) or len(text) < min_chunk_length:
+        return text
+    encoded = text.encode("utf-8")
+    digest = hashlib.sha256(encoded).hexdigest()
+    conn.execute(
+        "INSERT OR IGNORE INTO prompt_blobs(sha256, byte_len, content) VALUES (?,?,?)",
+        (digest, len(encoded), text),
+    )
+    return {PROMPT_REF_SENTINEL: digest}
+
+
+def copy_prompt_blobs_for_request(
+    source_conn: Optional[sqlite3.Connection],
+    dest_conn: sqlite3.Connection,
+    request_json: str | None,
+) -> list[tuple[str, str]]:
+    """Copy referenced ``prompt_blobs`` from source replay DB into destination DB.
+
+    Returns ``[(field_path, sha256), ...]`` for ``prompt_blob_refs`` insertion.
+    Fails closed with ``ReplayReferenceError`` if any referenced blob is missing
+    or corrupt in the replay source.
+    """
+    if not request_json or f'"{PROMPT_REF_SENTINEL}"' not in request_json:
+        return []
+    try:
+        doc = json.loads(request_json)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(doc, dict):
+        return []
+    refs: list[tuple[str, str]] = []
+    for field in ("system", "user"):
+        val = doc.get(field)
+        if isinstance(val, dict) and set(val.keys()) == {PROMPT_REF_SENTINEL}:
+            digest = val[PROMPT_REF_SENTINEL]
+            if not (isinstance(digest, str) and len(digest) == 64):
+                raise ReplayReferenceError(f"invalid prompt_blob ref on {field}")
+            if source_conn is None or not _has_prompt_blobs_table(source_conn):
+                raise ReplayReferenceError(f"missing source prompt_blobs table for {field} ({digest})")
+            row = source_conn.execute(
+                "SELECT content, byte_len FROM prompt_blobs WHERE sha256=?",
+                (digest,),
+            ).fetchone()
+            if row is None:
+                raise ReplayReferenceError(f"missing prompt_blob {digest} for {field}")
+            content = str(row[0])
+            encoded = content.encode("utf-8")
+            actual = hashlib.sha256(encoded).hexdigest()
+            if actual != digest:
+                raise ReplayReferenceError(f"corrupt prompt_blob {digest} (got {actual})")
+            dest_conn.execute(
+                "INSERT OR IGNORE INTO prompt_blobs(sha256, byte_len, content) VALUES (?,?,?)",
+                (digest, len(encoded), content),
+            )
+            refs.append((field, digest))
+    return refs
+
+
+def inflate_prompt_refs(
+    conn: Optional[sqlite3.Connection],
+    request_json: str | None,
+    *,
+    has_blob_table: bool | None = None,
+) -> str | None:
+    """Restore {'_ref': sha256} in system/user fields before replay hashing or diffing.
+
+    Raises ReplayReferenceError if a referenced sha256 blob is missing or corrupt.
+    """
+    if not request_json or f'"{PROMPT_REF_SENTINEL}"' not in request_json:
+        return request_json
+    if has_blob_table is None:
+        has_blob_table = _has_prompt_blobs_table(conn)
+    if not has_blob_table or conn is None:
+        return request_json
+    try:
+        doc = json.loads(request_json)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return request_json
+    if not isinstance(doc, dict):
+        return request_json
+    modified = False
+    for field in ("system", "user"):
+        val = doc.get(field)
+        if isinstance(val, dict) and set(val.keys()) == {PROMPT_REF_SENTINEL}:
+            digest = val[PROMPT_REF_SENTINEL]
+            if not (isinstance(digest, str) and len(digest) == 64):
+                raise ReplayReferenceError(f"invalid prompt_blob ref on {field}")
+            row = conn.execute(
+                "SELECT content FROM prompt_blobs WHERE sha256=?", (digest,)
+            ).fetchone()
+            if row is None:
+                raise ReplayReferenceError(f"missing prompt_blob {digest} for {field}")
+            actual = hashlib.sha256(str(row[0]).encode("utf-8")).hexdigest()
+            if actual != digest:
+                raise ReplayReferenceError(f"corrupt prompt_blob {digest} (got {actual})")
+            doc[field] = row[0]
+            modified = True
+    if not modified:
+        return request_json
+    return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+
+
+def _logical_replay_call(
+    row: Any,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    has_blob_table: bool | None = None,
+) -> str:
     """Canonicalize one source call without its local SQLite surrogate id."""
     record: dict[str, Any] = {}
     keys = row.keys() if hasattr(row, "keys") else row
     for column in keys:
-        if column in {"id", "created_at", "updated_at"}:
+        if column in {"id", "created_at", "updated_at", "cached_in_tokens"}:
             continue
         value = row[column]
+        if column == "request_json" and isinstance(value, str):
+            value = inflate_prompt_refs(conn, value, has_blob_table=has_blob_table)
         if column.endswith("_json") and isinstance(value, str):
             try:
                 value = json.loads(value)
@@ -209,8 +334,11 @@ def _exact_localized_recorded_row(
         if not raw_req:
             continue
         try:
+            raw_req = inflate_prompt_refs(gateway.replay_conn, raw_req)
+            if not raw_req:
+                continue
             src_doc = json.loads(raw_req)
-        except (TypeError, ValueError, json.JSONDecodeError):
+        except (TypeError, ValueError, json.JSONDecodeError, ReplayReferenceError):
             continue
         if not isinstance(src_doc, dict):
             continue
@@ -382,7 +510,9 @@ def init_replay_inherited_prefix(gateway: Any) -> None:
         src_id = int(src_row["id"])
         if int(local_row["id"]) != src_id:
             break
-        if _logical_replay_call(local_row) != _logical_replay_call(src_row):
+        if _logical_replay_call(local_row, conn=gateway.store.conn) != _logical_replay_call(
+            src_row, conn=gateway.replay_conn
+        ):
             break
         gateway._replay_accounted_call_ids.add(src_id)
         max_inherited_id = src_id
@@ -452,7 +582,9 @@ def sync_replay_retry_boundary(
         # Attest every settled frontier call once in execution stats even if a
         # higher retry cadence later skips re-requesting a sibling success.
         gateway._replay_consumed_calls.append((
-            source_call_id, _logical_replay_call(row), str(row["purpose"] or ""),
+            source_call_id,
+            _logical_replay_call(row, conn=gateway.replay_conn),
+            str(row["purpose"] or ""),
         ))
         if raw_key.startswith("invalidated:"):
             gateway._replay_used_call_ids.add(source_call_id)
@@ -585,7 +717,10 @@ def lookup_recorded_call(
             source_call_id=source_call_id)
     if source_call_id not in gateway._replay_accounted_call_ids:
         gateway._replay_consumed_calls.append((
-            source_call_id, _logical_replay_call(row), str(row["purpose"] or "")))
+            source_call_id,
+            _logical_replay_call(row, conn=gateway.replay_conn),
+            str(row["purpose"] or ""),
+        ))
     return response, row
 
 
@@ -599,8 +734,13 @@ def compute_replay_execution_stats(gateway: Any) -> dict[str, Any]:
         f"({placeholders}) ORDER BY id",
         tuple(sorted(REPLAY_OPERATIONAL_PURPOSES)),
     )
+    has_blobs = _has_prompt_blobs_table(gateway.replay_conn)
     expected = (
-        (int(row["id"]), _logical_replay_call(row), str(row["purpose"] or ""))
+        (
+            int(row["id"]),
+            _logical_replay_call(row, conn=gateway.replay_conn, has_blob_table=has_blobs),
+            str(row["purpose"] or ""),
+        )
         for row in rows
     )
     return {
@@ -614,13 +754,16 @@ def compute_replay_execution_stats(gateway: Any) -> dict[str, Any]:
 
 
 __all__ = [
+    "PROMPT_REF_SENTINEL",
     "_logical_replay_call",
     "_logical_replay_digest",
     "compute_replay_execution_stats",
     "event_payload_identity",
+    "inflate_prompt_refs",
     "init_replay_inherited_prefix",
     "local_event_id_for_replay",
     "localize_replay_event_references",
     "lookup_recorded_call",
+    "store_prompt_blob",
     "sync_replay_retry_boundary",
 ]

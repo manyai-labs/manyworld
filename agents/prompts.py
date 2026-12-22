@@ -724,9 +724,26 @@ class ContextBuilder:
             career_day = False
 
         heard = self._heard(agent_id, tick)
+        mem_query_text: str | None = None
+        mem_query_entities = self._query_entities(bank_id)
+        if (
+            retrieve_memories
+            and self.engine_semantics_version >= 30
+            and bool(getattr(self.mem, "embeddings_cfg", {}).get("enabled", False))
+        ):
+            q_parts = [str(a["occupation"] or ""), str(a["health"] or "")]
+            q_parts.extend(str(e) for e in mem_query_entities)
+            for item in heard[:3]:
+                if isinstance(item, dict):
+                    q_parts.append(str(item.get("headline") or item.get("text") or "")[:120])
+                elif isinstance(item, str):
+                    q_parts.append(item[:120])
+            mem_query_text = " ".join(p for p in q_parts if p).strip() or "citizen decision"
         # Catalogs need action terms, not a simulated act of remembering.
         memories = (self.mem.retrieve(agent_id, tick, k=6,
-                    query_entities=self._query_entities(bank_id), mark_access=not read_only,
+                    query_entities=mem_query_entities,
+                    query_text=mem_query_text,
+                    mark_access=not read_only,
                     texts_only=True) if retrieve_memories else [])
 
         goods_offers = self._goods_offers(
@@ -2670,6 +2687,9 @@ class ContextBuilder:
                 ctx["taylor_inflation_weight"] = float(cb["taylor_inflation_weight"])
             if cb.get("taylor_unemployment_weight") is not None:
                 ctx["taylor_unemployment_weight"] = float(cb["taylor_unemployment_weight"])
+            if cb.get("taylor_preset") is not None:
+                ctx["taylor_preset"] = str(cb["taylor_preset"])
+                ctx["engine_semantics_version"] = int(self.engine_semantics_version)
         return ctx
 
     # ── render LLM messages from a context ───────────────────────────────────
@@ -2756,7 +2776,9 @@ class ContextBuilder:
                          + json.dumps(context["production_network"], separators=(",", ":")))
         if context.get("education"):
             lines.append("[PRIVATE EDUCATION - OWN AND CURRENT WARDS] " + json.dumps(context["education"], separators=(",", ":")))
-        lines.extend(render_cognition_and_civic_user_slices(context))
+        from engine.semantics import is_external_research_semantics as _is_ext_res
+        _sort_slices = bool((config.get("llm") or {}).get("prompt_slices_sort_keys", True)) and _is_ext_res(config)
+        lines.extend(render_cognition_and_civic_user_slices(context, sort_keys=_sort_slices))
         beliefs = context.get("beliefs", {})
         if beliefs:
             belief_items = list(beliefs.items())

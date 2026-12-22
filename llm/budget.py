@@ -30,11 +30,64 @@ class BudgetReservation:
     settled: bool = False
 
 
+def validate_adaptive_concurrency_config(cfg: Optional[dict]) -> Optional[dict]:
+    """Validate optional AIMD adaptive concurrency settings (Spec 02 §4)."""
+    if not cfg or not bool(cfg.get("enabled", False)):
+        return None
+    import math
+
+    def _strict_int(name: str, default: int, lo: int, hi: int) -> int:
+        raw = cfg.get(name, default)
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            raise ValueError(f"llm.adaptive_concurrency.{name} must be an integer")
+        if not (lo <= raw <= hi):
+            raise ValueError(f"llm.adaptive_concurrency.{name} must be in [{lo}, {hi}]")
+        return raw
+
+    def _strict_float(name: str, default: float, lo: float, hi: float, *, lo_inclusive: bool = False) -> float:
+        raw = cfg.get(name, default)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"llm.adaptive_concurrency.{name} must be a number")
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ValueError(f"llm.adaptive_concurrency.{name} must be finite")
+        if (val < lo if lo_inclusive else val <= lo) or val > hi:
+            raise ValueError(f"llm.adaptive_concurrency.{name} out of bounds")
+        return val
+
+    min_limit = _strict_int("min_limit", 1, 1, 64)
+    max_limit = cfg.get("max_limit", 64)
+    if max_limit is None or isinstance(max_limit, bool) or not isinstance(max_limit, int):
+        raise ValueError("llm.adaptive_concurrency.max_limit must be a finite integer")
+    if not (min_limit <= max_limit <= 512):
+        raise ValueError("llm.adaptive_concurrency.max_limit must be in [min_limit, 512]")
+    initial = _strict_int("initial", min(10, max_limit), min_limit, max_limit)
+    slow_raw = cfg.get("slow_latency_ms", 15000)
+    slow_latency_ms: Optional[int] = None
+    if slow_raw is not None:
+        if isinstance(slow_raw, bool) or not isinstance(slow_raw, int) or slow_raw < 100:
+            raise ValueError("llm.adaptive_concurrency.slow_latency_ms must be int >= 100 or null")
+        slow_latency_ms = slow_raw
+    return {
+        "enabled": True,
+        "initial": initial,
+        "min_limit": min_limit,
+        "max_limit": max_limit,
+        "overload_ratio_threshold": _strict_float("overload_ratio_threshold", 0.10, 0.0, 1.0),
+        "slow_latency_ms": slow_latency_ms,
+        "backoff_factor": _strict_float("backoff_factor", 0.7, 0.1, 0.99),
+        "ramp_cap": _strict_int("ramp_cap", 16, 1, 64),
+        "cooldown_rounds": _strict_int("cooldown_rounds", 3, 0, 20),
+    }
+
+
 class PriorityProviderGate:
     """A small priority-aware capacity gate for one live provider pool."""
 
-    def __init__(self, capacity: int):
-        self.capacity = max(1, int(capacity))
+    def __init__(self, capacity: int, *, adaptive_cfg: Optional[dict] = None):
+        validated = validate_adaptive_concurrency_config(adaptive_cfg)
+        self._adaptive = validated
+        self.capacity = validated["initial"] if validated is not None else max(1, int(capacity))
         self.active = 0
         self.queued = 0
         self.peak_active = 0
@@ -42,6 +95,42 @@ class PriorityProviderGate:
         self._sequence = 0
         self._waiters: list[tuple[int, int, float, asyncio.Future]] = []
         self._lock = asyncio.Lock()
+        self._round_finished = 0
+        self._round_overloaded = 0
+        self._round_slow = 0
+        self._step = 1
+        self._cooldown_remaining = 0
+
+    def record_outcome(self, *, latency_ms: float, overloaded: bool) -> int:
+        """Record one completed call and adjust AIMD capacity if enabled."""
+        if self._adaptive is None:
+            return self.capacity
+        self._round_finished += 1
+        if overloaded:
+            self._round_overloaded += 1
+        slow_threshold = self._adaptive["slow_latency_ms"]
+        if slow_threshold is not None and latency_ms > slow_threshold:
+            self._round_slow += 1
+        round_size = max(16, min(self.capacity, 64))
+        if self._round_finished >= round_size:
+            combined = (self._round_overloaded + self._round_slow) / self._round_finished
+            if combined > self._adaptive["overload_ratio_threshold"]:
+                self.capacity = max(
+                    self._adaptive["min_limit"],
+                    int(self.capacity * self._adaptive["backoff_factor"]),
+                )
+                self._step = 1
+                self._cooldown_remaining = self._adaptive["cooldown_rounds"]
+            elif self._cooldown_remaining > 0:
+                self._cooldown_remaining -= 1
+            else:
+                self.capacity = min(self._adaptive["max_limit"], self.capacity + self._step)
+                self._step = min(self._step * 2, self._adaptive["ramp_cap"])
+            self._round_finished = 0
+            self._round_overloaded = 0
+            self._round_slow = 0
+            self._dispatch_locked()
+        return self.capacity
 
     async def acquire(self, priority: int) -> tuple[float, int, int]:
         enqueued = time.perf_counter()
@@ -76,9 +165,16 @@ class PriorityProviderGate:
         return ((time.perf_counter() - enqueued) * 1000.0,
                 active_at_start, queued_at_start)
 
-    async def release(self) -> None:
+    async def release(
+        self,
+        *,
+        latency_ms: Optional[float] = None,
+        overloaded: bool = False,
+    ) -> None:
         async with self._lock:
             self.active = max(0, self.active - 1)
+            if self._adaptive is not None and latency_ms is not None:
+                self.record_outcome(latency_ms=latency_ms, overloaded=overloaded)
             self._dispatch_locked()
 
     def _dispatch_locked(self) -> None:

@@ -40,14 +40,18 @@ from .replay_attestation import ReplayCallJournal
 from .decision_config import decision_policy
 from .decisions import DECISIONS_CONTRACT, canonical_json, decision_hash, response_error, validate_evaluation
 from .replay_store import (
+    PROMPT_REF_SENTINEL,
     _logical_replay_call,
     _logical_replay_digest,
     compute_replay_execution_stats,
+    copy_prompt_blobs_for_request,
     event_payload_identity,
+    inflate_prompt_refs,
     init_replay_inherited_prefix,
     local_event_id_for_replay,
     localize_replay_event_references,
     lookup_recorded_call,
+    store_prompt_blob,
 )
 from .router import (
     DEFAULT_PRICING,
@@ -134,17 +138,41 @@ class Gateway:
         self.pricing = {**DEFAULT_PRICING, **llm_cfg.get("pricing", {})}
         self.adapters: dict[str, Adapter] = build_adapters(llm_cfg)
         self.governor = Governor(store, config.get("budget", {}))
+        prompt_dedup_raw = llm_cfg.get("prompt_dedup") or {}
+        self.prompt_dedup_enabled = bool(prompt_dedup_raw.get("enabled", False))
+        min_chunk = prompt_dedup_raw.get("min_chunk_length", 50)
+        if isinstance(min_chunk, bool) or not isinstance(min_chunk, int) or not (32 <= min_chunk <= 4096):
+            raise ValueError("llm.prompt_dedup.min_chunk_length must be an int in [32, 4096]")
+        self.prompt_dedup_min_chunk_length = min_chunk
+
+        telemetry_raw = llm_cfg.get("telemetry") or {}
+        self.telemetry_enabled = bool(telemetry_raw.get("enabled", True))
+        stats_filename = str(telemetry_raw.get("stats_filename", "LLM_STATS.json"))
+        if (
+            not stats_filename
+            or Path(stats_filename).name != stats_filename
+            or ".." in stats_filename
+            or "/" in stats_filename
+            or "\\" in stats_filename
+            or not stats_filename.endswith(".json")
+        ):
+            raise ValueError(f"invalid llm.telemetry.stats_filename: {stats_filename!r}")
+        self.telemetry_stats_filename = stats_filename
+
+        adaptive_cfg = llm_cfg.get("adaptive_concurrency")
         self.max_in_flight = max(1, int(
             llm_cfg.get("max_in_flight", llm_cfg.get("concurrency", 8))))
         self.semaphore = asyncio.Semaphore(self.max_in_flight)
-        self.global_gate = PriorityProviderGate(self.max_in_flight)
+        self.global_gate = PriorityProviderGate(self.max_in_flight, adaptive_cfg=adaptive_cfg)
         routed_providers = {
             target.provider for target in self._all_configured_targets()
         }
         self.provider_gates = {
             provider: PriorityProviderGate(int(
                 self.provider_configs.get(provider, {}).get(
-                    "concurrency", self.max_in_flight)))
+                    "concurrency", self.max_in_flight)),
+                adaptive_cfg=adaptive_cfg,
+            )
             for provider in self.adapters if provider in routed_providers
         }
         self.logical_deadline_s = max(
@@ -1604,10 +1632,18 @@ class Gateway:
         finally:
             if provider_started is None and queue_wait_ms <= 0:
                 queue_wait_ms = (time.perf_counter() - wait_started) * 1000.0
+            release_kwargs: dict[str, Any] = (
+                {
+                    "latency_ms": max(0.0, provider_latency_ms),
+                    "overloaded": outcome in {"rate_limited", "timeout"},
+                }
+                if provider_started is not None
+                else {}
+            )
             if global_acquired:
-                await self.global_gate.release()
+                await self.global_gate.release(**release_kwargs)
             if gate_acquired:
-                await gate.release()
+                await gate.release(**release_kwargs)
             self._end_agent_activity(activity_token)
         attempt_id = self._insert_attempt(
             req, plan, target, outcome=outcome,
@@ -1870,6 +1906,7 @@ class Gateway:
             global_queued_at_start = self._global_queue_depth()
             provider_started: float | None = None
             attempt_recorded = False
+            attempt_outcome = "provider_error"
 
             def _record_attempt(
                 outcome: str,
@@ -1877,7 +1914,8 @@ class Gateway:
                 error: BaseException | None = None,
                 rate_limited: bool = False,
             ) -> None:
-                nonlocal attempt_recorded
+                nonlocal attempt_recorded, attempt_outcome
+                attempt_outcome = outcome
                 if not track_runtime or attempt_recorded:
                     return
                 attempt_recorded = True
@@ -1979,7 +2017,13 @@ class Gateway:
                 transient_attempt += 1
             finally:
                 if gate_acquired and gate is not None:
-                    await gate.release()
+                    if provider_started is not None:
+                        await gate.release(
+                            latency_ms=max(0.0, provider_latency_ms),
+                            overloaded=attempt_outcome in {"rate_limited", "timeout"},
+                        )
+                    else:
+                        await gate.release()
                 self._end_agent_activity(activity_token)
             if transient_attempt <= self.provider_retries:
                 operational_log(logger, logging.WARNING, "llm.request.retry",
@@ -2252,14 +2296,38 @@ class Gateway:
     def _log_replay_call(self, req: LLMRequest, cache_key: str, row) -> int:
         """Copy original accounting so governor stages and scheduling replay exactly."""
         level_before = self.governor.level()
-        call_id = self.store.insert(
-            "llm_calls", tick=req.tick, agent_id=req.agent_id, role=req.role,
+        request_json = row["request_json"]
+        copied_refs: list[tuple[str, str]] = []
+        is_oracle = req.role == "oracle" or req.purpose in ("oracle", "oracle_plan")
+        if request_json and f'"{PROMPT_REF_SENTINEL}"' in str(request_json):
+            if not is_oracle and self._has_prompt_dedup_tables():
+                copied_refs = copy_prompt_blobs_for_request(
+                    self.replay_conn, self.store.conn, str(request_json),
+                )
+            elif self.replay_conn is not None:
+                request_json = inflate_prompt_refs(
+                    self.replay_conn, str(request_json), has_blob_table=True,
+                )
+        insert_kwargs: dict[str, Any] = dict(
+            tick=req.tick, agent_id=req.agent_id, role=req.role,
             provider=row["provider"], model=row["model"], purpose=req.purpose,
-            cache_key=row["cache_key"] or cache_key, request_json=row["request_json"],
+            cache_key=row["cache_key"] or cache_key, request_json=request_json,
             response_json=row["response_json"], in_tokens=int(row["in_tokens"]),
             out_tokens=int(row["out_tokens"]), cached=int(row["cached"]),
             cost_usd=float(row["cost_usd"]), latency_ms=int(row["latency_ms"] or 0),
-            created_at=row["created_at"] or datetime.now(timezone.utc).isoformat())
+            created_at=row["created_at"] or datetime.now(timezone.utc).isoformat(),
+        )
+        if self._has_cached_in_tokens_col():
+            row_keys = row.keys() if hasattr(row, "keys") else ()
+            if "cached_in_tokens" in row_keys:
+                insert_kwargs["cached_in_tokens"] = max(0, int(row["cached_in_tokens"] or 0))
+        call_id = self.store.insert("llm_calls", **insert_kwargs)
+        if copied_refs:
+            self.store.executemany(
+                "INSERT OR REPLACE INTO prompt_blob_refs(llm_call_id, field_path, sha256) "
+                "VALUES (?,?,?)",
+                [(call_id, fp, digest) for fp, digest in copied_refs],
+            )
         self.governor.record_cost(call_id, float(row["cost_usd"]), req.purpose)
         self._log_governor_transitions(req.tick, level_before)
         return call_id
@@ -2321,26 +2389,82 @@ class Gateway:
             ctx_parts.append(f"{kj}: {vj}")
         return f'{{"system": {sys_json}, "user": {dumps(req.user)}, "context": {{{", ".join(ctx_parts)}}}}}'
 
+    def _has_prompt_dedup_tables(self) -> bool:
+        cached = getattr(self, "_prompt_dedup_tables_ok", None)
+        if cached is None:
+            cached = (
+                self.store.query_one(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_blobs'"
+                ) is not None
+                and self.store.query_one(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prompt_blob_refs'"
+                ) is not None
+            )
+            self._prompt_dedup_tables_ok = cached
+        return cached
+
+    def _has_cached_in_tokens_col(self) -> bool:
+        cached = getattr(self, "_cached_in_tokens_col_ok", None)
+        if cached is None:
+            cols = {str(r[1]) for r in self.store.query("PRAGMA table_info(llm_calls)")}
+            cached = "cached_in_tokens" in cols
+            self._cached_in_tokens_col_ok = cached
+        return cached
+
     def _log_call(self, req: LLMRequest, provider: str, model: str, cache_key: str,
                   result, cost: float, cached: bool, latency_ms: int,
                   *, reservation: Optional[BudgetReservation] = None,
                   reservations: list[BudgetReservation] | tuple[BudgetReservation, ...] = ()) -> int:
         level_before = self.governor.level() if cost > 0.0 else 0
         request_json = self._encode_request_json(req)
+        blob_refs: list[tuple[str, str]] = []
+        # Keep governed Oracle call envelopes inline so replay evidence, acceptance,
+        # and campaign verifiers always inspect canonical string system/user prompts.
+        is_oracle = req.role == "oracle" or req.purpose in ("oracle", "oracle_plan")
+        if self.prompt_dedup_enabled and not is_oracle and self._has_prompt_dedup_tables():
+            try:
+                doc = json.loads(request_json)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                doc = None
+            if isinstance(doc, dict):
+                modified = False
+                for field_name in ("system", "user"):
+                    val = doc.get(field_name)
+                    if isinstance(val, str):
+                        stored = store_prompt_blob(
+                            self.store.conn, val,
+                            min_chunk_length=self.prompt_dedup_min_chunk_length,
+                        )
+                        if isinstance(stored, dict) and PROMPT_REF_SENTINEL in stored:
+                            doc[field_name] = stored
+                            blob_refs.append((field_name, stored[PROMPT_REF_SENTINEL]))
+                            modified = True
+                if modified:
+                    request_json = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
         safe_raw = (
             result.raw
             if provider == "scripted" and result.raw == {"scripted": True}
             else sanitize_provider_raw(result.raw)
         )
-        call_id = self.store.insert(
-            "llm_calls", tick=req.tick, agent_id=req.agent_id, role=req.role, provider=provider,
+        insert_kwargs: dict[str, Any] = dict(
+            tick=req.tick, agent_id=req.agent_id, role=req.role, provider=provider,
             model=model, purpose=req.purpose, cache_key=cache_key,
             request_json=request_json,
             response_json=json.dumps({"text": result.text, "raw": safe_raw,
                                       "cached_in_tokens": result.cached_in_tokens}),
             in_tokens=result.in_tokens, out_tokens=result.out_tokens, cached=1 if cached else 0,
             cost_usd=cost, latency_ms=latency_ms,
-            created_at=datetime.now(timezone.utc).isoformat())
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        if self._has_cached_in_tokens_col():
+            insert_kwargs["cached_in_tokens"] = max(0, int(result.cached_in_tokens or 0))
+        call_id = self.store.insert("llm_calls", **insert_kwargs)
+        if blob_refs:
+            self.store.executemany(
+                "INSERT OR REPLACE INTO prompt_blob_refs(llm_call_id, field_path, sha256) "
+                "VALUES (?,?,?)",
+                [(call_id, fp, digest) for fp, digest in blob_refs],
+            )
         tick_seen = self._tick_durable_keys.get(int(req.tick))
         if tick_seen is not None:
             tick_seen.add(cache_key)
@@ -2376,3 +2500,123 @@ class Gateway:
                 "citizens_enabled": self.governor.citizens_enabled(),
                 "paused": self.governor.should_pause(),
             }, phase="LLM", importance=3.0)
+
+
+def compute_cache_hit_rate(cached_input: int, total_input: int) -> float:
+    """Clamped prompt-prefix cache hit rate in [0.0, 1.0] (Spec 02 §5.2)."""
+    if total_input <= 0:
+        return 0.0
+    return max(0.0, min(1.0, float(cached_input) / float(total_input)))
+
+
+def build_llm_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Aggregate per-model, per-role, and bucketed cache-hit stats (schema <=36 safe)."""
+    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(llm_calls)").fetchall()}
+    has_cached_col = "cached_in_tokens" in cols
+    if has_cached_col:
+        rows = conn.execute(
+            "SELECT role, model, purpose, in_tokens, out_tokens, cached_in_tokens, cost_usd "
+            "FROM llm_calls"
+        ).fetchall()
+    else:
+        raw_rows = conn.execute(
+            "SELECT role, model, purpose, in_tokens, out_tokens, response_json, cost_usd "
+            "FROM llm_calls"
+        ).fetchall()
+        rows = []
+        for role, model, purpose, in_tok, out_tok, resp_raw, cost_usd in raw_rows:
+            cached_tok = 0
+            if resp_raw:
+                try:
+                    doc = json.loads(resp_raw)
+                    if isinstance(doc, dict) and not isinstance(doc.get("cached_in_tokens"), bool):
+                        cached_tok = max(0, int(doc.get("cached_in_tokens") or 0))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    cached_tok = 0
+            rows.append((role, model, purpose, in_tok, out_tok, cached_tok, cost_usd))
+
+    def _empty_bucket() -> dict[str, Any]:
+        return {
+            "calls": 0,
+            "in_tokens": 0,
+            "out_tokens": 0,
+            "cached_in_tokens": 0,
+            "cost_usd": 0.0,
+            "cache_hit_rate": 0.0,
+        }
+
+    def _acc(bucket: dict[str, Any], in_tok: int, out_tok: int, cached_tok: int, cost: float) -> None:
+        bucket["calls"] += 1
+        bucket["in_tokens"] += in_tok
+        bucket["out_tokens"] += out_tok
+        bucket["cached_in_tokens"] += cached_tok
+        bucket["cost_usd"] += cost
+
+    models: dict[str, dict[str, Any]] = {}
+    roles: dict[str, dict[str, Any]] = {}
+    buckets = {
+        "agent_side": _empty_bucket(),
+        "helper_side": _empty_bucket(),
+        "oracle_side": _empty_bucket(),
+        "report_side": _empty_bucket(),
+    }
+    totals = _empty_bucket()
+    for role, model, purpose, in_tok, out_tok, cached_tok, cost_usd in rows:
+        r_key = str(role or "")
+        m_key = str(model or "")
+        p_key = str(purpose or "")
+        i_t = max(0, int(in_tok or 0))
+        o_t = max(0, int(out_tok or 0))
+        c_t = max(0, int(cached_tok or 0))
+        cost = float(cost_usd or 0.0)
+        _acc(models.setdefault(m_key, _empty_bucket()), i_t, o_t, c_t, cost)
+        _acc(roles.setdefault(r_key, _empty_bucket()), i_t, o_t, c_t, cost)
+        if p_key in ADVISORY_SELECTION_PURPOSES:
+            bname = "helper_side"
+        elif p_key in {"oracle", "oracle_plan"}:
+            bname = "oracle_side"
+        elif p_key == "report_narrative":
+            bname = "report_side"
+        else:
+            bname = "agent_side"
+        _acc(buckets[bname], i_t, o_t, c_t, cost)
+        _acc(totals, i_t, o_t, c_t, cost)
+
+    for group in (models.values(), roles.values(), buckets.values(), (totals,)):
+        for bucket in group:
+            bucket["cost_usd"] = round(bucket["cost_usd"], 8)
+            bucket["cache_hit_rate"] = compute_cache_hit_rate(
+                bucket["cached_in_tokens"], bucket["in_tokens"]
+            )
+    return {
+        "schema_version": 1,
+        "models": dict(sorted(models.items())),
+        "roles": dict(sorted(roles.items())),
+        "buckets": buckets,
+        "totals": totals,
+    }
+
+
+def write_llm_stats_json(
+    conn: sqlite3.Connection,
+    run_dir: str | Path,
+    filename: str = "LLM_STATS.json",
+) -> Path:
+    """Atomically write per-model/role/bucket cache-hit rollup into run_dir."""
+    if (
+        not filename
+        or Path(filename).name != filename
+        or ".." in filename
+        or "/" in filename
+        or "\\" in filename
+        or not filename.endswith(".json")
+    ):
+        raise ValueError(f"invalid llm.telemetry.stats_filename: {filename!r}")
+    out_dir = Path(run_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / filename
+    tmp = out_dir / f".{filename}.{os.getpid()}.tmp"
+    payload = json.dumps(build_llm_stats(conn), sort_keys=True, indent=2, allow_nan=False) + "\n"
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, target)
+    return target

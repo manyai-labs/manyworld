@@ -483,7 +483,29 @@ def _quantile_distance(sample: list[int], target: list[tuple[int, float]]) -> fl
         sample_values, target_values)) / (len(quantiles) * scale), 6)
 
 
+def export_calibration_split(
+    out_dir: str | Path,
+    *,
+    constants: dict[str, Any],
+    fitted: dict[str, Any],
+) -> dict[str, str]:
+    """Write separate ``model_constants.json`` and ``fitted_params.json`` with SHA-256 digests."""
+    import hashlib
+    from pathlib import Path
+    target = Path(out_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    digests: dict[str, str] = {}
+    for name, payload in (("model_constants.json", constants), ("fitted_params.json", fitted)):
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        path = target / name
+        if path.is_symlink():
+            raise R21CalibrationError(f"refusing to write through symlink: {path}")
+        path.write_bytes(raw)
+        digests[name] = hashlib.sha256(raw).hexdigest()
+    return digests
+
+
 __all__ = [
     "FirmSizeSample", "HouseholdSample", "R21Calibration",
-    "R21CalibrationError",
+    "R21CalibrationError", "export_calibration_split",
 ]

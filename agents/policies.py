@@ -1667,19 +1667,35 @@ def central_banker_decision(context: dict) -> dict:
     unemp = float(m.get("unemployment", 0.05))
     natural_unemp = float(context.get("natural_unemployment", 0.05))
     # Taylor rule (guardrailed further by the executor to ±max_step).
-    infl_w = context.get("taylor_inflation_weight")
-    unemp_w = context.get("taylor_unemployment_weight")
-    infl_term = (
-        int(150 * (infl - target_infl) * 100)
-        if infl_w is None
-        else int(round(float(infl_w) * 100.0 * (infl - target_infl) * 100.0))
-    )
-    unemp_term = (
-        int(100 * (unemp - natural_unemp) * 100)
-        if unemp_w is None
-        else int(round(float(unemp_w) * 100.0 * (unemp - natural_unemp) * 100.0))
-    )
-    taylor = neutral + infl_term - unemp_term
+    preset = str(context.get("taylor_preset", "default") or "default").strip()
+    if preset not in {"default", "econagent_decimal"}:
+        raise ValueError(f"unsupported central_bank.taylor_preset: {preset!r}")
+    sem_ver = int(context.get("engine_semantics_version", 1) or 1)
+    if preset == "econagent_decimal":
+        from engine.semantics import UnsupportedEngineSemantics, is_external_research_semantics
+        if not is_external_research_semantics(sem_ver):
+            raise UnsupportedEngineSemantics("taylor_preset='econagent_decimal' requires engine_semantics_version >= 30")
+        r_star = 0.01
+        pi_star = 0.02
+        u_star = 0.04
+        w_pi = 0.5
+        w_u = 0.5
+        raw_rate = r_star + pi_star + w_pi * (infl - pi_star) + w_u * (u_star - unemp)
+        taylor = max(0, int(round(raw_rate * 10_000)))
+    else:
+        infl_w = context.get("taylor_inflation_weight")
+        unemp_w = context.get("taylor_unemployment_weight")
+        infl_term = (
+            int(150 * (infl - target_infl) * 100)
+            if infl_w is None
+            else int(round(float(infl_w) * 100.0 * (infl - target_infl) * 100.0))
+        )
+        unemp_term = (
+            int(100 * (unemp - natural_unemp) * 100)
+            if unemp_w is None
+            else int(round(float(unemp_w) * 100.0 * (unemp - natural_unemp) * 100.0))
+        )
+        taylor = neutral + infl_term - unemp_term
     step = max(-50, min(50, taylor - cur))
     new_rate = cur + step
     reasoning = f"Taylor: infl={infl:.3f} unemp={unemp:.3f} -> target {taylor}bps, move {step:+d}bps"

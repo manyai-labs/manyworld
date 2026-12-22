@@ -99,47 +99,130 @@ def _run_arm(spec: dict, seed: int, arm: str, data_dir: Path) -> dict:
 
 # ── the experiment ───────────────────────────────────────────────────────────
 def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
-                   data_root: str = "data/experiments", quiet: bool = False) -> dict:
+                   data_root: str = "data/experiments", quiet: bool = False,
+                   strict_batch: bool = False) -> dict:
+    from contextlib import nullcontext
     spec = load_spec(spec_path_or_dict)
     batch = create_batch(spec["name"], {"runner": "experiment-v2", "spec": spec,
                                        "minimum_pairs": 2},
                          data_root=data_root, out_dir=out_dir)
     data_dir = Path(batch["data_dir"])
     arms = ["treatment"] + (["control"] if spec["control"] else [])
+    strict_plan = None
+    if strict_batch:
+        from research.strict_batch import (
+            acquire_batch_lock,
+            assert_code_identity_matches,
+            build_runtime_provenance,
+            create_strict_plan,
+            verify_completed_runs,
+            verify_strict_plan,
+        )
+        sb_cfg = ((spec.get("config") or {}).get("research") or {}).get("strict_batch") or {}
+        require_gates = bool(spec.get("require_gates", sb_cfg.get("require_gates", False)))
+        max_run_attempts = int(spec.get("max_run_attempts", sb_cfg.get("max_run_attempts", 1)))
+        strict_spec = {**spec, "arms": arms}
+        strict_plan = create_strict_plan(
+            data_dir,
+            strict_spec,
+            max_run_attempts=max_run_attempts,
+            require_gates=require_gates,
+        )
+        lock_ctx = acquire_batch_lock(data_dir, timeout_s=0.0)
+    else:
+        lock_ctx = nullcontext()
     operational_log(logger, logging.INFO, "experiment.started",
                     name=spec["name"], seeds=len(spec["seeds"]), arms=arms,
-                    ticks=spec["ticks"])
+                    ticks=spec["ticks"], strict_batch=strict_batch)
 
     results: list[dict] = []
-    for seed in spec["seeds"]:
-        for arm in arms:
-            if not quiet:
-                print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
-            try:
-                result = _run_arm(spec, seed, arm, data_dir)
-            except Exception as exc:
-                operational_log(logger, logging.ERROR, "experiment.arm.failed",
+    strict_verified_attempts: list[str] = []
+    with lock_ctx:
+        for seed in spec["seeds"]:
+            seed_rows: list[dict] = []
+            measured_code_ids: set[str] = set()
+            run_data_dir = data_dir
+            if strict_batch:
+                run_data_dir = data_dir / "runs" / str(seed) / "attempt-1"
+                run_data_dir.mkdir(parents=True, exist_ok=True)
+            for arm in arms:
+                if strict_batch and strict_plan is not None:
+                    measured_code_ids.add(
+                        assert_code_identity_matches(strict_plan.code_identity_sha256, exclude_dir=data_dir)
+                    )
+                if not quiet:
+                    print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
+                try:
+                    result = _run_arm(spec, seed, arm, run_data_dir)
+                except Exception as exc:
+                    operational_log(logger, logging.ERROR, "experiment.arm.failed",
+                                    name=spec["name"], seed=seed, arm=arm,
+                                    error_type=type(exc).__name__, error=str(exc))
+                    raise
+                if result["eligibility"]["status"] == "eligible":
+                    reasons = verify_attempt(result, expected_ticks=spec["ticks"])
+                    if reasons:
+                        result["eligibility"] = {"status": "ineligible", "reasons": reasons}
+                results.append(result)
+                seed_rows.append(result)
+                operational_log(logger, logging.INFO, "experiment.arm.completed" if
+                                result["execution_status"] == "completed" else "experiment.arm.incomplete",
                                 name=spec["name"], seed=seed, arm=arm,
-                                error_type=type(exc).__name__, error=str(exc))
-                raise
-            results.append(result)
-            operational_log(logger, logging.INFO, "experiment.arm.completed" if
-                            result["execution_status"] == "completed" else "experiment.arm.incomplete",
-                            name=spec["name"], seed=seed, arm=arm,
-                            ticks=result["ticks"], reconciled=result["reconciled"],
-                            spend_usd=result["spend_usd"])
+                                ticks=result["ticks"], reconciled=result["reconciled"],
+                                spend_usd=result["spend_usd"])
+            if strict_batch and strict_plan is not None:
+                if all(
+                    r["execution_status"] == "completed" and r["eligibility"]["status"] == "eligible"
+                    for r in seed_rows
+                ):
+                    checked_code_id = assert_code_identity_matches(
+                        strict_plan.code_identity_sha256, exclude_dir=data_dir
+                    )
+                    measured_code_ids.add(checked_code_id)
+                    if len(measured_code_ids) != 1:
+                        raise ValueError(f"executing checkout changed during seed {seed}")
+                    provenance = build_runtime_provenance(spec.get("config"), exclude_dir=data_dir)
+                    publish_json(
+                        data_dir / "runs" / str(seed) / "completed.json",
+                        {
+                            "attempt": "attempt-1",
+                            "code_identity_sha256": checked_code_id,
+                            "llm_settings": provenance["llm_settings"],
+                            "execution_settings": provenance["execution_settings"],
+                            "runtime_fingerprint": provenance["runtime_fingerprint"],
+                            "arms": {
+                                r["arm"]: {
+                                    "run_id": r["run_id"],
+                                    "execution_status": r["execution_status"],
+                                    "reconciled": bool(r["reconciled"]),
+                                    "attempt_claim_sha256": r.get("attempt_claim_sha256"),
+                                }
+                                for r in seed_rows
+                            },
+                        },
+                    )
+        for result in results:
+            if result["eligibility"]["status"] == "eligible":
+                reasons = verify_attempt(result, expected_ticks=spec["ticks"])
+                if reasons:
+                    result["eligibility"] = {"status": "ineligible", "reasons": reasons}
+        if strict_batch:
+            verify_strict_plan(data_dir)
+            strict_verified_attempts = [str(p) for p in verify_completed_runs(data_dir)]
 
-    for row in results:
-        if row["eligibility"]["status"] == "eligible":
-            reasons = verify_attempt(row, expected_ticks=spec["ticks"])
-            if reasons:
-                row["eligibility"] = {"status": "ineligible", "reasons": reasons}
     summary = _summarize(spec, results)
     report_path = _write_report(spec, results, summary, batch["report_dir"])
     summary["report_path"] = report_path
     payload = {"spec": {k: spec[k] for k in ("name", "seeds", "ticks", "control",
                                                "metrics", "event_outcomes")},
                "batch": batch, "results": results, "summary": summary}
+    if strict_batch and strict_plan is not None:
+        payload["strict_batch"] = {
+            "verified": True,
+            "code_identity_sha256": strict_plan.code_identity_sha256,
+            "arms": list(strict_plan.arms),
+            "verified_attempts": strict_verified_attempts,
+        }
     json_path = Path(batch["report_dir"]) / f"experiment_{spec['name']}.json"
     summary["json_path"] = str(json_path)
     publish_json(json_path, payload)

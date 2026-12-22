@@ -29,6 +29,7 @@ each audience can find the authoritative level of detail.
 - [Housing and material-backed construction](semantics24-housing-construction.md) — Semantics 24
 - [Cash-funded credit and underwriting](semantics25-bank-funding.md) — Semantics 25
 - [Firm cash flow, disclosure and listed securities](semantics26-firm-finance.md) — Semantics 26
+- [External research implementation specs](plans/2026-12-21-external-research-specs/README.md) — Semantics 30 (`v036`–`v041`, `hash-contract-v17`)
 - [Daily random keys](semantics16-randomness.md) — version-16 mechanism/day/origin
   streams, explicit research declarations and goods/equity pilot limits.
 - [Configuration and providers](configuration.md) — profiles, inheritance,

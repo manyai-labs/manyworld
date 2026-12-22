@@ -13,14 +13,18 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import heapq
 import json
 import math
 import re
 import sqlite3
-from typing import Any, Optional
+import struct
+from typing import Any, Callable, Optional
 
+from engine.semantics import is_external_research_semantics
 from engine.store import Store, load_json
+from llm.transport import ReplayReferenceError
 from .numeric_grounding import model_grounding_active
 
 RECENCY_HALFLIFE = 10.0   # ticks
@@ -117,6 +121,128 @@ def build_fts5_query(
     return " OR ".join(f'"{term}"' for term in terms)
 
 
+def merge_memory_entities(
+    entity_lists: list[str | list[str] | frozenset[str]],
+) -> list[str]:
+    """Return sorted unique entity tags, preserving 'self' first if present (Spec 01)."""
+    merged: set[str] = set()
+    for raw in entity_lists:
+        merged.update(_parse_entities_fast(raw))
+    if "self" in merged:
+        return ["self", *sorted(e for e in merged if e != "self")]
+    return sorted(merged)
+
+
+def compute_lineage_depth(parent_depths: list[int]) -> int:
+    """DAG depth = 0 for root observations, else 1 + max(parent.depth) (Spec 01)."""
+    return 0 if not parent_depths else 1 + max(int(d) for d in parent_depths)
+
+
+def quantize_q15_unit_vector(vector: list[float], dimensions: int) -> bytes:
+    """L2-normalize and pack a vector as little-endian signed Q15 int16 BLOB (Spec 01)."""
+    if len(vector) != dimensions:
+        raise ValueError(f"embedding dimension mismatch: expected {dimensions}, got {len(vector)}")
+    vals = [float(x) for x in vector]
+    if not all(math.isfinite(x) for x in vals):
+        raise ValueError("embedding vector contains non-finite value")
+    norm = math.sqrt(sum(x * x for x in vals))
+    if norm == 0.0:
+        return struct.pack(f"<{dimensions}h", *([0] * dimensions))
+    q = [max(-32767, min(32767, int(round((x / norm) * 32767.0)))) for x in vals]
+    return struct.pack(f"<{dimensions}h", *q)
+
+
+def unpack_q15_vector(blob: bytes, dimensions: int) -> tuple[int, ...]:
+    if len(blob) != dimensions * 2:
+        raise ValueError(f"embedding blob length mismatch: expected {dimensions * 2}, got {len(blob)}")
+    return struct.unpack(f"<{dimensions}h", blob)
+
+
+def dot_q15(vec_a: tuple[int, ...], vec_b: tuple[int, ...]) -> int:
+    """Exact arbitrary-precision integer dot product for Q15 vectors."""
+    return sum(a * b for a, b in zip(vec_a, vec_b))
+
+
+def normalize_micro_units(values: list[int]) -> list[int]:
+    """Safe integer min-max normalization into [0, 1_000_000]; 0 on constant range."""
+    if not values:
+        return []
+    lo = min(values)
+    hi = max(values)
+    if hi == lo:
+        return [0] * len(values)
+    span = hi - lo
+    return [((v - lo) * 1_000_000) // span for v in values]
+
+
+def _strict_int_config(val: Any, name: str, lo: int, hi: int) -> int:
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer")
+    if not (lo <= val <= hi):
+        raise ValueError(f"{name} must be in [{lo}, {hi}]")
+    return val
+
+
+def _validate_embeddings_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    enabled = bool(cfg.get("enabled", False))
+    model_id = str(cfg.get("model_id", "") or "").strip()
+    dimensions = _strict_int_config(cfg.get("dimensions", 384), "memory.embeddings.dimensions", 32, 4096)
+    top_k_multiplier = _strict_int_config(
+        cfg.get("top_k_multiplier", 10), "memory.embeddings.top_k_multiplier", 2, 50
+    )
+    raw_weights = cfg.get("hybrid_weights")
+    if raw_weights is None:
+        weights = {"recency": 2500, "importance": 2000, "relevance": 5500}
+    else:
+        if not isinstance(raw_weights, dict) or set(raw_weights.keys()) != {"recency", "importance", "relevance"}:
+            raise ValueError(
+                "memory.embeddings.hybrid_weights must contain exactly recency, importance, relevance"
+            )
+        weights = {
+            key: _strict_int_config(raw_weights[key], f"memory.embeddings.hybrid_weights.{key}", 0, 10_000)
+            for key in ("recency", "importance", "relevance")
+        }
+        if sum(weights.values()) != 10_000:
+            raise ValueError("memory.embeddings.hybrid_weights must sum to 10000")
+    if enabled and not model_id:
+        raise ValueError("memory.embeddings.model_id must be non-empty when enabled=true")
+    return {
+        "enabled": enabled,
+        "model_id": model_id,
+        "dimensions": dimensions,
+        "hybrid_weights": weights,
+        "top_k_multiplier": top_k_multiplier,
+    }
+
+
+DETERMINISTIC_HASH_MODEL_ID = "deterministic-hash-q15"
+
+
+def build_deterministic_hash_encoder(dimensions: int) -> Callable[[str], list[float]]:
+    """Deterministic local SHA-256 signed feature-hashing encoder for provider-free Q15 recall."""
+    dims = int(dimensions)
+
+    def _encode(text: str) -> list[float]:
+        vec = [0.0] * dims
+        tokens = [t for t in re.findall(r"[a-z0-9_]+", str(text or "").lower()) if t]
+        features: list[str] = []
+        for tok in tokens:
+            features.append(f"w:{tok}")
+            if len(tok) >= 3:
+                for i in range(len(tok) - 2):
+                    features.append(f"g:{tok[i:i + 3]}")
+        if not features:
+            features = ["__empty__"]
+        for feat in features:
+            digest = hashlib.sha256(feat.encode("utf-8")).digest()
+            idx = int.from_bytes(digest[:4], "big") % dims
+            sign = 1.0 if (digest[4] & 1) == 0 else -1.0
+            vec[idx] += sign
+        return vec
+
+    return _encode
+
+
 class Memory:
     def __init__(
         self,
@@ -124,15 +250,51 @@ class Memory:
         config: Optional[dict] = None,
         *,
         world_state: Any = None,
+        embedding_encoder: Optional[Callable[[str], list[float]]] = None,
     ):
         self.store = store
         self.config = config or {}
         self.world_state = world_state
+        self.embedding_encoder = embedding_encoder
         memory_cfg = self.config.get("memory") or {}
         self.fts5_enabled = bool(memory_cfg.get("fts5_enabled", False))
+        self.preserve_entities_on_rollup = bool(memory_cfg.get("preserve_entities_on_rollup", True))
+        self.recency_uses_last_accessed = bool(memory_cfg.get("recency_uses_last_accessed", True))
+        self.last_access_write_interval_ticks = _strict_int_config(
+            memory_cfg.get("last_access_write_interval_ticks", 1),
+            "memory.last_access_write_interval_ticks", 1, 365,
+        )
+        self.lineage_enabled = bool(memory_cfg.get("lineage_enabled", True))
+        self.consolidation_empty_streak_limit = _strict_int_config(
+            memory_cfg.get("consolidation_empty_streak_limit", 2),
+            "memory.consolidation_empty_streak_limit", 1, 100,
+        )
+        self.consolidation_cooldown_ticks = _strict_int_config(
+            memory_cfg.get("consolidation_cooldown_ticks", 16),
+            "memory.consolidation_cooldown_ticks", 1, 365,
+        )
+        self.embeddings_cfg = _validate_embeddings_config(memory_cfg.get("embeddings") or {})
+        if (
+            self.embeddings_cfg["enabled"]
+            and self._external_research_active()
+            and self.embedding_encoder is None
+            and not getattr(self.store, "read_only", False)
+        ):
+            if self.embeddings_cfg["model_id"] == DETERMINISTIC_HASH_MODEL_ID:
+                self.embedding_encoder = build_deterministic_hash_encoder(
+                    self.embeddings_cfg["dimensions"]
+                )
+            else:
+                raise ValueError(
+                    f"memory.embeddings.enabled=true with model_id={self.embeddings_cfg['model_id']!r} "
+                    f"requires an explicit embedding_encoder (or model_id={DETERMINISTIC_HASH_MODEL_ID!r})"
+                )
         self._access_batch_depth = 0
         self._pending_access_updates: dict[int, int] = {}
         self._fts5_available: Optional[bool] = None
+        self._lineage_cols_available: Optional[bool] = None
+        self._consolidation_table_available: Optional[bool] = None
+        self._embedding_tables_available: Optional[bool] = None
         self._belief_cache: Optional[dict[tuple[int, str], tuple[int, float]]] = None
         self._belief_cache_agents: Optional[set[int]] = None
         self._pending_belief_updates: Optional[dict[int, tuple[float, int]]] = None
@@ -152,23 +314,279 @@ class Memory:
             raise ValueError(
                 "beliefs.model_max_reserved_step must be finite and nonnegative")
 
+    def _has_lineage_cols(self) -> bool:
+        if self._lineage_cols_available is None:
+            cols = {str(r[1]) for r in self.store.query("PRAGMA table_info(memories)")}
+            self._lineage_cols_available = {"parent_memory_ids_json", "depth"} <= cols
+        return self._lineage_cols_available
+
+    def _has_consolidation_table(self) -> bool:
+        if self._consolidation_table_available is None:
+            self._consolidation_table_available = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_consolidation_state'"
+            ) is not None
+        return self._consolidation_table_available
+
+    def _has_embedding_tables(self) -> bool:
+        if self._embedding_tables_available is None:
+            t1 = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='embedding_cache'"
+            ) is not None
+            t2 = self.store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_embeddings'"
+            ) is not None
+            self._embedding_tables_available = t1 and t2
+        return self._embedding_tables_available
+
+    def _external_research_active(self) -> bool:
+        return is_external_research_semantics(self.config)
+
+    def _validate_and_resolve_lineage(
+        self, agent_id: int, parent_ids: Optional[list[int]], depth: Optional[int],
+    ) -> tuple[Optional[str], int]:
+        if not parent_ids:
+            resolved_depth = max(0, int(depth)) if depth is not None else 0
+            return None, resolved_depth
+        clean_ids: list[int] = []
+        seen: set[int] = set()
+        for pid in parent_ids:
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                raise ValueError(f"parent memory id must be a positive integer: {pid!r}")
+            if pid not in seen:
+                seen.add(pid)
+                clean_ids.append(pid)
+        clean_ids.sort()
+        marks = ",".join("?" for _ in clean_ids)
+        has_cols = self._has_lineage_cols()
+        sql = (
+            f"SELECT id, agent_id, {'depth' if has_cols else '0 AS depth'} "
+            f"FROM memories WHERE id IN ({marks})"
+        )
+        rows = self.store.query(sql, tuple(clean_ids))
+        found = {int(r["id"]): (int(r["agent_id"]), int(r["depth"] or 0)) for r in rows}
+        parent_depths: list[int] = []
+        for pid in clean_ids:
+            if pid not in found:
+                raise ValueError(f"parent memory id {pid} does not exist")
+            p_agent, p_depth = found[pid]
+            if p_agent != int(agent_id):
+                raise ValueError(f"cross-agent parent memory id {pid} forbidden for agent {agent_id}")
+            parent_depths.append(p_depth)
+        resolved_depth = compute_lineage_depth(parent_depths)
+        return json.dumps(clean_ids, separators=(",", ":")), resolved_depth
+
+    def _encode_and_store_embedding(self, memory_id: int, agent_id: int, tick: int, text: str) -> Optional[bytes]:
+        if not (
+            self.embeddings_cfg["enabled"]
+            and self._external_research_active()
+            and self._has_embedding_tables()
+            and not self.store.read_only
+        ):
+            return None
+        model_id = self.embeddings_cfg["model_id"]
+        dims = self.embeddings_cfg["dimensions"]
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        cached = self.store.query_one(
+            "SELECT model_id, dimensions, vec_blob FROM embedding_cache WHERE text_sha256=?",
+            (digest,),
+        )
+        blob: Optional[bytes] = None
+        if cached is not None and str(cached["model_id"]) == model_id and int(cached["dimensions"]) == dims:
+            blob = bytes(cached["vec_blob"])
+        elif self.embedding_encoder is not None:
+            raw_vec = self.embedding_encoder(text)
+            blob = quantize_q15_unit_vector(raw_vec, dims)
+            self.store.execute(
+                "INSERT OR REPLACE INTO embedding_cache("
+                "text_sha256, model_id, dimensions, quantization, vec_blob, created_tick"
+                ") VALUES (?,?,?,?,?,?)",
+                (digest, model_id, dims, "q15_int16_le", blob, int(tick)),
+            )
+        if blob is not None:
+            self.store.execute(
+                "INSERT OR REPLACE INTO memory_embeddings("
+                "memory_id, agent_id, model_id, text_sha256, dimensions, quantization, vec_blob"
+                ") VALUES (?,?,?,?,?,?,?)",
+                (int(memory_id), int(agent_id), model_id, digest, dims, "q15_int16_le", blob),
+            )
+        return blob
+
+    def _resolve_query_vector(self, query_text: str, tick: int) -> tuple[int, ...]:
+        model_id = self.embeddings_cfg["model_id"]
+        dims = self.embeddings_cfg["dimensions"]
+        digest = hashlib.sha256(query_text.encode("utf-8")).hexdigest()
+        if self._has_embedding_tables():
+            cached = self.store.query_one(
+                "SELECT model_id, dimensions, vec_blob FROM embedding_cache WHERE text_sha256=?",
+                (digest,),
+            )
+            if cached is not None and str(cached["model_id"]) == model_id and int(cached["dimensions"]) == dims:
+                return unpack_q15_vector(bytes(cached["vec_blob"]), dims)
+        if self.store.read_only or bool(self.config.get("replay", False)):
+            raise ReplayReferenceError(f"missing recorded embedding vector for query sha256={digest}")
+        if self.embedding_encoder is None:
+            raise RuntimeError("memory.embeddings.enabled=true requires an embedding_encoder")
+        blob = quantize_q15_unit_vector(self.embedding_encoder(query_text), dims)
+        if self._has_embedding_tables():
+            self.store.execute(
+                "INSERT OR REPLACE INTO embedding_cache("
+                "text_sha256, model_id, dimensions, quantization, vec_blob, created_tick"
+                ") VALUES (?,?,?,?,?,?)",
+                (digest, model_id, dims, "q15_int16_le", blob, int(tick)),
+            )
+        return unpack_q15_vector(blob, dims)
+
     # ── capture ──────────────────────────────────────────────────────────────
     def observe(self, agent_id: int, tick: int, text: str, *, importance: float = 1.0,
-                entities: Optional[list[str]] = None, kind: str = "observation") -> int:
-        return self.store.insert(
-            "memories", agent_id=agent_id, tick=tick, kind=kind, text=text,
-            importance=float(importance), entities_json=json.dumps(entities or []),
-            last_accessed_tick=tick, demoted=0)
+                entities: Optional[list[str]] = None, kind: str = "observation",
+                parent_ids: Optional[list[int]] = None, depth: Optional[int] = None) -> int:
+        if (
+            self.lineage_enabled
+            and self._external_research_active()
+            and self._has_lineage_cols()
+            and (parent_ids is not None or depth is not None)
+        ):
+            parent_json, resolved_depth = self._validate_and_resolve_lineage(
+                agent_id, parent_ids, depth
+            )
+            mem_id = self.store.insert(
+                "memories", agent_id=agent_id, tick=tick, kind=kind, text=text,
+                importance=float(importance), entities_json=json.dumps(entities or []),
+                last_accessed_tick=tick, demoted=0,
+                parent_memory_ids_json=parent_json, depth=resolved_depth)
+        else:
+            mem_id = self.store.insert(
+                "memories", agent_id=agent_id, tick=tick, kind=kind, text=text,
+                importance=float(importance), entities_json=json.dumps(entities or []),
+                last_accessed_tick=tick, demoted=0)
+        if self.embeddings_cfg["enabled"] and self.embedding_encoder is not None:
+            self._encode_and_store_embedding(mem_id, int(agent_id), int(tick), text)
+        return mem_id
 
-    def observe_many(self, rows: list[tuple[int, int, str, str, float, str, int, int]]) -> None:
-        """Bulk-insert observation tuples `(agent_id, tick, kind, text, importance, entities_json, last_accessed_tick, demoted)`."""
+    def observe_many(self, rows: list[tuple]) -> None:
+        """Bulk-insert observation tuples (8-tuple legacy or 10-tuple with lineage)."""
         if not rows:
+            return
+        use_lineage = len(rows[0]) == 10 and self._has_lineage_cols()
+        capture_embeddings = bool(self.embeddings_cfg["enabled"] and self.embedding_encoder is not None)
+        if capture_embeddings:
+            for row in rows:
+                if use_lineage:
+                    mem_id = self.store.insert(
+                        "memories",
+                        agent_id=row[0], tick=row[1], kind=row[2], text=row[3],
+                        importance=row[4], entities_json=row[5],
+                        last_accessed_tick=row[6], demoted=row[7],
+                        parent_memory_ids_json=row[8], depth=row[9],
+                    )
+                else:
+                    mem_id = self.store.insert(
+                        "memories",
+                        agent_id=row[0], tick=row[1], kind=row[2], text=row[3],
+                        importance=row[4], entities_json=row[5],
+                        last_accessed_tick=row[6], demoted=row[7],
+                    )
+                self._encode_and_store_embedding(mem_id, int(row[0]), int(row[1]), str(row[3]))
+            return
+        if use_lineage:
+            self.store.executemany(
+                "INSERT INTO memories (agent_id, tick, kind, text, importance, "
+                "entities_json, last_accessed_tick, demoted, parent_memory_ids_json, depth) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                rows,
+            )
             return
         self.store.executemany(
             "INSERT INTO memories (agent_id, tick, kind, text, importance, "
             "entities_json, last_accessed_tick, demoted) VALUES (?,?,?,?,?,?,?,?)",
             rows,
         )
+
+    # ── consolidation empty-streak cooldown (Spec 01 §5.3) ───────────────────
+    def consolidation_allowed(self, agent_id: int, tick: int) -> bool:
+        """Return True if agent is not in empty-consolidation cooldown."""
+        if not self._external_research_active() or not self._has_consolidation_table():
+            return True
+        row = self.store.query_one(
+            "SELECT cooldown_until_tick FROM memory_consolidation_state WHERE agent_id=?",
+            (int(agent_id),),
+        )
+        if row is None:
+            return True
+        return int(tick) >= int(row["cooldown_until_tick"])
+
+    def _upsert_consolidation_state(
+        self,
+        agent_id: int,
+        *,
+        empty_streak: int,
+        cooldown_until_tick: int,
+        last_consolidated_tick: int,
+        last_max_source_mem_id: int,
+    ) -> None:
+        self.store.execute(
+            "INSERT INTO memory_consolidation_state("
+            "agent_id, empty_streak, cooldown_until_tick, last_consolidated_tick, last_max_source_mem_id"
+            ") VALUES (?,?,?,?,?) "
+            "ON CONFLICT(agent_id) DO UPDATE SET "
+            "empty_streak=excluded.empty_streak, "
+            "cooldown_until_tick=excluded.cooldown_until_tick, "
+            "last_consolidated_tick=excluded.last_consolidated_tick, "
+            "last_max_source_mem_id=excluded.last_max_source_mem_id",
+            (
+                int(agent_id),
+                int(empty_streak),
+                int(cooldown_until_tick),
+                int(last_consolidated_tick),
+                int(last_max_source_mem_id),
+            ),
+        )
+
+    def record_consolidation_result(
+        self,
+        agent_id: int,
+        tick: int,
+        *,
+        had_new_episodes: bool,
+        produced_output: bool,
+        max_source_mem_id: int = 0,
+    ) -> bool:
+        """Return True if consolidation succeeded or was cleanly skipped (no-op).
+
+        Explicitly returns True when not had_new_episodes — fixing AgentSociety v2's
+        memory_runtime.py:520-521 bug that returned None and falsely tripped cooldown.
+        """
+        if not had_new_episodes:
+            return True
+        if not self._external_research_active() or not self._has_consolidation_table():
+            return bool(produced_output)
+        if produced_output:
+            self._upsert_consolidation_state(
+                agent_id,
+                empty_streak=0,
+                cooldown_until_tick=0,
+                last_consolidated_tick=tick,
+                last_max_source_mem_id=max_source_mem_id,
+            )
+            return True
+        row = self.store.query_one(
+            "SELECT empty_streak FROM memory_consolidation_state WHERE agent_id=?",
+            (int(agent_id),),
+        )
+        streak = (int(row["empty_streak"]) if row is not None else 0) + 1
+        cooldown_until = (
+            int(tick) + self.consolidation_cooldown_ticks
+            if streak >= self.consolidation_empty_streak_limit
+            else 0
+        )
+        self._upsert_consolidation_state(
+            agent_id,
+            empty_streak=streak,
+            cooldown_until_tick=cooldown_until,
+            last_consolidated_tick=tick,
+            last_max_source_mem_id=max_source_mem_id,
+        )
+        return False
 
     # ── batched access bookkeeping ───────────────────────────────────────────
     @contextmanager
@@ -196,6 +614,7 @@ class Memory:
         for mem_id, access_tick in pending.items():
             by_tick.setdefault(int(access_tick), []).append(int(mem_id))
         updated = 0
+        ws = self.world_state
         with self.store.savepoint("memory_access_batch"):
             for access_tick, ids in by_tick.items():
                 ids.sort()
@@ -207,6 +626,11 @@ class Memory:
                         (access_tick, *chunk),
                     )
                     updated += len(chunk)
+                    if ws is not None and hasattr(ws, "memory_last_accessed_by_id"):
+                        for mid in chunk:
+                            prev = ws.memory_last_accessed_by_id.get(mid)
+                            if prev is None or access_tick > prev:
+                                ws.memory_last_accessed_by_id[mid] = access_tick
         self._pending_access_updates.clear()
         return updated
 
@@ -298,6 +722,32 @@ class Memory:
         if not memory_ids:
             return
         access_tick = int(tick)
+        ws = self.world_state
+        interval = self.last_access_write_interval_ticks
+        if interval > 1:
+            filtered: list[int] = []
+            seen_cache: dict[int, int] = (
+                ws.memory_last_accessed_by_id
+                if ws is not None and hasattr(ws, "memory_last_accessed_by_id")
+                else {}
+            )
+            missing_ids = [int(mid) for mid in set(memory_ids) if int(mid) not in seen_cache]
+            if missing_ids:
+                marks = ",".join("?" for _ in missing_ids)
+                for row_id, prev_acc in self.store.query_tuples(
+                    f"SELECT id, last_accessed_tick FROM memories WHERE id IN ({marks})",
+                    tuple(missing_ids),
+                ):
+                    if prev_acc is not None:
+                        seen_cache[int(row_id)] = int(prev_acc)
+            for mid in memory_ids:
+                mid_int = int(mid)
+                prev_tick = seen_cache.get(mid_int)
+                if prev_tick is None or (access_tick - prev_tick) >= interval:
+                    filtered.append(mid_int)
+            memory_ids = filtered
+            if not memory_ids:
+                return
         if self._access_batch_depth > 0:
             for mid in memory_ids:
                 prev = self._pending_access_updates.get(mid)
@@ -305,7 +755,10 @@ class Memory:
                     self._pending_access_updates[mid] = access_tick
             return
         if len(memory_ids) == 1:
-            self.store.update("memories", memory_ids[0], last_accessed_tick=access_tick)
+            mid_int = int(memory_ids[0])
+            self.store.update("memories", mid_int, last_accessed_tick=access_tick)
+            if ws is not None and hasattr(ws, "memory_last_accessed_by_id"):
+                ws.memory_last_accessed_by_id[mid_int] = access_tick
             return
         ordered = sorted(set(memory_ids))
         marks = ",".join("?" for _ in ordered)
@@ -313,6 +766,9 @@ class Memory:
             f"UPDATE memories SET last_accessed_tick=? WHERE id IN ({marks})",
             (access_tick, *ordered),
         )
+        if ws is not None and hasattr(ws, "memory_last_accessed_by_id"):
+            for mid_int in ordered:
+                ws.memory_last_accessed_by_id[mid_int] = access_tick
 
     # ── retrieval ────────────────────────────────────────────────────────────
     def retrieve(self, agent_id: int, tick: int, k: int = 6,
@@ -341,30 +797,125 @@ class Memory:
 
         qset = frozenset(query_entities or ())
         qlen = len(qset)
+        ext_research = self._external_research_active()
+        use_last_acc = ext_research and self.recency_uses_last_accessed
+        use_embeddings = (
+            ext_research
+            and self.embeddings_cfg["enabled"]
+            and bool(query_text)
+            and self._has_embedding_tables()
+        )
+        if use_embeddings:
+            model_id = self.embeddings_cfg["model_id"]
+            dims = self.embeddings_cfg["dimensions"]
+            q_vec = self._resolve_query_vector(str(query_text), tick)
+            overfetch = max(k, k * self.embeddings_cfg["top_k_multiplier"])
+            emb_rows = self.store.query(
+                "SELECT m.id, m.tick, m.kind, m.text, m.importance, m.entities_json, "
+                "m.last_accessed_tick, e.vec_blob "
+                "FROM memories m "
+                "LEFT JOIN memory_embeddings e ON e.memory_id=m.id AND e.model_id=? AND e.agent_id=m.agent_id "
+                "WHERE m.agent_id=? AND m.demoted=0 "
+                "ORDER BY m.tick DESC, m.id DESC LIMIT ?",
+                (model_id, agent_id, max(200, overfetch)),
+            )
+            if emb_rows:
+                rec_raw: list[int] = []
+                imp_raw: list[int] = []
+                rel_raw: list[int] = []
+                meta: list[tuple[int, int, str, str, float]] = []
+                for r in emb_rows:
+                    mid = int(r["id"])
+                    m_tick = int(r["tick"])
+                    m_last = int(r["last_accessed_tick"]) if r["last_accessed_tick"] is not None else m_tick
+                    eff_tick = max(m_tick, m_last) if use_last_acc else m_tick
+                    age = max(0, tick - eff_tick)
+                    rec_u = int(round(_recency_decay(age) * 1_000_000))
+                    m_imp = float(r["importance"])
+                    imp_u = 1_000_000 if m_imp >= 10.0 else int(round(max(0.0, m_imp) * 100_000))
+                    blob = r["vec_blob"]
+                    if blob is not None:
+                        rel_v = dot_q15(q_vec, unpack_q15_vector(bytes(blob), dims))
+                    elif qlen:
+                        ents = _parse_entities_fast(r["entities_json"])
+                        rel_v = int(round((len(ents & qset) / qlen) * 1_000_000)) if ents else 0
+                    else:
+                        rel_v = 0
+                    rec_raw.append(rec_u)
+                    imp_raw.append(imp_u)
+                    rel_raw.append(rel_v)
+                    meta.append((mid, m_tick, str(r["text"]), str(r["kind"]), m_imp))
+                rec_norm = normalize_micro_units(rec_raw)
+                imp_norm = normalize_micro_units(imp_raw)
+                rel_norm = normalize_micro_units(rel_raw)
+                w = self.embeddings_cfg["hybrid_weights"]
+                scored_emb: list[tuple[int, int, int, str, str, float]] = []
+                for idx, (mid, m_tick, m_text, m_kind, m_imp) in enumerate(meta):
+                    score_u = (
+                        w["recency"] * rec_norm[idx]
+                        + w["importance"] * imp_norm[idx]
+                        + w["relevance"] * rel_norm[idx]
+                    ) // 10_000
+                    scored_emb.append((score_u, m_tick, mid, m_text, m_kind, m_imp))
+                scored_emb.sort(key=lambda t: (-t[0], -t[1], -t[2]))
+                top_emb = scored_emb[:k]
+                if mark_access and top_emb:
+                    self._mark_accessed([t[2] for t in top_emb], tick)
+                if texts_only:
+                    return [t[3] for t in top_emb]
+                return [
+                    {"id": t[2], "tick": t[1], "text": t[3], "kind": t[4], "importance": t[5]}
+                    for t in top_emb
+                ]
+
         if not fts5_active:
             scored = []
             if ws_tuples is not None:
                 r_table = _RECENCY_DECAY_TABLE
-                scored_idx: list[tuple[float, int]] = []
-                s_append = scored_idx.append
-                if qlen:
-                    for idx, (_mid, m_tick, _m_kind, _m_text, m_imp, ents) in enumerate(ws_tuples):
-                        age = tick - m_tick if tick >= m_tick else 0
+                last_acc_map = (
+                    ws.memory_last_accessed_by_id
+                    if use_last_acc and ws is not None and hasattr(ws, "memory_last_accessed_by_id")
+                    else None
+                )
+                if ext_research:
+                    scored_det: list[tuple[float, int, int, int]] = []
+                    sd_append = scored_det.append
+                    for idx, (mid, m_tick, _m_kind, _m_text, m_imp, ents) in enumerate(ws_tuples):
+                        eff_tick = (
+                            max(m_tick, last_acc_map.get(mid, m_tick))
+                            if last_acc_map is not None else m_tick
+                        )
+                        age = tick - eff_tick if tick >= eff_tick else 0
                         recency = r_table[age] if age < 256 else 0.5 ** (age / RECENCY_HALFLIFE)
                         imp_term = 0.3 if m_imp >= 10.0 else (0.3 * (m_imp / 10.0))
-                        rel_term = (0.2 * (len(ents & qset) / qlen)) if ents else 0.0
-                        s_append((-(0.5 * recency + imp_term + rel_term), idx))
+                        rel_term = (0.2 * (len(ents & qset) / qlen)) if (qlen and ents) else 0.0
+                        sd_append((-(0.5 * recency + imp_term + rel_term), -m_tick, -mid, idx))
+                    if len(scored_det) > k * 2:
+                        chosen_idx = [row[3] for row in heapq.nsmallest(k, scored_det)]
+                    else:
+                        scored_det.sort()
+                        chosen_idx = [row[3] for row in scored_det[:k]]
                 else:
-                    for idx, (_mid, m_tick, _m_kind, _m_text, m_imp, _ents) in enumerate(ws_tuples):
-                        age = tick - m_tick if tick >= m_tick else 0
-                        recency = r_table[age] if age < 256 else 0.5 ** (age / RECENCY_HALFLIFE)
-                        imp_term = 0.3 if m_imp >= 10.0 else (0.3 * (m_imp / 10.0))
-                        s_append((-(0.5 * recency + imp_term), idx))
-                if len(scored_idx) > k * 2:
-                    chosen_idx = [idx for _, idx in heapq.nsmallest(k, scored_idx)]
-                else:
-                    scored_idx.sort()
-                    chosen_idx = [idx for _, idx in scored_idx[:k]]
+                    scored_idx: list[tuple[float, int]] = []
+                    s_append = scored_idx.append
+                    if qlen:
+                        for idx, (_mid, m_tick, _m_kind, _m_text, m_imp, ents) in enumerate(ws_tuples):
+                            age = tick - m_tick if tick >= m_tick else 0
+                            recency = r_table[age] if age < 256 else 0.5 ** (age / RECENCY_HALFLIFE)
+                            imp_term = 0.3 if m_imp >= 10.0 else (0.3 * (m_imp / 10.0))
+                            rel_term = (0.2 * (len(ents & qset) / qlen)) if ents else 0.0
+                            s_append((-(0.5 * recency + imp_term + rel_term), idx))
+                    else:
+                        for idx, (_mid, m_tick, _m_kind, _m_text, m_imp, _ents) in enumerate(ws_tuples):
+                            age = tick - m_tick if tick >= m_tick else 0
+                            recency = r_table[age] if age < 256 else 0.5 ** (age / RECENCY_HALFLIFE)
+                            imp_term = 0.3 if m_imp >= 10.0 else (0.3 * (m_imp / 10.0))
+                            s_append((-(0.5 * recency + imp_term), idx))
+                    if len(scored_idx) > k * 2:
+                        chosen_idx = [idx for _, idx in heapq.nsmallest(k, scored_idx)]
+                    else:
+                        scored_idx.sort()
+                        chosen_idx = [idx for _, idx in scored_idx[:k]]
                 top_t = [ws_tuples[idx] for idx in chosen_idx]
                 if mark_access and top_t:
                     self._mark_accessed([t[0] for t in top_t], tick)
@@ -376,7 +927,12 @@ class Memory:
                 ]
             for r in recent_rows:
                 m_tick = int(r["tick"])
-                recency = _recency_decay(tick - m_tick if tick >= m_tick else 0)
+                if use_last_acc:
+                    raw_acc = r["last_accessed_tick"]
+                    eff_tick = max(m_tick, int(raw_acc)) if raw_acc is not None else m_tick
+                else:
+                    eff_tick = m_tick
+                recency = _recency_decay(tick - eff_tick if tick >= eff_tick else 0)
                 m_imp = float(r["importance"])
                 importance = 1.0 if m_imp >= 10.0 else (m_imp / 10.0)
                 if qlen:
@@ -390,7 +946,10 @@ class Memory:
                     relevance=relevance,
                 )
                 scored.append((score, r))
-            scored.sort(key=lambda t: -t[0])
+            if ext_research:
+                scored.sort(key=lambda t: (-t[0], -int(t[1]["tick"]), -int(t[1]["id"])))
+            else:
+                scored.sort(key=lambda t: -t[0])
             top = scored[:k]
             if mark_access and top:
                 self._mark_accessed([int(r["id"]) for _, r in top], tick)
@@ -536,9 +1095,25 @@ class Memory:
             default=0.0,
         )
         has_fts_hits = bool(fts_ranks)
+        fts_last_acc: dict[int, int] = {}
+        if use_last_acc:
+            if ws is not None and hasattr(ws, "memory_last_accessed_by_id"):
+                fts_last_acc.update(ws.memory_last_accessed_by_id)
+            missing_fts = [mid for mid in candidates if mid not in fts_last_acc]
+            if missing_fts:
+                for start_i in range(0, len(missing_fts), 500):
+                    chunk = missing_fts[start_i:start_i + 500]
+                    marks = ",".join("?" for _ in chunk)
+                    for row_id, prev_acc in self.store.query_tuples(
+                        f"SELECT id, last_accessed_tick FROM memories WHERE id IN ({marks})",
+                        tuple(chunk),
+                    ):
+                        if prev_acc is not None:
+                            fts_last_acc[int(row_id)] = int(prev_acc)
         scored_fts = []
         for mid, (_, m_tick, m_kind, m_text, m_imp, ents) in candidates.items():
-            recency = _recency_decay(tick - m_tick if tick >= m_tick else 0)
+            eff_tick = max(m_tick, fts_last_acc.get(mid, m_tick)) if use_last_acc else m_tick
+            recency = _recency_decay(tick - eff_tick if tick >= eff_tick else 0)
             importance = 1.0 if m_imp >= 10.0 else (m_imp / 10.0)
             entity_rel = (len(ents & qset) / qlen) if (qlen and ents) else 0.0
             if mid in fts_ranks:
@@ -578,14 +1153,36 @@ class Memory:
             (agent_id, tick))
         return [{"text": r["text"], "importance": float(r["importance"]), "kind": r["kind"]} for r in rows]
 
-    def write_summary(self, agent_id: int, tick: int, summary: str, importance: float) -> None:
+    def write_summary(
+        self,
+        agent_id: int,
+        tick: int,
+        summary: str,
+        importance: float,
+        *,
+        entities: Optional[list[str]] = None,
+        parent_ids: Optional[list[int]] = None,
+    ) -> None:
         if not summary:
             return
-        self.observe(agent_id, tick, summary, importance=importance, kind="summary")
+        use_ext = self._external_research_active()
+        self.observe(
+            agent_id, tick, summary, importance=importance, kind="summary",
+            entities=(entities if (use_ext and self.preserve_entities_on_rollup) else None),
+            parent_ids=(parent_ids if (use_ext and self.lineage_enabled) else None),
+        )
 
-    def weekly_rollup(self, agent_id: int, tick: int, summary: str,
-                      importance: float = 1.0,
-                      window_start: Optional[int] = None) -> None:
+    def weekly_rollup(
+        self,
+        agent_id: int,
+        tick: int,
+        summary: str,
+        importance: float = 1.0,
+        window_start: Optional[int] = None,
+        *,
+        entities: Optional[list[str]] = None,
+        parent_ids: Optional[list[int]] = None,
+    ) -> None:
         """Persist one weekly synthesis, then demote the daily source summaries.
 
         `window_start` is the first tick of the roll-up window the runtime used.
@@ -597,7 +1194,12 @@ class Memory:
             "SELECT id FROM memories WHERE agent_id=? AND kind='weekly_summary' AND tick=?",
             (agent_id, tick))
         if not existing:
-            self.observe(agent_id, tick, summary, importance=importance, kind="weekly_summary")
+            use_ext = self._external_research_active()
+            self.observe(
+                agent_id, tick, summary, importance=importance, kind="weekly_summary",
+                entities=(entities if (use_ext and self.preserve_entities_on_rollup) else None),
+                parent_ids=(parent_ids if (use_ext and self.lineage_enabled) else None),
+            )
         start = tick - 6 if window_start is None else int(window_start)
         cur = self.store.execute(
             "UPDATE memories SET demoted=1 WHERE agent_id=? AND kind='summary' "
@@ -609,15 +1211,27 @@ class Memory:
     def weekly_rollup_many(
         self,
         tick: int,
-        items: list[tuple[int, str, float]],
+        items: list[tuple],
         *,
         window_start: Optional[int] = None,
     ) -> None:
-        """Batch-persist weekly summaries and demote daily summaries for a cohort."""
-        filtered = [(int(aid), str(summary), float(imp)) for aid, summary, imp in items if summary]
-        if not filtered:
+        """Batch-persist weekly summaries and demote daily summaries for a cohort.
+
+        Accepts legacy 3-tuples ``(aid, summary, imp)`` or Semantics 30+ 5-tuples
+        ``(aid, summary, imp, entities, parent_ids)``.
+        """
+        normalized: list[tuple[int, str, float, Optional[list[str]], Optional[list[int]]]] = []
+        for item in items:
+            if len(item) == 5:
+                aid, summary, imp, entities, parent_ids = item
+            else:
+                aid, summary, imp = item
+                entities, parent_ids = None, None
+            if summary:
+                normalized.append((int(aid), str(summary), float(imp), entities, parent_ids))
+        if not normalized:
             return
-        agent_ids = [aid for aid, _, _ in filtered]
+        agent_ids = [row[0] for row in normalized]
         existing: set[int] = set()
         for start_i in range(0, len(agent_ids), 500):
             chunk = agent_ids[start_i:start_i + 500]
@@ -628,11 +1242,21 @@ class Memory:
                 (*chunk, tick),
             ):
                 existing.add(int(aid))
-        to_insert = [
-            (aid, tick, "weekly_summary", summary, imp, "[]", tick, 0)
-            for aid, summary, imp in filtered
-            if aid not in existing
-        ]
+        use_ext = self._external_research_active()
+        has_lineage = use_ext and self.lineage_enabled and self._has_lineage_cols()
+        use_entities = use_ext and self.preserve_entities_on_rollup
+        to_insert: list[tuple] = []
+        for aid, summary, imp, entities, parent_ids in normalized:
+            if aid in existing:
+                continue
+            ent_json = json.dumps(merge_memory_entities([entities])) if (use_entities and entities) else "[]"
+            if has_lineage:
+                parent_json, resolved_depth = self._validate_and_resolve_lineage(aid, parent_ids, None)
+                to_insert.append(
+                    (aid, tick, "weekly_summary", summary, imp, ent_json, tick, 0, parent_json, resolved_depth)
+                )
+            else:
+                to_insert.append((aid, tick, "weekly_summary", summary, imp, ent_json, tick, 0))
         if to_insert:
             self.observe_many(to_insert)
         start = tick - 6 if window_start is None else int(window_start)

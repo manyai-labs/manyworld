@@ -96,6 +96,33 @@ def compile_domain_candidates(context: dict, tick: int, policy: dict) -> Decisio
     baseline = min(unique.values(), key=lambda o: (o["baseline_rank"], o["id"]))["id"] if unique and not unsupported else "wait"
     candidates = [{k: v for k, v in option.items() if k != "baseline_rank"}
                   for option in sorted(unique.values(), key=lambda o: o["id"])] if not unsupported else []
+    probe_cfg = policy.get("utility_probes") or context.get("utility_probes") or {}
+    sem_ver = int(policy.get("engine_semantics_version", context.get("engine_semantics_version", 1)) or 1)
+    from engine.semantics import is_external_research_semantics
+    if bool(probe_cfg.get("enabled", False)) and is_external_research_semantics(sem_ver):
+        from .utility_probes import evaluate_candidate_utility_delta_milli, liquidity_advisory, validate_utility_probes_config
+        validated_probe_cfg = validate_utility_probes_config({"cognition": {"utility_probes": probe_cfg}})
+        state_ctx = context.get("state") or {}
+        cash_cents = int(state_ctx.get("checking_balance", 0) or 0)
+        actor_id = int(context["agent"]["id"])
+        currency = str(state_ctx.get("currency_code") or "USD")
+        personal_key = f"agent:{actor_id}:{currency}"
+        reserve_floor = cash_cents - cash_cents * int(policy.get("spending_bps", 5000)) // 10000
+        for cand in candidates:
+            spend = int((cand.get("requirements") or {}).get(personal_key, 0) or 0)
+            probe = evaluate_candidate_utility_delta_milli(
+                cash_cents,
+                -spend,
+                model=validated_probe_cfg["default_model"],
+                eta=validated_probe_cfg["default_eta"],
+                rho=validated_probe_cfg["default_rho"],
+            )
+            probe["liquidity_advisory"] = liquidity_advisory(
+                cash_cents - spend,
+                reserve_floor,
+                reserve_buffer_months=validated_probe_cfg["reserve_buffer_months"],
+            )
+            cand.setdefault("facts", {})["utility_probe"] = probe
     candidates.extend([
         {"id": "wait", "actions": [], "domain": "wait", "facts": {"meaning": "Take no economic action; preserve resources."}},
         {"id": "escalate", "actions": [], "domain": "escalate", "facts": {"meaning": "This menu does not express the needed choice; use the declared route."}},

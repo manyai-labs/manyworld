@@ -8,7 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import wraps
 import hashlib
+import heapq
 import json
+import math
 import re
 from typing import Any
 
@@ -17,8 +19,96 @@ from causal import CausalLinkService
 from engine.commons_contract import CommonsError
 from engine.core import Economy
 from engine.local_participation import is_local
+from engine.semantics import UnsupportedEngineSemantics, is_external_research_semantics
 from engine.store import load_json
 from world import commons_journal
+
+DEFAULT_HOT_V2_WEIGHTS: dict[str, int] = {
+    "like": 1000,
+    "agree": 1200,
+    "disagree": -600,
+    "insightful": 1500,
+    "reply": 500,
+    "repost": 800,
+    "quote": 900,
+    "decay_ticks": 45,
+}
+
+
+def validate_hot_ranking_config(
+    raw: dict[str, Any] | None,
+    *,
+    engine_semantics_version: int = 30,
+) -> dict[str, Any]:
+    cfg = raw or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("social.hot_ranking must be a mapping")
+    ver = cfg.get("version", 1)
+    if isinstance(ver, bool) or ver not in (1, 2):
+        raise ValueError("social.hot_ranking.version must be integer 1 or 2")
+    if ver == 2 and not is_external_research_semantics(engine_semantics_version):
+        raise UnsupportedEngineSemantics("social.hot_ranking.version=2 requires engine_semantics_version >= 30")
+    raw_w = cfg.get("weights") or {}
+    if not isinstance(raw_w, dict):
+        raise ValueError("social.hot_ranking.weights must be a mapping")
+    weights = dict(DEFAULT_HOT_V2_WEIGHTS)
+    for key, lo, hi in (
+        ("like", -10_000, 10_000),
+        ("agree", -10_000, 10_000),
+        ("disagree", -10_000, 10_000),
+        ("insightful", -10_000, 10_000),
+        ("reply", 0, 10_000),
+        ("repost", 0, 10_000),
+        ("quote", 0, 10_000),
+        ("decay_ticks", 1, 10_000),
+    ):
+        if key in raw_w:
+            val = raw_w[key]
+            if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+                raise ValueError(f"social.hot_ranking.weights.{key} must be an integer in [{lo}, {hi}]")
+            weights[key] = val
+    return {"version": int(ver), "weights": weights}
+
+
+def compute_hot_v2_score_milli(
+    counts: dict[str, int],
+    created_tick: int,
+    weights: dict[str, int],
+) -> tuple[int, dict[str, int]]:
+    """Deterministic tick-based Reddit-style hot score (scaled x1000 as int).
+
+    Never uses wall-clock timestamps. Positive/negative engagement is damped
+    with log10 so viral posts do not permanently bury fresh discussions.
+    """
+    decay_ticks = max(1, int(weights["decay_ticks"]))
+    engagement = (
+        int(counts.get("like", 0)) * int(weights["like"])
+        + int(counts.get("agree", 0)) * int(weights["agree"])
+        + int(counts.get("disagree", 0)) * int(weights["disagree"])
+        + int(counts.get("insightful", 0)) * int(weights["insightful"])
+        + int(counts.get("reply", 0)) * int(weights["reply"])
+        + int(counts.get("repost", 0)) * int(weights["repost"])
+        + int(counts.get("quote", 0)) * int(weights["quote"])
+    )
+    s = engagement / 1000.0
+    sign = 1 if s > 0 else (-1 if s < 0 else 0)
+    magnitude = max(abs(s), 1.0)
+    order = math.log10(magnitude)
+    score_milli = int(round((sign * order + int(created_tick) / decay_ticks) * 1000.0))
+    components = {
+        "like": int(counts.get("like", 0)),
+        "agree": int(counts.get("agree", 0)),
+        "disagree": int(counts.get("disagree", 0)),
+        "insightful": int(counts.get("insightful", 0)),
+        "reply": int(counts.get("reply", 0)),
+        "repost": int(counts.get("repost", 0)),
+        "quote": int(counts.get("quote", 0)),
+        "engagement_milli": int(engagement),
+        "created_tick": int(created_tick),
+        "decay_ticks": decay_ticks,
+        "hot_v2_score_milli": score_milli,
+    }
+    return score_milli, components
 
 
 def _canonical_hash(value: Any) -> str:
@@ -232,15 +322,28 @@ class CommonsService:
             raise CommonsError(400, "invalid reaction")
         status = "active" if active else "removed"
         policy = (self.economy.config.get("llm", {}).get("decision_policy") or {})
-        if (self.economy.engine_semantics_version >= 20
-                and policy.get("version") == "bounded-economic-choice-v4"
-                and "commons" in policy.get("services", [])
-                and self.store.tick >= policy.get("activation_tick", 1)):
+        social_cfg = (self.economy.config.get("social") or {})
+        trust_cfg = social_cfg.get("directed_trust") or {}
+        trust_enabled = (
+            is_external_research_semantics(self.economy.engine_semantics_version)
+            and bool(trust_cfg.get("enabled", False))
+            and actor_id != int(entry["author_agent_id"])
+        )
+        v4_idempotent = (
+            self.economy.engine_semantics_version >= 20
+            and policy.get("version") == "bounded-economic-choice-v4"
+            and "commons" in policy.get("services", [])
+            and self.store.tick >= policy.get("activation_tick", 1)
+        )
+        prior = None
+        if v4_idempotent or trust_enabled:
             prior = self.store.query_one(
                 "SELECT status FROM commons_reactions WHERE entry_id=? AND agent_id=? AND reaction=?",
                 (entry_id, actor_id, reaction))
-            if (prior and prior["status"] == status) or (not prior and not active):
-                return {"ok": True, "status": status, "idempotent": True}
+        if v4_idempotent and ((prior and prior["status"] == status) or (not prior and not active)):
+            return {"ok": True, "status": status, "idempotent": True}
+        prior_active = prior is not None and str(prior["status"]) == "active"
+        reaction_state_changed = active != prior_active
         self.store.execute(
             "INSERT INTO commons_reactions(entry_id,agent_id,reaction,created_tick,status) "
             "VALUES(?,?,?,?,?) ON CONFLICT(entry_id,agent_id,reaction) DO UPDATE SET "
@@ -258,6 +361,15 @@ class CommonsService:
             {"entry_id": entry_id, "agent_id": actor_id, "reaction": reaction,
              "status": status}, phase="COMMONS", subject_type="agent",
             subject_id=actor_id, importance=0.2)
+        author_id = int(entry["author_agent_id"])
+        if trust_enabled and reaction_state_changed:
+            from world.directed_trust import DirectedTrustService
+            delta = {"like": 100, "agree": 150, "insightful": 200, "disagree": -150}[reaction]
+            if not active:
+                delta = -delta
+            DirectedTrustService(self.store, self.economy.config).update_trust(
+                actor_id, author_id, delta, tick=self.store.tick
+            )
         self._commit()
         return {"ok": True, "status": status}
 
@@ -290,9 +402,29 @@ class CommonsService:
         if kind not in {"chronological", "hot", "community", "profile"}:
             raise CommonsError(400, "invalid feed kind")
         algorithm = "hot" if kind == "hot" else "chronological"
-        policy = self.store.query_one(
-            "SELECT * FROM commons_feed_policies WHERE algorithm=? AND active=1 "
-            "ORDER BY version DESC,id DESC LIMIT 1", (algorithm,))
+        sem_ver = int(self.economy.engine_semantics_version)
+        social_cfg = (self.economy.config.get("social") or {})
+        hot_cfg = validate_hot_ranking_config(
+            social_cfg.get("hot_ranking"), engine_semantics_version=sem_ver
+        )
+        use_hot_v2 = (
+            algorithm == "hot"
+            and is_external_research_semantics(sem_ver)
+            and hot_cfg["version"] == 2
+        )
+        if use_hot_v2:
+            policy = self.store.query_one(
+                "SELECT * FROM commons_feed_policies WHERE policy_key='hot' AND version=2 LIMIT 1"
+            )
+        elif algorithm == "hot":
+            policy = self.store.query_one(
+                "SELECT * FROM commons_feed_policies WHERE algorithm='hot' AND active=1 AND version=1 "
+                "ORDER BY version DESC,id DESC LIMIT 1"
+            )
+        else:
+            policy = self.store.query_one(
+                "SELECT * FROM commons_feed_policies WHERE algorithm=? AND active=1 "
+                "ORDER BY version DESC,id DESC LIMIT 1", (algorithm,))
         if policy is None:
             raise CommonsError(503, "feed policy unavailable")
         params: list[Any] = []
@@ -319,21 +451,60 @@ class CommonsService:
             "LEFT JOIN commons_communities c ON c.id=e.community_id WHERE "
             + " AND ".join(clauses) + " ORDER BY e.id",
             tuple(params))
-        scored: list[tuple[tuple[int, int], Any, dict[str, int]]] = []
+        scored: list[tuple[tuple[int, ...], Any, dict[str, int]]] = []
+        v2_weights = None
+        if use_hot_v2:
+            stored_w = json.loads(str(policy["weights_json"] or "{}"))
+            raw_configured_w = ((social_cfg.get("hot_ranking") or {}).get("weights") or {})
+            configured_overrides = {
+                k: hot_cfg["weights"][k] for k in raw_configured_w if k in hot_cfg["weights"]
+            }
+            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w, **configured_overrides}
         for row in rows:
-            age = max(0, self.store.tick - int(row["created_tick"]))
-            components = {"reactions": int(row["reaction_count"]),
-                          "replies": int(row["reply_count"]), "age_ticks": age}
-            hot_score = components["reactions"] * 1000 + components["replies"] * 500 - age
-            key = (hot_score, int(row["id"])) if algorithm == "hot" else (
-                int(row["created_tick"]), int(row["id"]))
+            eid = int(row["id"])
+            if use_hot_v2 and v2_weights is not None:
+                rx = {str(r["reaction"]): int(r["cnt"]) for r in self.store.query(
+                    "SELECT reaction, COUNT(*) AS cnt FROM commons_reactions "
+                    "WHERE entry_id=? AND status='active' GROUP BY reaction", (eid,))}
+                ch = {str(r["entry_type"]): int(r["cnt"]) for r in self.store.query(
+                    "SELECT entry_type, COUNT(*) AS cnt FROM commons_entries "
+                    "WHERE parent_entry_id=? AND status='published' GROUP BY entry_type", (eid,))}
+                counts = {
+                    "like": rx.get("like", 0),
+                    "agree": rx.get("agree", 0),
+                    "disagree": rx.get("disagree", 0),
+                    "insightful": rx.get("insightful", 0),
+                    "reply": ch.get("comment", 0),
+                    "repost": ch.get("repost", 0),
+                    "quote": ch.get("quote", 0),
+                }
+                score_milli, components = compute_hot_v2_score_milli(
+                    counts, int(row["created_tick"]), v2_weights
+                )
+                key: tuple[int, ...] = (score_milli, int(row["created_tick"]), eid)
+            else:
+                age = max(0, self.store.tick - int(row["created_tick"]))
+                components = {"reactions": int(row["reaction_count"]),
+                              "replies": int(row["reply_count"]), "age_ticks": age}
+                hot_score = components["reactions"] * 1000 + components["replies"] * 500 - age
+                key = (hot_score, eid) if algorithm == "hot" else (int(row["created_tick"]), eid)
             scored.append((key, row, components))
-        scored.sort(key=lambda item: item[0], reverse=True)
+        k_lim = max(1, min(limit, 100))
+        top_scored = (
+            heapq.nlargest(k_lim, scored, key=lambda item: item[0])
+            if len(scored) > k_lim
+            else sorted(scored, key=lambda item: item[0], reverse=True)
+        )
         candidates = [int(item[1]["id"]) for item in scored]
-        candidate_hash = _canonical_hash({"policy_id": int(policy["id"]),
-                                          "candidate_ids": sorted(candidates)})
+        candidate_hash_payload: dict[str, Any] = {
+            "policy_id": int(policy["id"]),
+            "candidate_ids": sorted(candidates),
+        }
+        if use_hot_v2 and v2_weights is not None:
+            candidate_hash_payload["weights"] = v2_weights
+        candidate_hash = _canonical_hash(candidate_hash_payload)
         delivered = []
-        for position, (_key, row, components) in enumerate(scored[:max(1, min(limit, 100))], 1):
+        for position, (_key, row, components) in enumerate(top_scored, 1):
             if not record_impressions:
                 delivered.append({**self._entry_document(row), "impression_id": None,
                                   "position": position, "score_components": components,
@@ -352,13 +523,23 @@ class CommonsService:
             impression = self.store.query_one(
                 "SELECT id,read_tick,exposure_id FROM commons_feed_impressions WHERE dedupe_key=?",
                 (dedupe,))
+            provenance: dict[str, Any] = {
+                "feed_kind": kind,
+                "position": position,
+                "policy_id": int(policy["id"]),
+                "candidate_set_hash": candidate_hash,
+            }
+            if is_external_research_semantics(sem_ver):
+                provenance["policy_version"] = int(policy["version"])
+                if "hot_v2_score_milli" in components:
+                    provenance["hot_v2_score_milli"] = components["hot_v2_score_milli"]
+                if use_hot_v2 and v2_weights is not None:
+                    provenance["weights"] = v2_weights
             self.causal.create(
                 "commons_entry", int(row["id"]),
                 "feed_impression", int(impression["id"]),
                 "delivered", "engine", created_tick=self.store.tick,
-                provenance={"feed_kind": kind, "position": position,
-                            "policy_id": int(policy["id"]),
-                            "candidate_set_hash": candidate_hash})
+                provenance=provenance)
             delivered.append({**self._entry_document(row), "impression_id": int(impression["id"]),
                               "position": position, "score_components": components,
                               "read": impression["read_tick"] is not None})
@@ -431,6 +612,17 @@ class CommonsService:
                     provenance={"channel": "commons", "explicit_read": True,
                                 "claimless": True})
             self._strengthen_social_tie(viewer_agent_id, int(row["author_agent_id"]))
+        social_cfg = (self.economy.config.get("social") or {})
+        trust_cfg = social_cfg.get("directed_trust") or {}
+        if (
+            is_external_research_semantics(self.economy.engine_semantics_version)
+            and bool(trust_cfg.get("enabled", False))
+            and viewer_agent_id != int(row["author_agent_id"])
+        ):
+            from world.directed_trust import DirectedTrustService
+            DirectedTrustService(self.store, self.economy.config).update_trust(
+                viewer_agent_id, int(row["author_agent_id"]), 50, tick=self.store.tick
+            )
         self.store.execute(
             "UPDATE commons_feed_impressions SET read_tick=?,exposure_id=? WHERE id=? AND read_tick IS NULL",
             (self.store.tick, exposure_id, int(impression_id)))
@@ -549,7 +741,32 @@ class CommonsService:
         if projection_tick < 0 or projection_tick > self.store.tick:
             raise CommonsError(409, "commons projection tick is outside the recorded run")
         live_projection = projection_tick == self.store.tick
-        if live_projection:
+        sem_ver = int(self.economy.engine_semantics_version)
+        social_cfg = (self.economy.config.get("social") or {})
+        hot_cfg = validate_hot_ranking_config(
+            social_cfg.get("hot_ranking"), engine_semantics_version=sem_ver
+        )
+        use_hot_v2 = (
+            kind == "hot"
+            and is_external_research_semantics(sem_ver)
+            and hot_cfg["version"] == 2
+        )
+        if use_hot_v2:
+            policy = self.store.query_one(
+                "SELECT * FROM commons_feed_policies WHERE policy_key='hot' AND version=2 LIMIT 1"
+            )
+        elif kind == "hot":
+            if live_projection:
+                policy = self.store.query_one(
+                    "SELECT * FROM commons_feed_policies WHERE algorithm='hot' AND active=1 AND version=1 "
+                    "ORDER BY version DESC,id DESC LIMIT 1"
+                )
+            else:
+                policy = self.store.query_one(
+                    "SELECT * FROM commons_feed_policies WHERE algorithm='hot' AND version=1 AND created_tick<=? "
+                    "ORDER BY created_tick DESC,version DESC,id DESC LIMIT 1",
+                    (projection_tick,))
+        elif live_projection:
             policy = self.store.query_one(
                 "SELECT * FROM commons_feed_policies WHERE algorithm=? AND active=1 "
                 "ORDER BY version DESC,id DESC LIMIT 1", (kind,))
@@ -593,19 +810,71 @@ class CommonsService:
             (projection_tick, projection_tick, projection_tick, projection_tick,
              projection_tick, projection_tick, projection_tick, projection_tick,
              projection_tick, projection_tick))
-        ranked: list[tuple[tuple[int, int], Any, dict[str, int]]] = []
+        ranked: list[tuple[tuple[int, ...], Any, dict[str, int]]] = []
+        v2_weights = None
+        if use_hot_v2:
+            stored_w = json.loads(str(policy["weights_json"] or "{}"))
+            raw_configured_w = ((social_cfg.get("hot_ranking") or {}).get("weights") or {})
+            configured_overrides = {
+                k: hot_cfg["weights"][k] for k in raw_configured_w if k in hot_cfg["weights"]
+            }
+            v2_weights = {**DEFAULT_HOT_V2_WEIGHTS, **stored_w, **configured_overrides}
         for row in rows:
-            age = max(0, projection_tick - int(row["created_tick"]))
-            components = {"reactions": int(row["reaction_count"]),
-                          "replies": int(row["reply_count"]), "age_ticks": age}
-            hot_score = components["reactions"] * 1000 + components["replies"] * 500 - age
-            key = ((hot_score, int(row["id"])) if kind == "hot" else
-                   (int(row["created_tick"]), int(row["id"])))
+            eid = int(row["id"])
+            if use_hot_v2 and v2_weights is not None:
+                rx_rows = self.store.query(
+                    "SELECT r.reaction, COUNT(*) AS cnt FROM commons_reactions r "
+                    "WHERE r.entry_id=? AND r.created_tick<=? "
+                    "AND COALESCE((SELECT json_extract(ev.payload_json,'$.status') "
+                    "FROM events ev WHERE ev.kind='commons_reaction_changed' AND ev.tick<=? "
+                    "AND CAST(json_extract(ev.payload_json,'$.entry_id') AS INTEGER)=r.entry_id "
+                    "AND CAST(json_extract(ev.payload_json,'$.agent_id') AS INTEGER)=r.agent_id "
+                    "AND json_extract(ev.payload_json,'$.reaction')=r.reaction "
+                    "ORDER BY ev.tick DESC,ev.id DESC LIMIT 1),'active')='active' "
+                    "GROUP BY r.reaction",
+                    (eid, projection_tick, projection_tick),
+                )
+                rx = {str(r["reaction"]): int(r["cnt"]) for r in rx_rows}
+                ch_rows = self.store.query(
+                    "SELECT q.entry_type, COUNT(*) AS cnt FROM commons_entries q "
+                    "WHERE q.parent_entry_id=? AND q.created_tick<=? "
+                    "AND COALESCE((SELECT qm.action FROM commons_moderation_actions qm "
+                    "WHERE qm.entry_id=q.id AND qm.action IN ('hide','remove','restore') "
+                    "AND qm.created_tick<=? ORDER BY qm.created_tick DESC,qm.id DESC LIMIT 1),'restore')='restore' "
+                    "GROUP BY q.entry_type",
+                    (eid, projection_tick, projection_tick),
+                )
+                ch = {str(r["entry_type"]): int(r["cnt"]) for r in ch_rows}
+                counts = {
+                    "like": rx.get("like", 0),
+                    "agree": rx.get("agree", 0),
+                    "disagree": rx.get("disagree", 0),
+                    "insightful": rx.get("insightful", 0),
+                    "reply": ch.get("comment", 0),
+                    "repost": ch.get("repost", 0),
+                    "quote": ch.get("quote", 0),
+                }
+                score_milli, components = compute_hot_v2_score_milli(
+                    counts, int(row["created_tick"]), v2_weights
+                )
+                key: tuple[int, ...] = (score_milli, int(row["created_tick"]), eid)
+            else:
+                age = max(0, projection_tick - int(row["created_tick"]))
+                components = {"reactions": int(row["reaction_count"]),
+                              "replies": int(row["reply_count"]), "age_ticks": age}
+                hot_score = components["reactions"] * 1000 + components["replies"] * 500 - age
+                key = ((hot_score, eid) if kind == "hot" else
+                       (int(row["created_tick"]), eid))
             ranked.append((key, row, components))
         ranked.sort(key=lambda item: item[0], reverse=True)
         candidate_ids = [int(item[1]["id"]) for item in ranked]
-        candidate_hash = _canonical_hash({
-            "policy_id": int(policy["id"]), "candidate_ids": sorted(candidate_ids)})
+        candidate_hash_payload: dict[str, Any] = {
+            "policy_id": int(policy["id"]),
+            "candidate_ids": sorted(candidate_ids),
+        }
+        if use_hot_v2 and v2_weights is not None:
+            candidate_hash_payload["weights"] = v2_weights
+        candidate_hash = _canonical_hash(candidate_hash_payload)
         entries = []
         author_ids: set[int] = set()
         for position, (_key, row, components) in enumerate(
