@@ -349,6 +349,31 @@ class FiscalPolicyService:
             return self.cfg["brackets"]
         return scale_us_federal_2018_brackets(self.cfg["us_fed_scale_factor"])
 
+    def brackets_at(self, tick: int) -> tuple[TaxBracket, ...]:
+        regime = self.cfg["regime"]
+        if regime == "flat":
+            return ()
+        if self.has_tables():
+            row = self.store.query_one(
+                "SELECT cutoffs_cents_json, rates_bps_json FROM fiscal_tax_schedules "
+                "WHERE effective_tick <= ? ORDER BY effective_tick DESC, id DESC LIMIT 1",
+                (int(tick),),
+            )
+            if row is not None:
+                cutoffs = json.loads(str(row["cutoffs_cents_json"]))
+                rates = json.loads(str(row["rates_bps_json"]))
+                return tuple(TaxBracket(int(c), int(r)) for c, r in zip(cutoffs, rates))
+        if regime == "fixed_brackets":
+            return self.cfg["brackets"]
+        return scale_us_federal_2018_brackets(self.cfg["us_fed_scale_factor"])
+
+    def marginal_rate_bps_at(self, tick: int, gross_cents: int) -> int:
+        brackets = self.brackets_at(tick)
+        if not brackets:
+            return max(0, min(10_000, int(self.store.metric_latest("tax_rate_bps", 0))))
+        _tax, marginal_bps = compute_progressive_tax_cents(gross_cents, brackets)
+        return marginal_bps
+
     def compute_withholding(self, gross_cents: int) -> tuple[int, int]:
         brackets = self.active_brackets()
         if not brackets:

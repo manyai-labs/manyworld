@@ -54,7 +54,11 @@ class Government:
             fiscal_policy_cfg,
             engine_semantics_version=engine_semantics_version,
         )
-        self._last_rebate_tick = self._durable_last_rebate_tick()
+
+    @property
+    def _last_rebate_tick(self) -> int:
+        """Always derive the rebate watermark from durable SQLite state (rollback-safe)."""
+        return self._durable_last_rebate_tick()
 
     def _durable_last_rebate_tick(self) -> int:
         try:
@@ -97,14 +101,7 @@ class Government:
             self._pay_benefits(tick)
             if self.engine_semantics_version >= 30:
                 if self.fiscal_policy.cfg["regime"] == "saez" and self.fiscal_policy.has_tables():
-                    obs_rows = self.store.query_tuples(
-                        "SELECT gross_cents, tax_cents FROM wage_settlements "
-                        "WHERE kind='payment' AND gross_cents > 0 ORDER BY id DESC LIMIT 200"
-                    )
-                    obs = [
-                        (int(g), min(9999, max(0, (int(t) * 10_000) // max(1, int(g)))))
-                        for g, t in reversed(obs_rows)
-                    ]
+                    obs = self._saez_observations(limit=200)
                     self.fiscal_policy.persist_saez_update(tick, obs)
                 if self.fiscal_policy.cfg["rebate_mode"] != "none":
                     self._pay_fiscal_rebates(tick)
@@ -113,15 +110,44 @@ class Government:
                 and not (getattr(self, "ballots", None) and self.ballots.active(tick))):
             self.hold_election(tick)
 
+    def _saez_observations(self, *, limit: int = 200) -> list[tuple[int, int]]:
+        """Collect historical ``(gross_cents, marginal_rate_bps)`` pairs for Saez estimation."""
+        event_rows = self.store.query_tuples(
+            "SELECT CAST(json_extract(payload_json, '$.wage_cents') AS INTEGER), "
+            "CAST(json_extract(payload_json, '$.marginal_tax_bps') AS INTEGER) "
+            "FROM events "
+            "WHERE kind='wage_paid' "
+            "AND json_extract(payload_json, '$.marginal_tax_bps') IS NOT NULL "
+            "AND CAST(json_extract(payload_json, '$.wage_cents') AS INTEGER) > 0 "
+            "ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        )
+        if event_rows:
+            return [
+                (int(g), min(9999, max(0, int(marg))))
+                for g, marg in reversed(event_rows)
+            ]
+        ws_rows = self.store.query_tuples(
+            "SELECT tick, gross_cents FROM wage_settlements "
+            "WHERE kind='payment' AND gross_cents > 0 ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        )
+        return [
+            (
+                int(g),
+                min(9999, max(0, int(self.fiscal_policy.marginal_rate_bps_at(int(t), int(g))))),
+            )
+            for t, g in reversed(ws_rows)
+        ]
+
     def _pay_fiscal_rebates(self, tick: int) -> None:
         """Redistribute period payroll tax receipts strictly via SYS_GOV integer cents."""
         from .fiscal_policy import apportion_rebate_cents
         mode = self.fiscal_policy.cfg["rebate_mode"]
         if mode == "none":
             return
-        last_tick = max(self._last_rebate_tick, self._durable_last_rebate_tick())
+        last_tick = self._durable_last_rebate_tick()
         if int(tick) <= last_tick:
-            self._last_rebate_tick = last_tick
             return
         rows = self.store.query_tuples(
             "SELECT ws.tax_cents, COALESCE(ac.currency_code, 'USD') "
@@ -132,7 +158,6 @@ class Government:
             "WHERE ws.kind='payment' AND ws.tick > ? AND ws.tick <= ? AND ws.tax_cents > 0",
             (last_tick, int(tick)),
         )
-        self._last_rebate_tick = int(tick)
         pool_by_ccy: dict[str, int] = {}
         for tax_c, ccy in rows:
             key = str(ccy or "USD")

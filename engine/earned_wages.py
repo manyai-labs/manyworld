@@ -121,13 +121,14 @@ class EarnedWages:
             holder = self.holder(claim_id)
             rate = max(0, min(10_000, int(self.store.metric_latest("tax_rate_bps", 0))))
             fiscal = getattr(self.e.gov, "fiscal_policy", None)
+            marginal_bps: int | None = None
             if (
                 holder["owner_type"] == "agent"
                 and fiscal is not None
                 and self.e.engine_semantics_version >= 30
                 and fiscal.cfg["regime"] != "flat"
             ):
-                tax, _marginal_bps = fiscal.compute_withholding(gross)
+                tax, marginal_bps = fiscal.compute_withholding(gross)
             else:
                 tax = gross * rate // 10_000 if holder["owner_type"] == "agent" else 0
             target = self._cash_target(holder, currency)
@@ -141,13 +142,16 @@ class EarnedWages:
             self.store.update("wage_claims", claim_id, paid_cents=claim["paid_cents"] + gross)
             self.store.insert("wage_settlements", tick=tick, claim_id=claim_id, holder_id=holder["id"],
                               kind="payment", gross_cents=gross, tax_cents=tax, transaction_id=transaction)
-            self.store.log_event(tick, "wage_paid", {
+            wage_payload = {
                 "firm_id": claim["firm_id"], "agent_id": claim["employee_id"],
                 "beneficiary_type": holder["owner_type"], "beneficiary_id": holder["owner_id"],
                 "employment_id": claim["employment_id"], "claim_id": claim_id,
                 "wage_cents": gross, "tax_cents": tax, "net_cents": gross - tax,
                 "currency_code": currency, "unpaid_cents": owed - gross,
-            }, phase="NIGHT_CLOSE")
+            }
+            if marginal_bps is not None:
+                wage_payload["marginal_tax_bps"] = int(marginal_bps)
+            self.store.log_event(tick, "wage_paid", wage_payload, phase="NIGHT_CLOSE")
             return gross
 
     def _close_paid_exit(self, tick, claim_id):
