@@ -1,0 +1,1 @@
+import{n as e,r as t,t as n}from"./Welcome-CV-o_VTA.js";var r=t(),i=e();(0,r.createRoot)(document.getElementById(`root`)).render((0,i.jsx)(n,{}));
