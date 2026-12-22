@@ -42,6 +42,7 @@ CANARY_DM = "CANARY_SEALED_PRIVATE_DM_MW61_DO_NOT_LEAK"
 CANARY_MEMORY = "CANARY_PRIVATE_MEMORY_MW61_DO_NOT_LEAK"
 CANARY_LIFE_PLAN = "CANARY_SECRET_LIFE_PLAN_MW61_DO_NOT_LEAK"
 CANARY_RATIONALE = "CANARY_SECRET_LEGAL_RATIONALE_MW61_DO_NOT_LEAK"
+CANARY_TRIAL_ARG = "CANARY_SECRET_TRIAL_ARGUMENT_MW61_DO_NOT_LEAK"
 CANARY_API_KEY = "sk-CANARY_AMBIENT_OPENAI_SECRET_MW61_DO_NOT_LEAK"
 
 
@@ -154,34 +155,33 @@ def _seed_private_canaries(world: Any) -> int:
     )
     assert lp_res["ok"], lp_res
 
-    # 4. Legal matter + private judicial rationale_summary
+    # 4. Adversarial court trial (populates legal_decisions.rationale_summary,
+    #    court_trial_turns.argument_text, AND legal_precedents.holding_summary)
     matter_id = store.insert(
         "legal_matters",
         matter_type="civil",
         claim_type="contract_breach",
-        status="resolved",
+        status="filed",
         venue="civil_court",
         filed_tick=tick,
         response_due_tick=tick + 1,
-        resolved_tick=tick,
         claimant_type="agent",
         claimant_id=a1,
         respondent_type="agent",
         respondent_id=a2,
     )
-    store.insert(
-        "legal_decisions",
-        matter_id=matter_id,
-        tick=tick,
-        decision_maker_id=a2,
-        outcome="claimant_prevails",
-        findings_json=json.dumps({}),
-        evidence_event_ids_json=json.dumps([]),
-        remedy_json=json.dumps({"damages_cents": 1000}),
-        validation_status="valid",
-        validation_errors_json=json.dumps([]),
-        rationale_summary=CANARY_RATIONALE,
+    trial_res = world.economy.courts.conduct_trial(
+        tick,
+        a1,
+        {
+            "matter_id": matter_id,
+            "outcome": "dismissed",
+            "plaintiff_argument": CANARY_TRIAL_ARG,
+            "defense_argument": CANARY_TRIAL_ARG,
+            "judge_opinion": CANARY_RATIONALE,
+        },
     )
+    assert trial_res["ok"], trial_res
 
     # 5. Private financial event on agent 1 (must be filtered out of hosted recent_events)
     store.insert(
@@ -203,6 +203,7 @@ def _assert_no_canaries(raw_text: str) -> None:
         CANARY_MEMORY,
         CANARY_LIFE_PLAN,
         CANARY_RATIONALE,
+        CANARY_TRIAL_ARG,
         CANARY_API_KEY,
     ):
         assert canary not in raw_text, f"Leaked private canary: {canary}"
@@ -480,8 +481,13 @@ def test_hosted_world_and_spectator_living_civ_privacy_inprocess(
             spec_pulse = client.get(
                 "/api/v2/public/season/world/v2/civilization/pulse"
             ).json()
+            assert spec_pulse["trials"]
             for trial in spec_pulse["trials"]:
                 assert "rationale_summary" not in trial
+                assert trial["transcript"] == []
+            assert spec_pulse["precedents"]
+            for precedent in spec_pulse["precedents"]:
+                assert "holding_summary" not in precedent
 
             # --- B. Authenticated Tenant Member World Proxy Checks ---
             login(client, tenant_id=TENANT_A)

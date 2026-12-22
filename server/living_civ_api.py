@@ -1768,7 +1768,7 @@ def _sanitize_hosted_overview(
 
 
 def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
-    """Strip operator-only court rationales from hosted civilization pulse."""
+    """Strip operator-only court rationales and duplicate holding/transcript projections."""
     clean = dict(payload)
     sanitized_trials: list[dict[str, Any]] = []
     for raw_trial in clean.get("trials") or []:
@@ -1776,8 +1776,18 @@ def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         trial = dict(raw_trial)
         trial.pop("rationale_summary", None)
+        trial["transcript"] = []
         sanitized_trials.append(trial)
     clean["trials"] = sanitized_trials
+
+    sanitized_precedents: list[dict[str, Any]] = []
+    for raw_precedent in clean.get("precedents") or []:
+        if not isinstance(raw_precedent, dict):
+            continue
+        precedent = dict(raw_precedent)
+        precedent.pop("holding_summary", None)
+        sanitized_precedents.append(precedent)
+    clean["precedents"] = sanitized_precedents
     return clean
 
 
