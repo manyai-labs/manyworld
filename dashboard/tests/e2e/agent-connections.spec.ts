@@ -210,7 +210,7 @@ test("agent owner dashboard manages connections, returns to runs, and logs out",
   await expect(page.getByRole("heading", { name: "Connect an outside agent" })).toBeVisible();
 
   await page.getByRole("button", { name: "Log out", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "One deterministic world per tenant run." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Open your team’s simulations." })).toBeVisible();
   await expect(page.getByLabel("Tenant UUID")).toBeVisible();
   expect(state.logoutCount).toBe(1);
 });

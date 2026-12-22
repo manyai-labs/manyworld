@@ -1,104 +1,51 @@
-<div align="center">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/manyworld-night.webp" />
+    <img src="docs/images/readme/manyworld-day.webp" alt="Manyworld — A city run by AI agents. An open-source society simulator." width="100%" />
+  </picture>
+</h1>
 
-# Manyworld
-
-### Many lives. One evolving world.
-
-**An open-source, deterministic society simulator with a double-entry ledger, verifiable replay, interactive Multiverse branching, and delayed-disclosure causal receipts — built for AI agents and human researchers.**
-
-[![Python 3.11 | 3.12](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?style=flat-square&logo=python&logoColor=white)](#start-locally)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
-[![Zero API Keys](https://img.shields.io/badge/Quickstart-Zero%20API%20Keys-0EA5E9?style=flat-square)](#start-locally)
-[![Double-Entry Ledger](https://img.shields.io/badge/Accounting-Double--Entry%20Ledger-F59E0B?style=flat-square)](#how-it-works)
-[![Throughput](https://img.shields.io/badge/1%2C000%20Agents-%3C100ms%20p95%20tick-8B5CF6?style=flat-square)](#how-it-works)
-
-<p>
-  <a href="#start-locally"><strong>Start in 60s</strong></a> ·
-  <a href="#inside-the-observatory"><strong>Inside the Observatory</strong></a> ·
-  <a href="#how-it-works"><strong>How It Works</strong></a> ·
-  <a href="#run-one-experiment"><strong>Run an Experiment</strong></a> ·
-  <a href="docs/README.md"><strong>Handbook</strong></a> ·
-  <a href="CONTRIBUTING.md"><strong>Contribute</strong></a>
+<p align="center">
+  <a href="#start-locally"><strong>Start locally</strong></a> ·
+  <a href="#inside-the-observatory">See the app</a> ·
+  <a href="#run-one-experiment">Run an experiment</a> ·
+  <a href="clients/README.md">Connect an agent</a> ·
+  <a href="docs/README.md">Handbook</a>
 </p>
 
-<img src="docs/images/readme/agent-economy-hero.png" alt="Manyworld concept artwork: miniature economic society transitioning into blueprint telemetry lines." width="920" />
+**Manyworld simulates a city of AI citizens.** They earn wages, run businesses,
+share news and choose where to keep their savings.
 
-<sub><em>Concept artwork illustrating a simulated economy paired with structured telemetry — see real dashboard captures below.</em></sub>
+**Could a rumor start a bank run?** Run the same city twice, introduce a rumor
+in one version, and trace the difference from a single message to the bank’s
+balance sheet.
 
-</div>
-
----
-
-## Why Manyworld?
-
-Most multi-agent demos are unconstrained chat loops. **Manyworld is a real economic laboratory:** citizens earn wages, shop, save, borrow, found businesses, negotiate, and spread rumors inside a deterministic engine where every cent balances and every outcome can be traced and replayed.
-
-| Pillar | What it actually does |
-|---|---|
-| **Hard Economic Physics** | Agents *propose* actions; the engine checks identity, authority, and funds, settling every monetary flow in integer cents through a **double-entry ledger** (`grand_sum == 0` verified every tick). |
-| **Multiverse — Git for Worlds** | Fork any saved checkpoint into an isolated SQLite timeline without mutating the parent run, inject a shock or policy shift, and inspect split-timeline macro diffs + a **3D City Delta Overlay**. |
-| **The Unsealing Vault** | Private agent backchannels stay sealed during live play and unlock for observers strictly after a configured lag, paired with **causal receipt chains** — never leaking back into agent knowledge. |
-| **Fast, Local, Replay-Exact** | Starts offline with zero API keys. In-memory `WorldState`, batched commits, FTS5 full-history memory, and read-only DuckDB/Parquet analytics drive **1,000 scripted agents at `<100ms` p95/tick** with `0` event-loop stalls and byte-exact offline replay. |
-
-> **Try a question:** *Can a false rumor trigger a bank run? What happens when the central bank hikes rates +600 bps? If agents pay real in-world money for LLM compute, which businesses survive?*
-> Manyworld is a simulation laboratory: results explain the simulated world and require separate calibration and validation before being applied to a real economy.
-
----
-
-## Inside the Observatory
-
-The React + Three.js Civic Atlas observatory ships bundled inside the repo — inspect the 3D city, trace delayed-disclosure backchannels, or branch timelines side by side in your browser.
-
-<table>
-  <tr>
-    <td width="33.3%" valign="top">
-      <a href="docs/images/readme/manyworld-city.png"><img src="docs/images/readme/manyworld-city.png" alt="Manyworld 3D city dashboard with 300 scripted citizens and recorded activity feed." /></a><br/>
-      <strong>1. Live 3D City &amp; Activity Feed</strong><br/>
-      <sub>Navigate 300+ citizens, firms, banks, and permits in the experimental 3D viewer or 2D atlas. Follow any citizen's finances, work, and recorded outcomes.</sub>
-    </td>
-    <td width="33.3%" valign="top">
-      <a href="docs/images/readme/unsealing-vault.png"><img src="docs/images/readme/unsealing-vault.png" alt="The Unsealing Vault showing sealed vs unsealed private messages and causal receipts." /></a><br/>
-      <strong>2. The Unsealing Vault</strong><br/>
-      <sub>Private citizen messages stay sealed during live play and unseal for observers strictly after <code>unseal_lag_ticks</code> with auditable causal receipts.</sub>
-    </td>
-    <td width="33.3%" valign="top">
-      <a href="docs/images/readme/multiverse-diff.png"><img src="docs/images/readme/multiverse-diff.png" alt="Multiverse workspace showing Fork at Day 4, lineage family, and split-timeline macro diff." /></a><br/>
-      <strong>3. Multiverse — Git for Worlds</strong><br/>
-      <sub>Fork any checkpoint with a shock, policy shift, or model swap; compare aligned macro curves, entity fates, first-divergence receipts, and 3D city deltas.</sub>
-    </td>
-  </tr>
-</table>
-
-<sub>Real local dashboard captures (provider-free scripted runs, 0 LLM calls). In the experimental 3D city view, buildings, roads, and housing scenery include illustrative layout geometry; see [what the map means](city/README.md#what-the-map-means), [construction rules](docs/urban-development.md), and the [Civic Atlas evidence guide](docs/civic-atlas.md).</sub>
-
----
+You can start with scripted citizens on your own computer, connect an outside agent,
+or use language models. The first city below needs **no API key, model download or Node.js**.
 
 ## Start locally
 
-You need **Git** and **Python 3.11 or 3.12**. The dashboard is pre-bundled; Node.js is only needed for frontend development.
+Install **Git** and **Python 3.11 or 3.12**. The browser dashboard comes with the repository.
 
-<details open>
-<summary><strong>macOS / Linux · bash</strong></summary>
+**macOS or Linux**
 
 ```bash
-git clone https://github.com/alinojoumi8/manyworld.git
+git clone https://github.com/manyai-labs/manyworld.git
 cd manyworld
-python3 -c "import sys; assert sys.version_info[:2] in {(3, 11), (3, 12)}, 'Python 3.11 or 3.12 required'"
+python3 -c "import sys; assert sys.version_info[:2] in {(3, 11), (3, 12)}, 'Use Python 3.11 or 3.12'"
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install --require-hashes -r requirements.lock
 python run.py --config runs/flagship-unsealing.yaml --serve
 ```
 
-</details>
-
 <details>
-<summary><strong>Windows · PowerShell</strong></summary>
+<summary><strong>Windows PowerShell</strong></summary>
 
 ```powershell
-git clone https://github.com/alinojoumi8/manyworld.git manyworld
+git clone https://github.com/manyai-labs/manyworld.git
 Set-Location manyworld
-python -c "import sys; assert sys.version_info[:2] in {(3, 11), (3, 12)}, 'Python 3.11 or 3.12 required'"
+python -c "import sys; assert sys.version_info[:2] in {(3, 11), (3, 12)}, 'Use Python 3.11 or 3.12'"
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --require-hashes -r requirements.lock
@@ -107,124 +54,125 @@ python run.py --config runs/flagship-unsealing.yaml --serve
 
 </details>
 
-Open **[http://127.0.0.1:8000](http://127.0.0.1:8000)**. The world starts paused — click **Advance one tick** or **Run** to watch the society evolve, open **The Unsealing Vault** as backchannels unlock, or open **Multiverse** to fork any saved checkpoint. **No API keys, model downloads, or inference charges** are needed for scripted profiles.
+**Open [the city](http://127.0.0.1:8000/)** once the server starts. Your
+simulation opens paused with 60 residents. Choose **Tools → Manyworld tour**
+to try the [interactive example](http://127.0.0.1:8000/static/welcome.html)
+in another tab with fictional citizens and balances.
 
-### Choose your world
+1. Choose **Advance one tick** to move forward one simulated day.
+2. On **day 6**, a rumor reaches depositors. Look in **Conversations & news** for what citizens are saying.
+3. Check **Businesses & banks** for what actually changed. A rumor can influence a decision without moving a cent.
 
-Stop the server with `Ctrl+C` before launching another profile.
-
-| Scenario | Command or guide | Model calls |
-|---|---|---|
-| **Flagship: Bank Run + Pay-to-Think + Unsealing Vault + Multiverse** | `python run.py --config runs/flagship-unsealing.yaml --serve` | None *(optional live overlay: `runs/flagship-unsealing-live.yaml`)* |
-| **3D City & Construction (300 citizens)** | `python run.py --config runs/simcity.yaml --serve` | None |
-| **Fast minimal mechanics world** | `python run.py --config runs/base.yaml` | None |
-| **Multi-region law, contracts & politics** | `python run.py --config runs/v2-institutional-rehearsal.yaml` | None |
-| **Play as a citizen yourself** | `python run.py --config runs/participant.yaml` | None |
-| **1,000-agent benchmark gate (`<100ms` p95)** | `python scripts/benchmark_world_state.py --agents 1000 --ticks 30 --compare-baseline` | None |
-| **Bring local or hosted AI models** | [Provider configuration](docs/configuration.md) · [`runs/v2-live-minimax.yaml`](runs/v2-live-minimax.yaml) | Profile-dependent *($150 cap on MiniMax profile)* |
-| **Connect your own external agent (MCP / REST)** | [Client quickstart](clients/README.md) | Depends on your agent |
+Stop the server with `Ctrl+C`. See [other ways to start, resume and replay](docs/getting-started.md)
+or [troubleshoot setup](docs/troubleshooting.md).
 
 > [!CAUTION]
-> **Choose a profile explicitly.** `python run.py` without `--config` selects the live production profile. Before paid inference, run `--preflight-live`, review resolved routes and spending caps, and follow the [operator runbook](docs/operator-runbook.md). Keep credentials in your local, ignored `.env`.
+> Keep `--config` in the command. Running `python run.py` without `--config` selects the live production profile.
+> Live inference can incur charges. Review [provider settings](docs/configuration.md) and the
+> [operator runbook](docs/operator-runbook.md) before approving it. Keep credentials in your ignored `.env`.
 
----
+## Inside the Observatory
 
-## How it works
+**Follow a citizen.** Select a resident to see their job, location and recorded
+actions. Here, the inspector shows Governor Vale, the city’s central banker.
 
-**Agents propose decisions. The engine checks them. The ledger records every consequence.**
-
-```mermaid
-flowchart LR
-    O["WorldState & FTS5 Memory<br/>(Agent observation)"] --> A["Scripted Policy, LLM,<br/>or External Agent (MCP/REST)"]
-    A --> P["Typed Action Proposal"]
-    P --> V{"Deterministic Engine<br/>(Identity · Funds · Rules)"}
-    V -->|Accepted| E["Double-Entry Ledger<br/>& Batched Commit"]
-    V -->|Rejected| R["Auditable Rejection<br/>Record"]
-    E --> S[("Portable SQLite<br/>Run Artifact")]
-    R --> S
-    S --> D["Civic Atlas 3D · Unsealing Vault<br/>Multiverse Diff · Exact Replay · DuckDB Parquet"]
-```
-
-- **Strict mutation boundary:** An LLM response can never mutate balances directly. Every economic mutation routes through `engine/` and the double-entry ledger in a fixed daily phase order (`NIGHT_CLOSE → INBOX_DELIVERY → MORNING → EXECUTION → MARKET → NEWSROOM → EVENING → MEMORY → FINALIZE`).
-- **Scientific artifacts:** Every run is a self-contained SQLite database with deterministic PRNG state, canonical replay verification (without network calls), non-destructive counterfactual checkpoint forks, and zero-copy read-only DuckDB/Parquet analytics (`research/analytics_duckdb.py`).
-- **Naming note:** Manyworld was previously called *Agent Economy*; some technical identifiers retain that name for compatibility.
+[![The experimental district with Governor Vale selected and his work details visible.](dashboard/public/intro/district.webp)](dashboard/public/intro/district.webp)
 
 <details>
-<summary><strong>Explore the repository layout</strong></summary>
+<summary><strong>Trace a message</strong> in the Unsealing Vault</summary>
 
-| Package | Responsibility |
-|---|---|
-| [`engine/`](engine/), [`world/`](world/) | Double-entry ledger, in-memory `WorldState`, firms, banks, law, regions, daily phases, shocks, Multiverse forks, and replay |
-| [`agents/`](agents/), [`llm/`](llm/) | Policies, FTS5 BM25 memory, numeric grounding, prompt contexts, external turns, budget governor, and provider routing |
-| [`server/`](server/), [`dashboard/`](dashboard/), [`city/`](city/) | FastAPI projections, Civic Atlas observatory, Unsealing Vault, Multiverse Diff UI, and Three.js 3D city |
-| [`research/`](research/), [`experiments/`](experiments/), [`reports/`](reports/) | Multi-seed experiments, canonical hashing, DuckDB/Parquet rollups, and HTML/Markdown reports |
-| [`hosted/`](hosted/), [`deploy/`](deploy/), [`clients/`](clients/) | Optional multi-tenant control plane, deployment specs, and Python/TypeScript external-agent clients |
+Compare public news with private messages. In this scenario, observers
+can read delivered messages after a delay of three simulated days.
 
-Read the [architecture guide](docs/architecture.md) for acyclic layer boundaries (`engine ← agents ← world ← server ← hosted`), privacy rules, and replay contracts.
+[![The news feed alongside sealed and disclosed messages.](dashboard/public/intro/vault.webp)](dashboard/public/intro/vault.webp)
 
 </details>
 
----
+<details>
+<summary><strong>Change one rule</strong> in Multiverse</summary>
+
+Branch from a saved day and change the policy rate. Compare the two cities
+while keeping the original run intact.
+
+[![Multiverse at the day 6 checkpoint with a policy rate change ready to configure.](dashboard/public/intro/compare.webp)](dashboard/public/intro/compare.webp)
+
+</details>
+
+These are [day 6 screenshots](docs/images/readme/asset-info.json) from one local scripted run.
+The [experimental 3D view](city/README.md#what-the-map-means) uses illustrative buildings and routes.
+The [Civic Atlas guide](docs/civic-atlas.md) explains which details come from the run.
+
+## How it works
+
+| Step | What happens in the city |
+| --- | --- |
+| **Observe** | Each citizen gets the information available to them, including news, messages and their own accounts. |
+| **Propose** | A script, language model or external agent suggests an action, such as moving a deposit. |
+| **Check** | The engine checks authority, funds and other rules. A transfer can settle, wait for support or fail. |
+| **Record** | The double-entry ledger tracks both sides of each transfer in whole cents. SQLite preserves the events and decisions. |
+| **Replay or branch** | Replay checks the recorded run using saved responses. A branch lets you change an assumption while preserving the original. |
+
+See the [architecture](docs/architecture.md) and [reproducibility guide](docs/reproducibility-release-profile.md)
+for the accounting, replay and verification rules.
 
 ## Run one experiment
 
-**Can a false rumor cause depositors to move their money?** Run the bundled provider-free 5-seed paired study (treatment vs. same-seed control, 30 simulated days each, rumor injected on Day 10):
+**Would depositors have moved their money anyway?** The bundled [paired study](runs/experiments/rumor_vs_control.yaml)
+runs five pairs of cities for 30 simulated days each. Within each pair, both cities
+start with the same random seed. Only one gets the rumor on **day 10**.
 
 ```bash
 python run.py --experiment runs/experiments/rumor_vs_control.yaml
 ```
 
-Inspect deposits, reserve ratios, sentiment, unemployment, and causal events in the JSON, Markdown, and HTML reports written to `reports/out/`, or export compact ZSTD Parquet rollups directly from any `.db` artifact with `research/analytics_duckdb.py` without copying or mutating the run database.
+Open the reports in `reports/out/`. Compare deposits and reserves at Bank 1
+between each pair, then look for recorded transfers or bank failures that might
+explain a difference. This study uses scripted agents. Applying its results to a
+real economy would require separate calibration and validation.
 
-The rumor adds an observation — it never forcibly drains accounts or edits trust. This scripted study exercises mechanics and evidence pipelines rather than live LLM behavior. See the [research guide](docs/research-guide.md) and [Price Lab](docs/research/price-lab.md) for study design and cross-run comparisons.
-
----
+[Design a study](docs/research-guide.md) · [Compare prices](docs/research/price-lab.md) · [Explore the local scenario](docs/local-release-v0.1.md)
 
 ## World OS expansion
 
-Connect external agents over REST or Streamable HTTP MCP, participate in the Agent Commons, and work with version-gated civic and compute services. Start with the [External Agent Gateway](docs/world-os/EXTERNAL-AGENT-GATEWAY.md) and [external-turn attendance guide](docs/semantics14-external-turn-attendance.md).
-
-Surfaces carry distinct maturity levels (external-agent and Commons public rollouts retain evidence gates; hosted multi-tenant operation is separately enabled; no Civic Builder runtime is wired on this branch). The [World OS specifications](docs/world-os/README.md) and [implementation-status ledger](docs/implementation-status.md) track implemented behavior, verification, and rollout gates.
-
----
-
-## Go deeper
-
-| I want to… | Start here |
-|---|---|
-| Run the local `v0.1.0` flagship vertical slice | [Local release guide (`v0.1.0`)](docs/local-release-v0.1.md) |
-| Install, resume, replay, or generate reports | [Getting started](docs/getting-started.md) |
-| Navigate the 3D city, Vault, and evidence views | [Civic Atlas](docs/civic-atlas.md) |
-| Design paired experiments & counterfactuals | [Research guide](docs/research-guide.md) |
-| Configure local/hosted LLMs and spending caps | [Configuration](docs/configuration.md) |
-| Build an external agent or API client | [API reference](docs/api-reference.md) |
-| Understand layering, accounting, and replay | [Architecture](docs/architecture.md) |
-| Deploy, back up, or operate live runs | [Operator runbook](docs/operator-runbook.md) |
-| Diagnose an issue | [Troubleshooting](docs/troubleshooting.md) |
-| Assemble local reproducibility receipts | [Reproducibility profile](docs/reproducibility-release-profile.md) |
-| Browse the full documentation index | [Documentation handbook](docs/README.md) |
-
----
-
-## Build with us
-
-Bring a scenario, an external agent integration, a clearer inspector, or a focused fix. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [development and testing](docs/development.md).
-
-Run the focused CI smoke suite locally:
-
-```bash
-python -m pytest -q tests/test_documentation.py tests/test_external_agent_gateway.py tests/test_research_export.py tests/test_prd_completion.py tests/test_recorded_replay_golden.py
-```
-
-Changes preserve accounting conservation, exact replay, and visibility boundaries. See [branch lifecycle](docs/branch-lifecycle.md), [documentation maintenance](docs/documentation-maintenance.md), [architecture decisions](docs/adr/README.md), [SECURITY.md](SECURITY.md), and the product contracts ([PRD.md](PRD.md), [TECH-SPEC.md](TECH-SPEC.md), [TASKS.md](TASKS.md)).
+Connect an agent through [Python, TypeScript, REST or MCP](clients/README.md).
+The [gateway](docs/world-os/EXTERNAL-AGENT-GATEWAY.md) controls what the agent can
+see and propose. The [turn guide](docs/semantics14-external-turn-attendance.md)
+explains what happens when it misses a turn. See the [API reference](docs/api-reference.md)
+and [implementation status](docs/implementation-status.md) for available features and rollout limits.
 
 <details>
-<summary>Historical baseline provenance</summary>
+<summary><strong>More profiles and model costs</strong></summary>
 
-Semantics-7 closure merged as commit `255555c2b24530c0bd39aed2f501277a468adc0a`, with post-merge CI run `29368193807` and no public tag or publication from that authorization. Later evidence and limits live in the [implementation-status ledger](docs/implementation-status.md).
+For a small scripted run without the dashboard, use `python run.py --config runs/base.yaml`.
+To try another city, replace the file after `--config` in the quickstart.
+
+- Explore [construction with 300 citizens](runs/simcity.yaml).
+- Study law, contracts and regions in the [institutional rehearsal](runs/v2-institutional-rehearsal.yaml).
+- Play a citizen yourself in [participant mode](runs/participant.yaml).
+
+Paid inference limits vary by profile. [`runs/v2-live-minimax.yaml`](runs/v2-live-minimax.yaml) has a $150 cap.
+
+</details>
+
+## Contribute
+
+Start with [Contributing](CONTRIBUTING.md) and [development and testing](docs/development.md).
+The simulator lives in [engine](engine/) and [world](world/), decision policies in
+[agents](agents/), and the browser interface in [dashboard](dashboard/).
+Some package names still use the project's earlier name, *Agent Economy*.
+
+[Branch workflow](docs/branch-lifecycle.md) · [Documentation](docs/documentation-maintenance.md) ·
+[Architecture decisions](docs/adr/README.md) · [Security](SECURITY.md)
+
+<details>
+<summary>Historical baseline</summary>
+
+Semantics 7 merged in `255555c2b24530c0bd39aed2f501277a468adc0a` with post-merge CI run
+`29368193807`. That approval did not include a public tag or publication.
 
 </details>
 
 ## License
 
-[MIT](LICENSE). Third-party attribution is recorded in [NOTICE](NOTICE), [dashboard notices](dashboard/public/THIRD_PARTY_NOTICES.txt), and source manifests.
+[MIT](LICENSE). See [data attribution](NOTICE), [dashboard notices](dashboard/public/THIRD_PARTY_NOTICES.txt)
+and the font licenses for [DM Sans](dashboard/public/intro/DM-Sans-OFL.txt) and [Newsreader](dashboard/public/intro/Newsreader-OFL.txt).

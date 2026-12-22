@@ -660,6 +660,7 @@ jobs:
           world-os-states.spec.ts
           world-os-privacy.spec.ts
           agent-connections.spec.ts
+          welcome.spec.ts
           world-os-routes.spec.ts
           live-city-context.spec.ts
           city-unified.spec.ts

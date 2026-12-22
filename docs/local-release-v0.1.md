@@ -40,10 +40,10 @@ on **Semantics 20** with four deterministic systems interacting together:
      unsealed archives, so enabling or disabling `unseal_lag_ticks` produces
      identical simulation outcomes and canonical replay hashes (excluding
      `run_meta` configuration metadata and wall-clock timestamps).
-3. **Bank 1 Solvency Rumor (Day 6):** On Day 6, a rumor targeting 24 current
-   depositors of Bank 1 enters citizen memories and evening conversations. Watch
-   depositor trust shift, funds move across the double-entry ledger, and
-   surrounding private correspondence unseal on Days 9–12.
+3. **Bank 1 Solvency Rumor (Day 6):** Up to 24 current depositors hear a
+   rumor about Bank 1. The number depends on how many eligible people have a
+   positive balance there. Check the ledger for any subsequent transfers and
+   watch for related private messages as they unseal on Days 9–12.
 4. **Pay-to-Think Compute Stratification (Day 7 renewal):** Citizens hold
    `local`, `flash` ($50/week), or `premium` ($250/week) compute subscriptions
    billed through `SYS_COMPUTE` on the double-entry ledger, exposing how budget

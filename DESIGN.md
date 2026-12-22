@@ -285,6 +285,19 @@ stamped, folded, or mounted, not inflated.
 - **States:** Loading, error, empty, selected, stale, historical, and disabled
   states retain their own text treatment; color is always paired with wording.
 
+### Public introduction
+
+The signed-out hosted home and standalone `/static/welcome.html` share an
+illustrated harbor. Use DM Sans for the controls and Newsreader italic for
+the headline accent. Keep both fonts local and the public styles scoped to
+`.mw`. The day and night switch belongs to the tour alone.
+
+Portraits tell a fictional story. The bank example uses fixed balances and
+never reads or changes a run. Show the actual dashboard separately with its
+scenario and day identified. Keep the [artwork and capture records](docs/images/readme/asset-info.json)
+current when replacing the images. On small screens, keep the introduction
+and actions above the illustration and all three portraits reachable.
+
 ### City home and evidence panels
 
 City is the only local primary destination. `/`, `/observatory` and the old

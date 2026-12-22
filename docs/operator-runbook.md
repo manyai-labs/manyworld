@@ -26,6 +26,12 @@ intended evidence gate before starting it.
 
 ## Optional R22 hosted deployment
 
+In hosted mode, visitors see the Manyworld introduction at `/`. Link
+directly to `/#access` for sign-in and invitations. When the public spectator
+is enabled, **Watch broadcast** opens `/#broadcast`. The visitor must open
+that view before the dashboard requests season data. The separate
+`/static/welcome.html` tour has no sign-in form or API dependency.
+
 Hosted mode is separate from `run.py --serve`. Copy deployment secrets into the
 repository-root ignored `.env` file or an operator-controlled equivalent; the
 commands below pass that file explicitly so Compose does not resolve a different
