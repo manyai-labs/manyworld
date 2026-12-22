@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import platform
 import re
 import sqlite3
 from typing import Any, Iterator
@@ -23,6 +24,12 @@ from typing import Any, Iterator
 from research.artifacts import code_identity, file_sha256, publish_json
 
 _ATTEMPT_RE = re.compile(r"^attempt-[1-9][0-9]*$")
+_VOLATILE_OR_SECRET_KEYS = frozenset({
+    "seed", "pythonhashseed", "run_id", "checkpoint_dir", "report_dir",
+    "data_dir", "replay_source_path", "api_key", "apikey", "secret",
+    "token", "password", "auth", "authorization", "credential",
+    "credentials", "private_key", "access_key", "base_url",
+})
 
 
 @dataclass(frozen=True)
@@ -80,6 +87,72 @@ def _current_code_identity_sha() -> str:
     return _sha256_canonical(code_identity())
 
 
+def _strip_volatile_and_secrets(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for k, v in obj.items():
+            lk = str(k).lower()
+            if (
+                lk in _VOLATILE_OR_SECRET_KEYS
+                or any(tok in lk for tok in ("secret", "token", "api_key", "password"))
+            ):
+                continue
+            out[str(k)] = _strip_volatile_and_secrets(v)
+        return out
+    if isinstance(obj, list):
+        return [_strip_volatile_and_secrets(x) for x in obj]
+    return obj
+
+
+def assert_code_identity_matches(expected_sha256: str) -> str:
+    """Verify the executing checkout matches ``expected_sha256`` before an attempt starts."""
+    measured = _current_code_identity_sha()
+    if measured != str(expected_sha256):
+        raise ValueError(
+            f"executing checkout code_identity_sha256 {measured!r} does not match "
+            f"registered plan {expected_sha256!r}"
+        )
+    return measured
+
+
+def build_runtime_provenance(config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build seed-independent provenance for strict cross-seed equality verification."""
+    cfg = config if isinstance(config, dict) else {}
+    llm_raw = cfg.get("llm") if isinstance(cfg.get("llm"), dict) else {}
+    llm_settings = _strip_volatile_and_secrets(llm_raw)
+    exec_keys = (
+        "engine_semantics_version",
+        "population",
+        "behavior",
+        "memory",
+        "reflexes",
+        "fiscal_policy",
+        "exchange",
+        "social",
+        "central_bank",
+        "government",
+        "cognition",
+        "research",
+    )
+    execution_settings = {
+        k: _strip_volatile_and_secrets(cfg[k])
+        for k in exec_keys
+        if k in cfg
+    }
+    runtime_fingerprint = {
+        "python_version": platform.python_version(),
+        "platform": platform.system().lower(),
+        "machine": platform.machine().lower(),
+        "sqlite_version": sqlite3.sqlite_version,
+    }
+    return {
+        "code_identity_sha256": _current_code_identity_sha(),
+        "llm_settings": llm_settings,
+        "execution_settings": execution_settings,
+        "runtime_fingerprint": runtime_fingerprint,
+    }
+
+
 def create_strict_plan(
     batch_dir: str | Path,
     spec: dict[str, Any],
@@ -103,11 +176,18 @@ def create_strict_plan(
         raise ValueError("ticks must be an integer >= 1")
     temps_raw = spec.get("llm_temperatures") or {}
     temps = {str(k): float(v) for k, v in temps_raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    measured_code_id = _current_code_identity_sha()
+    supplied_code_id = spec.get("code_identity_sha256")
+    if supplied_code_id is not None and str(supplied_code_id) != measured_code_id:
+        raise ValueError(
+            f"spec code_identity_sha256 {supplied_code_id!r} does not match "
+            f"executing checkout {measured_code_id!r}"
+        )
     plan = StrictPlan(
         schema_version=1,
         registered_at=datetime.now(timezone.utc).isoformat(),
         configuration_sha256=_sha256_canonical(spec),
-        code_identity_sha256=str(spec.get("code_identity_sha256") or _current_code_identity_sha()),
+        code_identity_sha256=measured_code_id,
         seeds=seeds,
         arms=arms,
         ticks=ticks,
@@ -178,6 +258,7 @@ def verify_completed_runs(batch_dir: str | Path) -> list[Path]:
     runs_dir = target / "runs"
     _reject_symlink(runs_dir, "runs")
     verified: list[Path] = []
+    baseline_provenance: dict[str, str] | None = None
     for seed in plan.seeds:
         seed_dir = runs_dir / str(seed)
         _reject_symlink(seed_dir, f"runs/{seed}")
@@ -189,6 +270,11 @@ def verify_completed_runs(batch_dir: str | Path) -> list[Path]:
         attempt_name = str(comp.get("attempt", ""))
         if not _ATTEMPT_RE.match(attempt_name):
             raise ValueError(f"invalid attempt name for seed {seed}: {attempt_name!r}")
+        attempt_num = int(attempt_name.split("-", 1)[1])
+        if attempt_num > plan.max_run_attempts:
+            raise ValueError(
+                f"attempt {attempt_name!r} exceeds max_run_attempts={plan.max_run_attempts} for seed {seed}"
+            )
         attempt_dir = seed_dir / attempt_name
         _reject_symlink(attempt_dir, f"runs/{seed}/{attempt_name}")
         if not attempt_dir.is_dir():
@@ -198,6 +284,26 @@ def verify_completed_runs(batch_dir: str | Path) -> list[Path]:
             raise ValueError(f"resumed attempt disqualified from strict batch: seed={seed} attempt={attempt_name}")
         if str(comp.get("code_identity_sha256", "")) != plan.code_identity_sha256:
             raise ValueError(f"code_identity_sha256 mismatch for seed {seed}")
+        llm_settings = comp.get("llm_settings")
+        execution_settings = comp.get("execution_settings")
+        runtime_fp = comp.get("runtime_fingerprint")
+        if not isinstance(llm_settings, dict):
+            raise ValueError(f"missing or invalid llm_settings for seed {seed}")
+        if not isinstance(execution_settings, dict):
+            raise ValueError(f"missing or invalid execution_settings for seed {seed}")
+        if not isinstance(runtime_fp, dict) or not runtime_fp:
+            raise ValueError(f"missing or invalid runtime_fingerprint for seed {seed}")
+        seed_prov = {
+            "llm_settings": _sha256_canonical(_strip_volatile_and_secrets(llm_settings)),
+            "execution_settings": _sha256_canonical(_strip_volatile_and_secrets(execution_settings)),
+            "runtime_fingerprint": _sha256_canonical(_strip_volatile_and_secrets(runtime_fp)),
+        }
+        if baseline_provenance is None:
+            baseline_provenance = seed_prov
+        else:
+            for field_name in ("llm_settings", "execution_settings", "runtime_fingerprint"):
+                if seed_prov[field_name] != baseline_provenance[field_name]:
+                    raise ValueError(f"{field_name} mismatch across seeds (seed {seed})")
         arms_record = comp.get("arms")
         if isinstance(arms_record, dict):
             for arm_name in plan.arms:

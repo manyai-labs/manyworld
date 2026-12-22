@@ -110,3 +110,17 @@ def test_sidecar_interview_distinct_inputs_produce_distinct_default_ids(tmp_path
             )
         )
     assert calls["n"] == 0
+
+    # Non-finite score from responder must normalize to None without breaking allow_nan=False JSONL.
+    r_nan = asyncio.run(
+        run_sidecar_interview(
+            db_path,
+            [a1],
+            p_a,
+            output_dir=tmp_path / "nan_out",
+            config={"llm": {"provider": "mock"}},
+            responder=lambda _req: {"text": "ambiguous", "score": float("nan")},
+        )
+    )
+    rows = [json.loads(line) for line in Path(r_nan["jsonl_path"]).read_text(encoding="utf-8").splitlines() if line]
+    assert len(rows) == 1 and rows[0]["parsed_score"] is None

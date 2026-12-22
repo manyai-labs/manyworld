@@ -2298,8 +2298,9 @@ class Gateway:
         level_before = self.governor.level()
         request_json = row["request_json"]
         copied_refs: list[tuple[str, str]] = []
+        is_oracle = req.role == "oracle" or req.purpose in ("oracle", "oracle_plan")
         if request_json and f'"{PROMPT_REF_SENTINEL}"' in str(request_json):
-            if self._has_prompt_dedup_tables():
+            if not is_oracle and self._has_prompt_dedup_tables():
                 copied_refs = copy_prompt_blobs_for_request(
                     self.replay_conn, self.store.conn, str(request_json),
                 )
@@ -2417,7 +2418,10 @@ class Gateway:
         level_before = self.governor.level() if cost > 0.0 else 0
         request_json = self._encode_request_json(req)
         blob_refs: list[tuple[str, str]] = []
-        if self.prompt_dedup_enabled and self._has_prompt_dedup_tables():
+        # Keep governed Oracle call envelopes inline so replay evidence, acceptance,
+        # and campaign verifiers always inspect canonical string system/user prompts.
+        is_oracle = req.role == "oracle" or req.purpose in ("oracle", "oracle_plan")
+        if self.prompt_dedup_enabled and not is_oracle and self._has_prompt_dedup_tables():
             try:
                 doc = json.loads(request_json)
             except (TypeError, ValueError, json.JSONDecodeError):

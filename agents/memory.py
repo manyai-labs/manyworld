@@ -278,6 +278,7 @@ class Memory:
             self.embeddings_cfg["enabled"]
             and self._external_research_active()
             and self.embedding_encoder is None
+            and not getattr(self.store, "read_only", False)
         ):
             if self.embeddings_cfg["model_id"] == DETERMINISTIC_HASH_MODEL_ID:
                 self.embedding_encoder = build_deterministic_hash_encoder(

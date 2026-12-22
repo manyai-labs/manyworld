@@ -9,6 +9,7 @@ import pytest
 
 from research.strict_batch import (
     acquire_batch_lock,
+    build_runtime_provenance,
     create_strict_plan,
     verify_completed_runs,
     verify_strict_plan,
@@ -35,14 +36,63 @@ def test_strict_plan_tamper_and_symlink_and_lock(tmp_path: Path):
         pass
 
     # Completed run verification & resume disqualification.
+    prov = build_runtime_provenance({"engine_semantics_version": 30, "llm": {"default_route": {"provider": "mock"}}})
     for seed in (1, 2):
         ad = batch / "runs" / str(seed) / "attempt-1"
         ad.mkdir(parents=True)
         (batch / "runs" / str(seed) / "completed.json").write_text(
-            json.dumps({"attempt": "attempt-1", "code_identity_sha256": plan.code_identity_sha256}),
+            json.dumps({
+                "attempt": "attempt-1",
+                "code_identity_sha256": plan.code_identity_sha256,
+                "llm_settings": prov["llm_settings"],
+                "execution_settings": prov["execution_settings"],
+                "runtime_fingerprint": prov["runtime_fingerprint"],
+            }),
             encoding="utf-8",
         )
     assert len(verify_completed_runs(batch)) == 2
+
+    # Attempt exceeding max_run_attempts -> rejected!
+    ad2 = batch / "runs" / "2" / "attempt-2"
+    ad2.mkdir(parents=True)
+    (batch / "runs" / "2" / "completed.json").write_text(
+        json.dumps({
+            "attempt": "attempt-2",
+            "code_identity_sha256": plan.code_identity_sha256,
+            "llm_settings": prov["llm_settings"],
+            "execution_settings": prov["execution_settings"],
+            "runtime_fingerprint": prov["runtime_fingerprint"],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="exceeds max_run_attempts"):
+        verify_completed_runs(batch)
+
+    # Mismatched llm_settings across seeds -> rejected!
+    (batch / "runs" / "2" / "completed.json").write_text(
+        json.dumps({
+            "attempt": "attempt-1",
+            "code_identity_sha256": plan.code_identity_sha256,
+            "llm_settings": {"default_route": {"provider": "different"}},
+            "execution_settings": prov["execution_settings"],
+            "runtime_fingerprint": prov["runtime_fingerprint"],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="llm_settings mismatch"):
+        verify_completed_runs(batch)
+
+    # Restore matching seed 2 completed.json, then test resume disqualification.
+    (batch / "runs" / "2" / "completed.json").write_text(
+        json.dumps({
+            "attempt": "attempt-1",
+            "code_identity_sha256": plan.code_identity_sha256,
+            "llm_settings": prov["llm_settings"],
+            "execution_settings": prov["execution_settings"],
+            "runtime_fingerprint": prov["runtime_fingerprint"],
+        }),
+        encoding="utf-8",
+    )
 
     # Inject run_manifest.resume.json -> disqualified!
     (batch / "runs" / "1" / "attempt-1" / "run_manifest.resume.json").write_text("{}", encoding="utf-8")
@@ -52,11 +102,21 @@ def test_strict_plan_tamper_and_symlink_and_lock(tmp_path: Path):
     # Mismatched code_identity_sha256 -> rejected!
     (batch / "runs" / "1" / "attempt-1" / "run_manifest.resume.json").unlink()
     (batch / "runs" / "2" / "completed.json").write_text(
-        json.dumps({"attempt": "attempt-1", "code_identity_sha256": "0" * 64}),
+        json.dumps({
+            "attempt": "attempt-1",
+            "code_identity_sha256": "0" * 64,
+            "llm_settings": prov["llm_settings"],
+            "execution_settings": prov["execution_settings"],
+            "runtime_fingerprint": prov["runtime_fingerprint"],
+        }),
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="code_identity_sha256 mismatch"):
         verify_completed_runs(batch)
+
+    # Forged code_identity_sha256 in spec -> rejected at plan creation!
+    with pytest.raises(ValueError, match="does not match executing checkout"):
+        create_strict_plan(tmp_path / "forged", {"seeds": [1], "ticks": 1, "code_identity_sha256": "0" * 64})
 
     # Tampered plan.json -> rejected!
     (batch / "plan.json").write_text('{"tampered": true}', encoding="utf-8")
@@ -89,8 +149,15 @@ def test_strict_batch_require_gates_enforces_analysis_gates_json(tmp_path: Path)
     )
     ad = batch / "runs" / "7" / "attempt-1"
     ad.mkdir(parents=True)
+    prov = build_runtime_provenance({"engine_semantics_version": 30})
     (batch / "runs" / "7" / "completed.json").write_text(
-        json.dumps({"attempt": "attempt-1", "code_identity_sha256": plan.code_identity_sha256}),
+        json.dumps({
+            "attempt": "attempt-1",
+            "code_identity_sha256": plan.code_identity_sha256,
+            "llm_settings": prov["llm_settings"],
+            "execution_settings": prov["execution_settings"],
+            "runtime_fingerprint": prov["runtime_fingerprint"],
+        }),
         encoding="utf-8",
     )
 
@@ -145,3 +212,17 @@ def test_run_experiment_strict_batch_produces_verifiable_artifacts(tmp_path: Pat
     verified = verify_completed_runs(batch_data)
     assert len(verified) == 1
     assert (batch_data / "runs" / "101" / "completed.json").is_file()
+
+    # require_gates configured in spec["config"]["research"]["strict_batch"] must fail closed when gates absent.
+    gated_cfg = load_config("runs/base.yaml")
+    gated_cfg["checkpoint_every"] = 0
+    gated_cfg.setdefault("research", {})["strict_batch"] = {"require_gates": True}
+    gated_spec = {**spec, "name": "strict_gated_fail", "config": gated_cfg}
+    with pytest.raises(ValueError, match="missing required analysis_gates.json"):
+        run_experiment(
+            gated_spec,
+            out_dir=str(tmp_path / "out_g"),
+            data_root=str(tmp_path / "data_g"),
+            quiet=True,
+            strict_batch=True,
+        )

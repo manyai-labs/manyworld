@@ -1215,8 +1215,9 @@ class Conversations:
                 trust_cfg = ((self.config.get("social") or {}).get("directed_trust") or {})
                 if is_external_research_semantics(self.e.engine_semantics_version) and bool(trust_cfg.get("enabled", False)):
                     from world.directed_trust import DirectedTrustService
-                    w_bps = DirectedTrustService(self.store, self.config).belief_contagion_weight_bps(listener, speaker)
-                    if w_bps > 0:
+                    trust_svc = DirectedTrustService(self.store, self.config)
+                    if int(trust_svc.cfg.get("contagion_rate_bps", 0)) > 0:
+                        w_bps = trust_svc.belief_contagion_weight_bps(listener, speaker)
                         importance = max(0.5, round(3.0 * (w_bps / 10_000.0), 4))
                 rumors[listener] = int(rumor_bank)  # they may pass it on next turn
             transcript.append({

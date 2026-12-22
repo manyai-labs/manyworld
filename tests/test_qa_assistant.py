@@ -26,12 +26,23 @@ def test_qa_assistant_bounds_redaction_and_spend_guard(tmp_path: Path):
     qa = ReadOnlySimQA(
         db_path,
         principal=p,
-        config={"llm": {"provider": "mock", "api_key": "sk-secret-123"}, "nested": {"auth_token": "tok-xyz"}},
+        config={
+            "llm": {"provider": "mock", "model": "openai/gpt-4o-mini", "api_key": "sk-secret-123"},
+            "nested": {"auth_token": "tok-xyz", "custom": "/home/user/private/run.db"},
+            "checkpoint_dir": "data/checkpoints",
+            "report_dir": "reports/out",
+            "replay_source_path": "data/source.db",
+        },
         max_turns=4,
     )
     redacted = qa.get_public_config()
     assert redacted["llm"]["api_key"] == "[REDACTED]"
+    assert redacted["llm"]["model"] == "openai/gpt-4o-mini"
     assert redacted["nested"]["auth_token"] == "[REDACTED]"
+    assert redacted["nested"]["custom"] == "[REDACTED]"
+    assert redacted["checkpoint_dir"] == "[REDACTED]"
+    assert redacted["report_dir"] == "[REDACTED]"
+    assert redacted["replay_source_path"] == "[REDACTED]"
 
     # Arbitrary SQL write blocked by _assert_read_only_sql.
     with pytest.raises(Exception):
@@ -103,3 +114,28 @@ def test_qa_assistant_clamps_future_as_of_tick_to_committed_tick(tmp_path: Path)
     store2.close()
     res_unsealed = qa.query_authorized_messages([mid], as_of_tick=100)
     assert len(res_unsealed) == 1 and res_unsealed[0]["authorized"] is True
+
+
+def test_qa_assistant_get_state_summary_passes_keyword_as_of_tick(tmp_path: Path):
+    db_path = tmp_path / "qa_summary.db"
+    store = Store(str(db_path))
+    store.init_run_meta("qa-summary", 1, {"engine_semantics_version": 30})
+    store.execute("UPDATE run_meta SET tick=3 WHERE id=1")
+    store.commit()
+    store.close()
+
+    viewer = Principal(principal_id="viewer", agent_id=None, operator_truth=False)
+    calls = {"n": 0}
+
+    def _responder(turn_ctx: dict) -> dict:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"tool_call": {"name": "get_state_summary", "args": {"as_of_tick": 99}}}
+        return {"answer": f"tick={turn_ctx['transcript'][-1]['result'].get('tick')}"}
+
+    qa = ReadOnlySimQA(db_path, principal=viewer, config={"llm": {"provider": "mock"}}, responder=_responder)
+    direct = qa.get_state_summary(as_of_tick=99)
+    assert isinstance(direct, dict)
+    ans = asyncio.run(qa.answer("Summarize state"))
+    assert ans["turns_used"] == 2
+    assert ans["tool_trace"][0]["tool"] == "get_state_summary"

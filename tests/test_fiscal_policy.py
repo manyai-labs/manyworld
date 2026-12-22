@@ -220,7 +220,7 @@ def test_constitutional_revision_applies_and_restores_fiscal_parameters(tmp_path
 
         class _Eco:
             def __init__(self, g):
-                self.government = g
+                self.gov = g
                 self.ledger = ledger
                 self.config = {"fiscal_policy": dict(g.fiscal_policy.cfg)}
 
@@ -348,6 +348,84 @@ def test_rebate_watermark_recovers_after_savepoint_rollback_and_saez_uses_margin
         assert all(marg == 1200 for _, marg in obs)
         res = gov.fiscal_policy.persist_saez_update(14, obs)
         assert res["estimate"].status == "degenerate_tau_std"
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()
+
+
+def test_rebate_does_not_omit_same_tick_payroll_and_replay_event_pointer_registered(tmp_path: Path):
+    from engine.government import Government, SYS_GOV
+    from world.replay_verify import EVENT_REFERENCE_COLUMNS
+
+    assert ("fiscal_tax_schedules", "created_event_id") in EVENT_REFERENCE_COLUMNS
+
+    store = Store(str(tmp_path / "rebate_same_tick.db"))
+    try:
+        ledger = Ledger(store)
+        treasury = ledger.system_account("sys:treasury", currency_code="USD")
+        gov_acct = ledger.system_account(SYS_GOV, currency_code="USD")
+        ledger.transfer(0, treasury, gov_acct, 50_000, kind="seed")
+
+        aid = int(store.execute(
+            "INSERT INTO agents(kind,name,age,health,alive) VALUES('citizen','Alice',30,'healthy',1)"
+        ).lastrowid)
+        chk = ledger.create_account("agent", aid, "checking", currency_code="USD")
+        store.update("agents", aid, checking_account_id=chk)
+        fid = int(store.execute(
+            "INSERT INTO firms(name,sector,status,currency_code,shares_outstanding,product_json,inventory,founded_tick) "
+            "VALUES('Mill','mfg','private','USD',10,'{\"product\":\"flour\",\"unit_price_cents\":100}',0,0)"
+        ).lastrowid)
+        facct = ledger.create_account("firm", fid, "checking", currency_code="USD")
+        store.update("firms", fid, account_id=facct)
+        ledger.transfer(0, treasury, facct, 50_000, kind="seed")
+        emp_id = int(store.execute(
+            "INSERT INTO employments(firm_id,agent_id,title,wage_cents,start_tick,status,pay_interval_ticks,next_pay_tick) "
+            "VALUES(?,?,'worker',10000,0,'active',7,7)",
+            (fid, aid),
+        ).lastrowid)
+        claim_id = int(store.execute(
+            "INSERT INTO wage_claims(employment_id,employee_id,firm_id,currency_code,payable_account_id,denominator,remainder_numerator,accrued_cents,paid_cents,written_off_cents,opened_tick) "
+            "VALUES(?,?,?,'USD',?,1,0,10000,10000,0,1)",
+            (emp_id, aid, fid, facct),
+        ).lastrowid)
+        holder_id = int(store.execute(
+            "INSERT INTO wage_claim_holders(claim_id,owner_type,owner_id,receivable_account_id,started_tick) "
+            "VALUES(?,'agent',?,?,1)",
+            (claim_id, aid, chk),
+        ).lastrowid)
+
+        # Tick 6 tax settled before tick 7 rebate.
+        txn1 = ledger.transfer(6, facct, gov_acct, 1000, kind="payroll_tax")
+        store.execute(
+            "INSERT INTO wage_settlements(tick,claim_id,holder_id,kind,gross_cents,tax_cents,transaction_id) "
+            "VALUES(6,?,?,'payment',10000,1000,?)",
+            (claim_id, holder_id, txn1),
+        )
+        store.commit()
+
+        gov = Government(
+            store,
+            ledger,
+            {"enabled": True, "benefit_interval_ticks": 7},
+            engine_semantics_version=30,
+            fiscal_policy_cfg={"rebate_mode": "largest_remainder"},
+        )
+        # Rebate runs at tick 7 BEFORE tick 7 payroll runs later in the same NIGHT_CLOSE!
+        gov._pay_fiscal_rebates(7)
+        assert ledger.balance(chk) == 1000
+
+        # Payroll now settles at tick 7 AFTER the tick 7 rebate ran.
+        txn2 = ledger.transfer(7, facct, gov_acct, 500, kind="payroll_tax")
+        store.execute(
+            "INSERT INTO wage_settlements(tick,claim_id,holder_id,kind,gross_cents,tax_cents,transaction_id) "
+            "VALUES(7,?,?,'payment',5000,500,?)",
+            (claim_id, holder_id, txn2),
+        )
+        store.commit()
+
+        # Tick 14 rebate MUST include the late tick-7 payroll settlement (500 cents), never omit it!
+        gov._pay_fiscal_rebates(14)
+        assert ledger.balance(chk) == 1500
         assert ledger.reconcile()[0] is True
     finally:
         store.close()

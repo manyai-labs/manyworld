@@ -204,3 +204,67 @@ def test_call_auction_proportional_largest_remainder_at_marginal_price(tmp_path:
         assert ledger.reconcile()[0] is True
     finally:
         store.close()
+
+
+def test_call_auction_estate_release_mid_batch_skips_cancelled_order_and_registers_replay_pointer(tmp_path: Path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from world.replay_verify import EVENT_REFERENCE_COLUMNS
+
+    assert ("call_auction_clears", "created_event_id") in EVENT_REFERENCE_COLUMNS
+
+    store, ledger, ex, fid, (buyer1, buyer2, estate_seller) = _setup_market(
+        tmp_path, "estate_mid.db", clearing_mode="call_auction",
+    )
+    try:
+        # Simulate an estate security sell of 20 shares where settling the first 10-share fill
+        # satisfies the estate's remaining claim, releases the remaining 10 shares, and cancels
+        # the estate's open sell order before the second planned fill executes.
+        released = {"done": False}
+        sell_ord_id = ex.place_order(1, estate_seller, fid, "sell", 20, 100)
+        ex.place_order(1, buyer1, fid, "buy", 10, 100)
+        ex.place_order(1, buyer2, fid, "buy", 10, 100)
+
+        class _FakeEstateCases:
+            def _batch(self):
+                return nullcontext()
+
+        class _FakeEstateSecurities:
+            enabled = True
+
+            def __init__(self):
+                self.e = SimpleNamespace(estate_cases=_FakeEstateCases())
+
+            def valid_order(self, order, tick=None):
+                if int(order["id"]) == sell_ord_id and released["done"]:
+                    return False
+                return True
+
+            def sale_account(self, order):
+                return ledger.agent_checking_id(int(order["agent_id"]))
+
+            def authorization(self, order_id):
+                return None
+
+            def record_sale(self, tick, trade_id, sell, transaction_id, buyer_acct):
+                if int(sell["id"]) == sell_ord_id:
+                    if released["done"]:
+                        raise RuntimeError("estate sale lacks current representative authority")
+                    # First fill settles claim -> release remaining 10 shares and cancel open estate order.
+                    released["done"] = True
+                    ex._adjust_shares(fid, "agent", estate_seller, -10)
+                    store.execute("UPDATE orders SET status='cancelled' WHERE id=?", (sell_ord_id,))
+
+        ex.estate_securities = _FakeEstateSecurities()
+        fills = ex.match_firm(1, fid)
+        # Only the first 10-share fill settled; the second planned fill was cleanly skipped without raising.
+        assert len(fills) == 1
+        assert fills[0].qty == 10
+        row = store.query_one("SELECT cleared_qty, fill_count, status FROM call_auction_clears WHERE tick=1 AND firm_id=?", (fid,))
+        assert row is not None
+        assert int(row["cleared_qty"]) == 10
+        assert int(row["fill_count"]) == 1
+        assert row["status"] == "cleared"
+        assert ledger.reconcile()[0] is True
+    finally:
+        store.close()

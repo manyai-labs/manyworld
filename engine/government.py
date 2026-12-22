@@ -141,27 +141,52 @@ class Government:
         ]
 
     def _pay_fiscal_rebates(self, tick: int) -> None:
-        """Redistribute period payroll tax receipts strictly via SYS_GOV integer cents."""
+        """Redistribute unrebated payroll tax receipts strictly via SYS_GOV integer cents.
+
+        Uses durable per-currency ``max_settlement_id`` watermarks from
+        ``fiscal_rebate_paid`` events so payroll settlements written later in the
+        same ``NIGHT_CLOSE`` tick are never omitted and savepoint rollbacks cleanly
+        restore prior watermarks.
+        """
         from .fiscal_policy import apportion_rebate_cents
         mode = self.fiscal_policy.cfg["rebate_mode"]
         if mode == "none":
             return
-        last_tick = self._durable_last_rebate_tick()
-        if int(tick) <= last_tick:
-            return
+        last_ws_by_ccy: dict[str, int] = {}
+        legacy_last_tick_by_ccy: dict[str, int] = {}
+        for ccy_val, max_sid, ev_tick in self.store.query_tuples(
+            "SELECT json_extract(payload_json, '$.currency_code'), "
+            "CAST(json_extract(payload_json, '$.max_settlement_id') AS INTEGER), "
+            "tick FROM events WHERE kind='fiscal_rebate_paid'"
+        ):
+            c = str(ccy_val or "USD")
+            if max_sid is not None:
+                last_ws_by_ccy[c] = max(last_ws_by_ccy.get(c, 0), int(max_sid))
+            else:
+                legacy_last_tick_by_ccy[c] = max(legacy_last_tick_by_ccy.get(c, 0), int(ev_tick or 0))
         rows = self.store.query_tuples(
-            "SELECT ws.tax_cents, COALESCE(ac.currency_code, 'USD') "
+            "SELECT ws.id, ws.tick, ws.tax_cents, COALESCE(ac.currency_code, 'USD') "
             "FROM wage_settlements ws "
             "JOIN wage_claims wc ON wc.id=ws.claim_id "
             "LEFT JOIN firms f ON f.id=wc.firm_id "
             "LEFT JOIN accounts ac ON ac.id=f.account_id "
-            "WHERE ws.kind='payment' AND ws.tick > ? AND ws.tick <= ? AND ws.tax_cents > 0",
-            (last_tick, int(tick)),
+            "WHERE ws.kind='payment' AND ws.tick <= ? AND ws.tax_cents > 0 "
+            "ORDER BY ws.id",
+            (int(tick),),
         )
         pool_by_ccy: dict[str, int] = {}
-        for tax_c, ccy in rows:
+        max_ws_by_ccy: dict[str, int] = {}
+        for ws_id, ws_tick, tax_c, ccy in rows:
             key = str(ccy or "USD")
+            sid = int(ws_id)
+            if key in last_ws_by_ccy:
+                if sid <= last_ws_by_ccy[key]:
+                    continue
+            elif key in legacy_last_tick_by_ccy:
+                if int(ws_tick) <= legacy_last_tick_by_ccy[key]:
+                    continue
             pool_by_ccy[key] = pool_by_ccy.get(key, 0) + int(tax_c or 0)
+            max_ws_by_ccy[key] = max(max_ws_by_ccy.get(key, 0), sid)
         if not pool_by_ccy:
             return
         living = self.store.query_tuples(
@@ -198,6 +223,7 @@ class Government:
                     "distributed_cents": sum(payouts.values()),
                     "retained_gov_cents": retained,
                     "recipients": len(transfers),
+                    "max_settlement_id": max_ws_by_ccy[ccy],
                 },
                 phase="NIGHT_CLOSE",
             )

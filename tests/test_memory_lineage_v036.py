@@ -372,3 +372,82 @@ def test_schema_v35_readonly_compatibility(tmp_path: Path, monkeypatch):
         assert got[0]["text"] == "legacy obs"
     finally:
         conn.close()
+
+
+def test_weekly_rollup_prompt_omits_lineage_metadata_and_readonly_custom_encoder_allowed(tmp_path: Path):
+    import asyncio
+    from types import SimpleNamespace
+    from agents.runtime import AgentRuntime
+
+    for sem_ver in (29, 30):
+        store = Store(str(tmp_path / f"wk_{sem_ver}.db"))
+        cfg = {
+            "engine_semantics_version": sem_ver,
+            "memory": {
+                "fts5_enabled": False,
+                "weekly_rollup_every": 7,
+                "lineage_enabled": True,
+                "preserve_entities_on_rollup": True,
+            },
+            "llm": {"memory_max_tokens": 120},
+        }
+        store.init_run_meta(f"wk-{sem_ver}", 7, cfg)
+        try:
+            aid = _make_agent(store, "Alice")
+            mem = Memory(store, cfg)
+            d1 = mem.observe(aid, 1, "day one summary", kind="summary", importance=2.0, entities=["bank:1"])
+            store.commit()
+
+            captured_reqs = []
+
+            class _FakeGW:
+                async def complete(self, req, schema_hint=None):
+                    captured_reqs.append(req)
+                    return SimpleNamespace(parsed={"summary": "weekly synthesis", "importance": 2.5})
+
+            rt = object.__new__(AgentRuntime)
+            rt.store = store
+            rt.config = cfg
+            rt.mem = mem
+            rt.gw = _FakeGW()
+            rt.e = SimpleNamespace(engine_semantics_version=sem_ver, config=cfg, store=store)
+
+            asyncio.run(rt.compress_memories(7))
+            assert len(captured_reqs) == 1
+            weekly_items = captured_reqs[0].context["weekly_summaries"]
+            assert len(weekly_items) == 1
+            assert set(weekly_items[0].keys()) == {"tick", "text", "importance"}
+            assert "id" not in captured_reqs[0].user
+            assert "entities_json" not in captured_reqs[0].user
+
+            wrow = store.query_one(
+                "SELECT parent_memory_ids_json, depth, entities_json FROM memories WHERE agent_id=? AND kind='weekly_summary'",
+                (aid,),
+            )
+            assert wrow is not None
+            if sem_ver == 30:
+                assert json.loads(wrow["parent_memory_ids_json"]) == [d1]
+                assert int(wrow["depth"]) == 1
+                assert json.loads(wrow["entities_json"]) == ["bank:1"]
+            else:
+                assert int(wrow["depth"]) == 0
+                assert wrow["entities_json"] == "[]"
+        finally:
+            store.close()
+
+    # Read-only stores with custom embedding model_id must not fail construction without an encoder.
+    ro_path = tmp_path / "ro_custom_emb.db"
+    init_s = Store(str(ro_path))
+    init_s.close()
+    ro_s = Store(str(ro_path), read_only=True)
+    try:
+        mem_ro = Memory(
+            ro_s,
+            {
+                "engine_semantics_version": 30,
+                "memory": {"embeddings": {"enabled": True, "model_id": "custom-offline-model", "dimensions": 32}},
+            },
+        )
+        assert mem_ro.embedding_encoder is None
+    finally:
+        ro_s.close()

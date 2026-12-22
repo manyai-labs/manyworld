@@ -2228,28 +2228,48 @@ class AgentRuntime:
                             tick, periphery_rollups, window_start=rollup_start
                         )
             weekly_daily_by_agent: Optional[dict[int, list[dict]]] = None
+            weekly_meta_by_agent: Optional[dict[int, list[tuple[int, str]]]] = None
             weekly_obs_by_agent: Optional[dict[int, list[dict]]] = None
             if weekly_ids:
                 if ext_research:
                     weekly_ids = [aid for aid in weekly_ids if self.mem.consolidation_allowed(aid, tick)]
             if weekly_ids:
                 weekly_daily_by_agent = {}
-                for start_i in range(0, len(weekly_ids), 500):
-                    chunk = weekly_ids[start_i:start_i + 500]
-                    marks = ",".join("?" for _ in chunk)
-                    for w_id, w_aid, w_tick, w_text, w_imp, w_ents in self.store.query_tuples(
-                        f"SELECT id, agent_id, tick, text, importance, entities_json FROM memories "
-                        f"WHERE agent_id IN ({marks}) AND kind='summary' AND demoted=0 "
-                        f"AND tick BETWEEN ? AND ? ORDER BY tick, id",
-                        (*chunk, rollup_start, tick),
-                    ):
-                        weekly_daily_by_agent.setdefault(int(w_aid), []).append({
-                            "id": int(w_id),
-                            "tick": int(w_tick),
-                            "text": w_text,
-                            "importance": float(w_imp),
-                            "entities_json": str(w_ents or "[]"),
-                        })
+                if ext_research:
+                    weekly_meta_by_agent = {}
+                    for start_i in range(0, len(weekly_ids), 500):
+                        chunk = weekly_ids[start_i:start_i + 500]
+                        marks = ",".join("?" for _ in chunk)
+                        for w_id, w_aid, w_tick, w_text, w_imp, w_ents in self.store.query_tuples(
+                            f"SELECT id, agent_id, tick, text, importance, entities_json FROM memories "
+                            f"WHERE agent_id IN ({marks}) AND kind='summary' AND demoted=0 "
+                            f"AND tick BETWEEN ? AND ? ORDER BY tick, id",
+                            (*chunk, rollup_start, tick),
+                        ):
+                            aid_int = int(w_aid)
+                            weekly_daily_by_agent.setdefault(aid_int, []).append({
+                                "tick": int(w_tick),
+                                "text": w_text,
+                                "importance": float(w_imp),
+                            })
+                            weekly_meta_by_agent.setdefault(aid_int, []).append(
+                                (int(w_id), str(w_ents or "[]"))
+                            )
+                else:
+                    for start_i in range(0, len(weekly_ids), 500):
+                        chunk = weekly_ids[start_i:start_i + 500]
+                        marks = ",".join("?" for _ in chunk)
+                        for w_aid, w_tick, w_text, w_imp in self.store.query_tuples(
+                            f"SELECT agent_id, tick, text, importance FROM memories "
+                            f"WHERE agent_id IN ({marks}) AND kind='summary' AND demoted=0 "
+                            f"AND tick BETWEEN ? AND ? ORDER BY tick, id",
+                            (*chunk, rollup_start, tick),
+                        ):
+                            weekly_daily_by_agent.setdefault(int(w_aid), []).append({
+                                "tick": int(w_tick),
+                                "text": w_text,
+                                "importance": float(w_imp),
+                            })
                 if model_grounding_active(self.config, tick):
                     weekly_obs_by_agent = {}
                     for start_i in range(0, len(weekly_ids), 500):
@@ -2287,13 +2307,13 @@ class AgentRuntime:
             for aid, res in zip(weekly_ids, weekly_results, strict=True):
                 if isinstance(res, Exception):
                     raise res
-                daily_items = weekly_daily_by_agent.get(aid, []) if weekly_daily_by_agent is not None else []
-                max_src_id = max((int(it["id"]) for it in daily_items if "id" in it), default=0)
+                daily_meta = weekly_meta_by_agent.get(aid, []) if weekly_meta_by_agent is not None else []
+                max_src_id = max((mid for mid, _ in daily_meta), default=0)
                 if res is None:
                     if ext_research:
                         self.mem.record_consolidation_result(
                             aid, tick,
-                            had_new_episodes=bool(daily_items),
+                            had_new_episodes=bool(daily_meta),
                             produced_output=False,
                             max_source_mem_id=max_src_id,
                         )
@@ -2303,15 +2323,15 @@ class AgentRuntime:
                     produced = bool(str(summary or "").strip())
                     self.mem.record_consolidation_result(
                         aid, tick,
-                        had_new_episodes=bool(daily_items),
+                        had_new_episodes=bool(daily_meta),
                         produced_output=produced,
                         max_source_mem_id=max_src_id,
                     )
                     if not produced:
                         continue
                     from .memory import merge_memory_entities
-                    ents = merge_memory_entities([it.get("entities_json", "[]") for it in daily_items]) if use_entities else None
-                    pids = [int(it["id"]) for it in daily_items if "id" in it] if use_lineage else None
+                    ents = merge_memory_entities([ents_j for _, ents_j in daily_meta]) if use_entities else None
+                    pids = [mid for mid, _ in daily_meta] if use_lineage else None
                     weekly_batch.append((aid, summary, importance, ents, pids))
                 else:
                     weekly_batch.append((aid, summary, importance))

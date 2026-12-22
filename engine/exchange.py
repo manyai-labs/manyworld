@@ -662,17 +662,71 @@ class Exchange:
             return []
 
         fills: list[Fill] = []
+        estate_enabled = self.estate_securities is not None and self.estate_securities.enabled
         # Maintain updated remaining qty on order dicts for multiple partial fills in one batch.
         qty_rem_map = {int(o["id"]): int(o["qty_remaining"]) for o in (valid_buys + valid_sells)}
         for buy_ord, sell_ord, qty in plan:
-            buy_view = dict(buy_ord)
-            sell_view = dict(sell_ord)
-            buy_view["qty_remaining"] = qty_rem_map[int(buy_ord["id"])]
-            sell_view["qty_remaining"] = qty_rem_map[int(sell_ord["id"])]
-            self._settle(tick, firm_id, buy_view, sell_view, int(buy_ord["agent_id"]), int(sell_ord["agent_id"]), qty, best_price)
-            qty_rem_map[int(buy_ord["id"])] -= qty
-            qty_rem_map[int(sell_ord["id"])] -= qty
-            fills.append(Fill(firm_id, int(buy_ord["agent_id"]), int(sell_ord["agent_id"]), qty, best_price))
+            buy_id = int(buy_ord["id"])
+            sell_id = int(sell_ord["id"])
+            buyer_id = int(buy_ord["agent_id"])
+            seller_id = int(sell_ord["agent_id"])
+            eff_qty = int(qty)
+            if estate_enabled:
+                assert self.estate_securities is not None
+                b_row = self.store.query_one("SELECT * FROM orders WHERE id=?", (buy_id,))
+                s_row = self.store.query_one("SELECT * FROM orders WHERE id=?", (sell_id,))
+                if (
+                    b_row is None
+                    or s_row is None
+                    or b_row["status"] not in ("open", "partial")
+                    or s_row["status"] not in ("open", "partial")
+                ):
+                    continue
+                if (
+                    not self.estate_securities.valid_order(b_row, tick)
+                    or not self.estate_securities.valid_order(s_row, tick)
+                ):
+                    continue
+                seller_held = self.shares_held(firm_id, "agent", seller_id)
+                buyer_cash = self.ledger.balance(self.ledger.agent_checking_id(buyer_id))
+                buyer_aff = buyer_cash // best_price if best_price > 0 else 0
+                eff_qty = min(
+                    eff_qty,
+                    int(b_row["qty_remaining"]),
+                    int(s_row["qty_remaining"]),
+                    seller_held,
+                    buyer_aff,
+                )
+                auth = self.estate_securities.authorization(sell_id)
+                if auth is not None:
+                    lot_rem = sum(
+                        self.estate_securities.remaining(lot)
+                        for lot in self.estate_securities.lots(auth["estate_id"], firm_id)
+                    )
+                    eff_qty = min(eff_qty, int(lot_rem))
+                if eff_qty <= 0:
+                    continue
+                buy_view = dict(b_row)
+                sell_view = dict(s_row)
+            else:
+                buy_view = dict(buy_ord)
+                sell_view = dict(sell_ord)
+                buy_view["qty_remaining"] = qty_rem_map[buy_id]
+                sell_view["qty_remaining"] = qty_rem_map[sell_id]
+            self._settle(tick, firm_id, buy_view, sell_view, buyer_id, seller_id, eff_qty, best_price)
+            qty_rem_map[buy_id] = int(buy_view["qty_remaining"]) - eff_qty
+            qty_rem_map[sell_id] = int(sell_view["qty_remaining"]) - eff_qty
+            fills.append(Fill(firm_id, buyer_id, seller_id, eff_qty, best_price))
+
+        actual_vol = sum(f.qty for f in fills)
+        if actual_vol == 0:
+            self._record_call_auction_clear(
+                tick=tick, firm_id=firm_id, clearing_price_cents=None, cleared_qty=0,
+                buy_depth_qty=demand, sell_depth_qty=supply, imbalance_qty=best_imb,
+                eligible_orders_count=eligible_count, fill_count=0,
+                skipped_self_trades=skipped_stp, status="no_cross",
+            )
+            return []
 
         status = "cleared"
         if (self.circuit_breaker_drop and prev_close
@@ -685,7 +739,7 @@ class Exchange:
                 subject_type="firm", subject_id=firm_id, importance=3.5)
 
         self._record_call_auction_clear(
-            tick=tick, firm_id=firm_id, clearing_price_cents=best_price, cleared_qty=best_vol,
+            tick=tick, firm_id=firm_id, clearing_price_cents=best_price, cleared_qty=actual_vol,
             buy_depth_qty=demand, sell_depth_qty=supply, imbalance_qty=best_imb,
             eligible_orders_count=eligible_count, fill_count=len(fills),
             skipped_self_trades=skipped_stp, status=status,

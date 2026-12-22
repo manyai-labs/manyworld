@@ -603,6 +603,8 @@ def main() -> None:
         )
     if args.storage_policy is not None and mode not in {"run", "resume", "fork", "replay"}:
         ap.error("--storage-policy requires run, resume, fork, or replay mode")
+    if args.strict_batch and mode != "experiment":
+        ap.error("--strict-batch requires --experiment without competing command modes")
     # This command is a read-only persisted-evidence boundary. Dispatch it
     # before logging setup so the default invocation produces no log or SQLite
     # sidecar artifacts; explicit --output remains its only filesystem output.

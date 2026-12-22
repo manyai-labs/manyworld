@@ -11,6 +11,7 @@ Guarantees:
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any, Callable, Sequence
 
 from communications.policy import CommunicationPolicy, MessageField, Principal
@@ -25,7 +26,23 @@ _REDACTED_KEYS = frozenset({
     "api_key", "apikey", "secret", "token", "password", "auth", "authorization",
     "credential", "credentials", "private_key", "access_key", "openai_api_key",
     "anthropic_api_key", "base_url",
+    "db", "database", "db_path", "sqlite_path", "checkpoint_dir", "report_dir",
+    "data_dir", "storage_dir", "passport_db_path", "replay_source_path",
 })
+_REDACTED_PATH_SUFFIXES = ("_dir", "_path", "_file", "_root")
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _looks_like_private_path(value: str) -> bool:
+    s = value.strip()
+    if not s:
+        return False
+    if s.startswith(("/", "~/", "./", "../", "\\\\", "file://")):
+        return True
+    if _WINDOWS_DRIVE_RE.match(s):
+        return True
+    low = s.lower()
+    return low.endswith((".db", ".sqlite", ".sqlite3", ".pem", ".key"))
 
 
 def _redact_config(obj: Any) -> Any:
@@ -33,13 +50,19 @@ def _redact_config(obj: Any) -> Any:
         out: dict[str, Any] = {}
         for k, v in obj.items():
             lk = str(k).lower()
-            if lk in _REDACTED_KEYS or any(tok in lk for tok in ("secret", "token", "api_key", "password")):
+            if (
+                lk in _REDACTED_KEYS
+                or any(tok in lk for tok in ("secret", "token", "api_key", "password"))
+                or lk.endswith(_REDACTED_PATH_SUFFIXES)
+            ):
                 out[k] = "[REDACTED]"
             else:
                 out[k] = _redact_config(v)
         return out
     if isinstance(obj, list):
         return [_redact_config(x) for x in obj]
+    if isinstance(obj, str) and _looks_like_private_path(obj):
+        return "[REDACTED]"
     return obj
 
 
@@ -92,7 +115,7 @@ class ReadOnlySimQA:
         tick = committed if as_of_tick is None else min(max(0, int(as_of_tick)), committed)
         director = NarrativeDirector(str(self.db_path))
         try:
-            return director.daily_dossier(tick)
+            return director.daily_dossier(as_of_tick=tick)
         finally:
             if hasattr(director, "close"):
                 director.close()

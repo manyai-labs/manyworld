@@ -638,12 +638,12 @@ class ConstitutionalSandbox:
                 if raw is not None:
                     return int(raw)
         elif rule_key == "fiscal_policy.saez_ema_alpha":
-            gov = getattr(economy, "government", None) if economy is not None else None
+            gov = (getattr(economy, "gov", None) or getattr(economy, "government", None)) if economy is not None else None
             fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
             if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
                 return float(fp.cfg.get("saez_ema_alpha", 0.02))
         elif rule_key == "fiscal_policy.us_fed_scale_factor":
-            gov = getattr(economy, "government", None) if economy is not None else None
+            gov = (getattr(economy, "gov", None) or getattr(economy, "government", None)) if economy is not None else None
             fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
             if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
                 return float(fp.cfg.get("us_fed_scale_factor", 1.0))
@@ -1111,7 +1111,7 @@ class ConstitutionalSandbox:
         elif rule_key == "fiscal_policy.saez_ema_alpha":
             alpha = float(value)
             if economy is not None:
-                gov = getattr(economy, "government", None)
+                gov = getattr(economy, "gov", None) or getattr(economy, "government", None)
                 fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
                 if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
                     fp.cfg["saez_ema_alpha"] = alpha
@@ -1121,7 +1121,7 @@ class ConstitutionalSandbox:
         elif rule_key == "fiscal_policy.us_fed_scale_factor":
             scale = float(value)
             if economy is not None:
-                gov = getattr(economy, "government", None)
+                gov = getattr(economy, "gov", None) or getattr(economy, "government", None)
                 fp = getattr(gov, "fiscal_policy", None) if gov is not None else None
                 if fp is not None and isinstance(getattr(fp, "cfg", None), dict):
                     fp.cfg["us_fed_scale_factor"] = scale

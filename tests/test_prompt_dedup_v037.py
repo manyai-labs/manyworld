@@ -339,3 +339,42 @@ def test_gateway_live_release_feeds_adaptive_gate_metrics(tmp_path: Path):
         gw.close()
     finally:
         store.close()
+
+
+def test_prompt_dedup_preserves_inline_oracle_envelopes(tmp_path: Path):
+    from llm.gateway import Gateway, LLMRequest
+
+    db_path = tmp_path / "oracle_inline.db"
+    cfg = {
+        "engine_semantics_version": 30,
+        "llm": {
+            "default_route": {"provider": "mock", "model": "mock-1"},
+            "prompt_dedup": {"enabled": True, "min_chunk_length": 40},
+        },
+    }
+    store = Store(str(db_path))
+    store.init_run_meta("oracle-inline", 1, cfg)
+    gw = Gateway(store, cfg)
+    try:
+        long_sys = "O" * 120
+        long_usr = json.dumps({"tick": 1, "world": {"inflation": 0.02}, "pad": "P" * 100}, separators=(",", ":"))
+        for purpose in ("oracle_plan", "oracle"):
+            req = LLMRequest(tick=1, role="oracle", purpose=purpose, system=long_sys, user=long_usr)
+            asyncio.run(gw.complete(req))
+        cit_req = LLMRequest(tick=1, role="citizen", purpose="decision", system=long_sys, user=long_usr)
+        asyncio.run(gw.complete(cit_req))
+        store.commit()
+
+        oracle_rows = store.query("SELECT purpose, request_json FROM llm_calls WHERE role='oracle' ORDER BY id")
+        assert len(oracle_rows) == 2
+        for row in oracle_rows:
+            doc = json.loads(row["request_json"])
+            assert isinstance(doc["system"], str) and doc["system"] == long_sys
+            assert isinstance(doc["user"], str) and doc["user"] == long_usr
+            assert '"_ref"' not in row["request_json"]
+
+        cit_row = store.query_one("SELECT request_json FROM llm_calls WHERE role='citizen' LIMIT 1")
+        assert cit_row is not None and '"_ref"' in str(cit_row["request_json"])
+    finally:
+        gw.close()
+        store.close()

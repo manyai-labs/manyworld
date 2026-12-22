@@ -112,12 +112,22 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
     if strict_batch:
         from research.strict_batch import (
             acquire_batch_lock,
+            assert_code_identity_matches,
+            build_runtime_provenance,
             create_strict_plan,
             verify_completed_runs,
             verify_strict_plan,
         )
+        sb_cfg = ((spec.get("config") or {}).get("research") or {}).get("strict_batch") or {}
+        require_gates = bool(spec.get("require_gates", sb_cfg.get("require_gates", False)))
+        max_run_attempts = int(spec.get("max_run_attempts", sb_cfg.get("max_run_attempts", 1)))
         strict_spec = {**spec, "arms": arms}
-        strict_plan = create_strict_plan(data_dir, strict_spec)
+        strict_plan = create_strict_plan(
+            data_dir,
+            strict_spec,
+            max_run_attempts=max_run_attempts,
+            require_gates=require_gates,
+        )
         lock_ctx = acquire_batch_lock(data_dir, timeout_s=0.0)
     else:
         lock_ctx = nullcontext()
@@ -130,11 +140,14 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
     with lock_ctx:
         for seed in spec["seeds"]:
             seed_rows: list[dict] = []
+            measured_code_ids: set[str] = set()
             run_data_dir = data_dir
             if strict_batch:
                 run_data_dir = data_dir / "runs" / str(seed) / "attempt-1"
                 run_data_dir.mkdir(parents=True, exist_ok=True)
             for arm in arms:
+                if strict_batch and strict_plan is not None:
+                    measured_code_ids.add(assert_code_identity_matches(strict_plan.code_identity_sha256))
                 if not quiet:
                     print(f"[experiment {spec['name']}] seed {seed} · {arm} · {spec['ticks']} ticks")
                 try:
@@ -160,11 +173,19 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
                     r["execution_status"] == "completed" and r["eligibility"]["status"] == "eligible"
                     for r in seed_rows
                 ):
+                    checked_code_id = assert_code_identity_matches(strict_plan.code_identity_sha256)
+                    measured_code_ids.add(checked_code_id)
+                    if len(measured_code_ids) != 1:
+                        raise ValueError(f"executing checkout changed during seed {seed}")
+                    provenance = build_runtime_provenance(spec.get("config"))
                     publish_json(
                         data_dir / "runs" / str(seed) / "completed.json",
                         {
                             "attempt": "attempt-1",
-                            "code_identity_sha256": strict_plan.code_identity_sha256,
+                            "code_identity_sha256": checked_code_id,
+                            "llm_settings": provenance["llm_settings"],
+                            "execution_settings": provenance["execution_settings"],
+                            "runtime_fingerprint": provenance["runtime_fingerprint"],
                             "arms": {
                                 r["arm"]: {
                                     "run_id": r["run_id"],
@@ -176,6 +197,11 @@ def run_experiment(spec_path_or_dict, out_dir: str = "reports/out",
                             },
                         },
                     )
+        for result in results:
+            if result["eligibility"]["status"] == "eligible":
+                reasons = verify_attempt(result, expected_ticks=spec["ticks"])
+                if reasons:
+                    result["eligibility"] = {"status": "ineligible", "reasons": reasons}
         if strict_batch:
             verify_strict_plan(data_dir)
             strict_verified_attempts = [str(p) for p in verify_completed_runs(data_dir)]

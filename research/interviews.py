@@ -244,10 +244,17 @@ async def run_sidecar_interview(
                     parsed_score = None
                     provider = "mock"
                     cached_toks = 0
+                if parsed_score is not None:
+                    if isinstance(parsed_score, bool):
+                        parsed_score = None
+                    else:
+                        try:
+                            val = float(parsed_score)
+                            parsed_score = val if math.isfinite(val) else None
+                        except (TypeError, ValueError):
+                            parsed_score = None
                 if prompt.likert is not None and parsed_score is not None:
-                    val = float(parsed_score)
-                    if math.isfinite(val):
-                        likert_by_agent.setdefault(aid, {})[prompt.likert.item_id] = val
+                    likert_by_agent.setdefault(aid, {})[prompt.likert.item_id] = parsed_score
                 records.append({
                     "agent_id": aid,
                     "tick": tick,

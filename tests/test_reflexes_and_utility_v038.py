@@ -533,3 +533,35 @@ def test_life_plan_escalate_wake_and_action_template_reflex(tmp_path: Path):
         assert habits[0] == {"type": "buy_goods", "firm_id": 1, "qty": 1}
     finally:
         store.close()
+
+
+def test_v3_large_96_candidate_menu_with_utility_probes_fits_request_budget():
+    from llm.decisions import MAX_REQUEST_BYTES
+
+    ctx = {
+        "tick": 5,
+        "agent": {"id": 7, "age": 30, "occupation": "worker", "health": "healthy", "retired": False, "dependents": 1, "risk_tolerance": 0.5},
+        "state": {"checking_balance": 200_000, "debt": 0, "currency_code": "USD", "employed": False, "wage": 0},
+        "prices": [
+            {"firm_id": i, "price": 500 + i * 25, "inventory": 20, "currency_code": "USD", "product": f"artisan_bread_variety_{i}"}
+            for i in range(1, 6)
+        ],
+        "jobs": [
+            {"job_id": j, "wage": 2500 + j * 100, "currency_code": "USD", "title": f"senior_craftsman_role_{j}"}
+            for j in range(1, 6)
+        ],
+        "pending_job_ids": [],
+        "beliefs": {"sentiment": 0.5, "inflation_expectation": 0.02},
+        "memories": [f"Memory entry {k}: observed local market prices and wages." for k in range(6)],
+    }
+    pol = _make_policy(POLICY_VERSION_V3)
+    pol["engine_semantics_version"] = 30
+    pol["max_goods_offers"] = 5
+    pol["max_job_options"] = 5
+    pol["max_quantity"] = 8
+    pol["utility_probes"] = {"enabled": True, "default_model": "crra", "default_eta": 1.5}
+    menu = compile_candidates(ctx, 5, pol)
+    # 16 shopping choices (wait + 5 sellers x {1,2,8}) x 6 employment choices (none + 5 jobs) = 96 executable + escalate.
+    assert len(menu.candidates) == 97
+    assert len(menu.evaluation_json.encode("utf-8")) <= MAX_REQUEST_BYTES
+    assert menu.evaluation["state"]["utility_probe_model"]["utility_model"] == "crra"

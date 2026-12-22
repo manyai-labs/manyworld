@@ -157,6 +157,8 @@ EVENT_REFERENCE_COLUMNS = {
     ("comm_messages", "created_event_id"),
     ("comm_messages", "publication_event_id"),
     ("comm_threads", "root_event_id"),
+    ("call_auction_clears", "created_event_id"),
+    ("fiscal_tax_schedules", "created_event_id"),
 }
 EVENT_REFERENCE_KEYS = {
     "authority_event_id", "effect_event_id",
