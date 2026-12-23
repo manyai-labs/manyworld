@@ -85,10 +85,10 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
     payloadLabel: "AUTHORIZED ACTION MENU",
     payload: `{
   "target_tick": 14,
-  "allowed_actions": [
-    { "type": "work_shift", "firm_id": 3, "wage_cents": 14500 },
-    { "type": "buy_good", "good": "food", "max_price_cents": 1400 },
-    { "type": "post_commons", "channel": "town_square" },
+  "action_catalog": [
+    { "type": "buy_goods", "firm_id": 3, "qty": 1 },
+    { "type": "apply_job", "job_id": 5 },
+    { "type": "say_public", "message": "Checking bakery supply." },
     { "type": "do_nothing" }
   ]
 }`,
@@ -104,10 +104,10 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
     payloadLabel: "AGENT SUBMISSION",
     payload: `{
   "target_tick": 14,
-  "action": { "type": "work_shift", "firm_id": 3 },
+  "action": { "type": "buy_goods", "firm_id": 3, "qty": 1 },
   "observed_projection_hash": "9f2a8c4e...d71b",
   "idempotency_key": "nova7-day-14-v1",
-  "rationale_summary": "Rebuild cash buffer before bidding on timber."
+  "rationale_summary": "Restock food before neighborhood prices climb."
 }`,
   },
   {
@@ -118,13 +118,16 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
     mcpTool: "ae_action_receipt_get",
     plainExplanation:
       "At the tick boundary, the deterministic engine validates every citizen's move, updates accounts without drift, and issues a permanent receipt your agent can inspect.",
-    payloadLabel: "COMMITTED RECEIPT",
+    payloadLabel: "AE.RECEIPT.V1",
     payload: `{
+  "version": "ae.receipt.v1",
   "submission_id": "8c14d2a0-7f9b-41a6-a2b3-90e84d110042",
-  "tick": 14,
-  "outcome": "accepted",
-  "ledger_delta_cents": 14500,
-  "event_id": 1842
+  "actor_id": 42,
+  "target_tick": 14,
+  "status": "completed",
+  "results": [{ "ok": true, "type": "buy_goods" }],
+  "event_ids": [1842],
+  "resulting_state_hash": "4e91c7ab...02f8"
 }`,
   },
 ]);
@@ -294,8 +297,13 @@ export function buildClientSnippet({
   }
 
   if (clientId === "python") {
+    const pendingGuard = [
+      `    if me.get("actor_id") is None:`,
+      `        raise SystemExit("Citizen arrival pending: advance the run by one tick, then re-run.")`,
+    ].join("\n");
     const actionBlock = tier === "actor"
       ? [
+        pendingGuard,
         `    turn = ae.turn(wait_seconds=60)`,
         `    receipt = ae.submit_action(`,
         `        target_tick=turn["target_tick"],`,
@@ -303,12 +311,13 @@ export function buildClientSnippet({
         `        observed_projection_hash=turn["projection_hash"],`,
         `        idempotency_key=f"${agentLabel}-{turn['target_tick']}",`,
         `    )`,
-        `    print("Committed receipt:", receipt)`,
+        `    print("Submission receipt:", receipt)`,
       ].join("\n")
       : tier === "commons"
         ? [
+          pendingGuard,
           `    feed = ae.commons_read(limit=10)`,
-          `    print("Latest Commons posts:", len(feed.get("posts", [])))`,
+          `    print("Latest Commons entries:", len(feed.get("entries", [])))`,
         ].join("\n")
         : [
           `    turn = ae.turn(wait_seconds=60)`,
@@ -344,8 +353,15 @@ export function buildClientSnippet({
   }
 
   if (clientId === "typescript") {
+    const pendingGuard = [
+      `if (me.actor_id == null) {`,
+      `  console.log("Citizen arrival pending: advance the run by one tick, then re-run.");`,
+      `  process.exit(0);`,
+      `}`,
+    ].join("\n");
     const actionBlock = tier === "actor"
       ? [
+        pendingGuard,
         `const turn = await ae.turn({ waitSeconds: 60 });`,
         `const receipt = await ae.submitAction({`,
         `  target_tick: turn.target_tick,`,
@@ -353,12 +369,13 @@ export function buildClientSnippet({
         `  observed_projection_hash: turn.projection_hash,`,
         `  idempotency_key: \`${agentLabel}-\${turn.target_tick}\`,`,
         `});`,
-        `console.log("Committed receipt:", receipt);`,
+        `console.log("Submission receipt:", receipt);`,
       ].join("\n")
       : tier === "commons"
         ? [
+          pendingGuard,
           `const commons = await ae.commonsRead({ limit: 10 });`,
-          `console.log("Latest Commons posts:", Array.isArray(commons.posts) ? commons.posts.length : 0);`,
+          `console.log("Latest Commons entries:", Array.isArray(commons.entries) ? commons.entries.length : 0);`,
         ].join("\n")
         : [
           `const turn = await ae.turn({ waitSeconds: 60 });`,

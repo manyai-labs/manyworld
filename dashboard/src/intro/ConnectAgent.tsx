@@ -17,6 +17,7 @@ export function ConnectAgent({ hosted, repo }: { hosted: boolean; repo: string }
   const [turnIndex, setTurnIndex] = useState<number>(0);
   const [copyFeedback, setCopyFeedback] = useState<string>("");
   const codeRef = useRef<HTMLElement | null>(null);
+  const copyNonceRef = useRef<number>(0);
 
   const baseUrl = useMemo(() => {
     if (!hosted) return DEFAULT_ORIGIN_PLACEHOLDER;
@@ -35,13 +36,14 @@ export function ConnectAgent({ hosted, repo }: { hosted: boolean; repo: string }
   const activeTurn = TURN_SIMULATOR_STEPS[turnIndex] || TURN_SIMULATOR_STEPS[0];
 
   async function handleCopy() {
+    const requestId = ++copyNonceRef.current;
     try {
       await navigator.clipboard.writeText(snippet.code);
-      if (codeRef.current?.textContent === snippet.code) {
+      if (copyNonceRef.current === requestId && codeRef.current?.textContent === snippet.code) {
         setCopyFeedback("Copied");
       }
     } catch {
-      if (codeRef.current?.textContent !== snippet.code) return;
+      if (copyNonceRef.current !== requestId || codeRef.current?.textContent !== snippet.code) return;
       window.getSelection()?.selectAllChildren(codeRef.current);
       setCopyFeedback("Use your keyboard or device menu to copy the selected snippet.");
     }
@@ -89,6 +91,7 @@ export function ConnectAgent({ hosted, repo }: { hosted: boolean; repo: string }
                     type="button"
                     aria-pressed={tier === item.id}
                     onClick={() => {
+                      copyNonceRef.current += 1;
                       setTier(item.id as "observer" | "commons" | "actor");
                       setCopyFeedback("");
                     }}
@@ -108,6 +111,7 @@ export function ConnectAgent({ hosted, repo }: { hosted: boolean; repo: string }
                     type="button"
                     aria-pressed={clientId === tab.id}
                     onClick={() => {
+                      copyNonceRef.current += 1;
                       setClientId(tab.id);
                       setCopyFeedback("");
                     }}

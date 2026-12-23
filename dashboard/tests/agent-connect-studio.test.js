@@ -112,7 +112,7 @@ test("Welcome, ConnectAgent, and AgentConnectionsPanel integrate onboarding clea
   assert.match(panelSource, /founding-town-s30/);
 });
 
-test("SDK quickstarts match real Python and TypeScript client methods", () => {
+test("SDK quickstarts match real Python and TypeScript client methods, entries field, and pending arrival", () => {
   assert.match(pythonClientSource, /def identity\(/);
   assert.match(pythonClientSource, /def commons_read\(/);
   assert.match(tsClientSource, /identity\(\):/);
@@ -123,18 +123,46 @@ test("SDK quickstarts match real Python and TypeScript client methods", () => {
     assert.match(py.code, /ae\.identity\(\)/);
     assert.doesNotMatch(py.code, /ae\.me\(/);
     assert.doesNotMatch(py.code, /ae\.commons\(/);
+    assert.doesNotMatch(py.code, /Committed receipt/);
     if (tier === "commons") {
       assert.match(py.code, /ae\.commons_read\(limit=10\)/);
+      assert.match(py.code, /feed\.get\("entries"/);
+      assert.match(py.code, /me\.get\("actor_id"\) is None/);
+    }
+    if (tier === "actor") {
+      assert.match(py.code, /me\.get\("actor_id"\) is None/);
+      assert.match(py.code, /Submission receipt:/);
     }
 
     const ts = buildClientSnippet({ clientId: "typescript", baseUrl: "https://city.test", tier });
     assert.match(ts.code, /ae\.identity\(\)/);
     assert.doesNotMatch(ts.code, /ae\.me\(/);
     assert.doesNotMatch(ts.code, /ae\.commons\(/);
+    assert.doesNotMatch(ts.code, /Committed receipt/);
     if (tier === "commons") {
       assert.match(ts.code, /ae\.commonsRead\(\{ limit: 10 \}\)/);
+      assert.match(ts.code, /commons\.entries/);
+      assert.match(ts.code, /me\.actor_id == null/);
+    }
+    if (tier === "actor") {
+      assert.match(ts.code, /me\.actor_id == null/);
+      assert.match(ts.code, /Submission receipt:/);
     }
   }
+});
+
+test("turn walkthrough uses registry-valid actions and ae.receipt.v1 schema", () => {
+  const step2 = JSON.parse(TURN_SIMULATOR_STEPS[1].payload);
+  const step3 = JSON.parse(TURN_SIMULATOR_STEPS[2].payload);
+  const step4 = JSON.parse(TURN_SIMULATOR_STEPS[3].payload);
+  const actionTypes = step2.action_catalog.map(item => item.type);
+  assert.deepEqual(actionTypes, ["buy_goods", "apply_job", "say_public", "do_nothing"]);
+  assert.equal(step3.action.type, "buy_goods");
+  assert.equal(step4.version, "ae.receipt.v1");
+  assert.equal(step4.target_tick, 14);
+  assert.equal(step4.status, "completed");
+  assert.ok(Array.isArray(step4.results));
+  assert.ok(Array.isArray(step4.event_ids));
 });
 
 test("names with apostrophes or quotes produce safe slugs and shell-valid snippets", () => {

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { scopesForTier } from "../agentConnections.js";
 import {
   AGENT_TIERS,
@@ -28,10 +28,30 @@ export function AgentConnectStudio({
   defaultTier = "actor",
   displayName = "",
 }: AgentConnectStudioProps) {
-  const [tier, setTier] = useState<"observer" | "commons" | "actor">(defaultTier);
+  const tierLocked = Boolean(token);
+  const [selectedTier, setSelectedTier] = useState<"observer" | "commons" | "actor">(defaultTier);
   const [clientId, setClientId] = useState<string>("mcp");
-  const [copyStatus, setCopyStatus] = useState<string>("");
+  const [copyState, setCopyState] = useState<{ ok: boolean; message: string } | null>(null);
   const codeRef = useRef<HTMLElement | null>(null);
+  const copyNonceRef = useRef<number>(0);
+  const timerRef = useRef<number | null>(null);
+
+  const tier = tierLocked ? defaultTier : selectedTier;
+
+  const clearCopyFeedback = () => {
+    copyNonceRef.current += 1;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCopyState(null);
+  };
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+  }, []);
 
   const resolvedOrigin = baseUrl || runtimeOrigin();
   const activeTier = useMemo(() => tierInfo(tier), [tier]);
@@ -48,15 +68,30 @@ export function AgentConnectStudio({
   );
 
   async function handleCopy() {
+    const requestId = ++copyNonceRef.current;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     try {
       await navigator.clipboard.writeText(snippet.code);
-      setCopyStatus(`Copied ${snippet.title} snippet.`);
-      window.setTimeout(() => setCopyStatus(""), 2500);
+      if (copyNonceRef.current !== requestId) return;
+      setCopyState({ ok: true, message: `Copied ${snippet.title} snippet.` });
+      timerRef.current = window.setTimeout(() => {
+        if (copyNonceRef.current === requestId) {
+          setCopyState(null);
+          timerRef.current = null;
+        }
+      }, 2500);
     } catch {
+      if (copyNonceRef.current !== requestId) return;
       if (codeRef.current) {
         window.getSelection()?.selectAllChildren(codeRef.current);
       }
-      setCopyStatus("Clipboard access failed. The snippet is selected for manual copy.");
+      setCopyState({
+        ok: false,
+        message: "Clipboard access failed. The snippet is selected for manual copy.",
+      });
     }
   }
 
@@ -71,23 +106,33 @@ export function AgentConnectStudio({
       <div className="ae-connect-studio__card">
         <div className="ae-connect-studio__controls">
           <div>
-            <span className="ae-connect-studio__label">1. Citizen permission tier</span>
-            <div className="ae-connect-studio__group" role="group" aria-label="Agent permission tier">
-              {AGENT_TIERS.map(item => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="ae-connect-studio__btn"
-                  aria-pressed={tier === item.id}
-                  onClick={() => {
-                    setTier(item.id as "observer" | "commons" | "actor");
-                    setCopyStatus("");
-                  }}
-                >
-                  {item.label} · {item.badge}
-                </button>
-              ))}
-            </div>
+            <span className="ae-connect-studio__label">
+              {tierLocked ? "1. Credential permission tier (locked)" : "1. Citizen permission tier"}
+            </span>
+            {tierLocked ? (
+              <div className="ae-connect-studio__group">
+                <span className="ae-connect-studio__scope">
+                  {activeTier.label} · {activeTier.badge}
+                </span>
+              </div>
+            ) : (
+              <div className="ae-connect-studio__group" role="group" aria-label="Agent permission tier">
+                {AGENT_TIERS.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="ae-connect-studio__btn"
+                    aria-pressed={tier === item.id}
+                    onClick={() => {
+                      setSelectedTier(item.id as "observer" | "commons" | "actor");
+                      clearCopyFeedback();
+                    }}
+                  >
+                    {item.label} · {item.badge}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>
@@ -101,7 +146,7 @@ export function AgentConnectStudio({
                   aria-pressed={clientId === tab.id}
                   onClick={() => {
                     setClientId(tab.id);
-                    setCopyStatus("");
+                    clearCopyFeedback();
                   }}
                 >
                   {tab.label}
@@ -119,13 +164,13 @@ export function AgentConnectStudio({
               {snippet.authMode}
             </span>
             <button type="button" className="ae-connect-studio__copy" onClick={handleCopy}>
-              {copyStatus ? "Copied" : "Copy snippet"}
+              {copyState?.ok ? "Copied" : "Copy snippet"}
             </button>
           </div>
           <pre tabIndex={0} aria-label="Agent setup snippet"><code ref={codeRef}>{snippet.code}</code></pre>
-          {copyStatus && (
+          {copyState && (
             <div className="ae-connect-studio__copy-msg" role="status" aria-live="polite">
-              {copyStatus}
+              {copyState.message}
             </div>
           )}
         </div>

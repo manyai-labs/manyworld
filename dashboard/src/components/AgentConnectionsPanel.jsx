@@ -119,14 +119,14 @@ export function AgentConnectionsPanel({ session, run }) {
       <div className="eyebrow">One-time personal agent token · copy now</div>
       <code className="mt-2 block break-all rounded-lg bg-ink-950 p-3 text-xs text-gold-300">{credential.token}</code>
       <div className="mt-2 flex flex-wrap gap-2"><button className="button" onClick={copyCredential}>Copy token</button><button className="button" onClick={() => setCredential(null)}>I saved it</button></div>
-      <div className="mt-4">
+      {quickstartOpen && <div className="mt-4">
         <AgentConnectStudio
           key={`${credentialMeta.tier}-${credential.token.slice(-6)}`}
           token={credential.token}
           defaultTier={credentialMeta.tier}
           displayName={credentialMeta.displayName}
         />
-      </div>
+      </div>}
     </div>}
     <div className="grid gap-4 xl:grid-cols-[420px_1fr]">
       <Panel title="Connect an outside agent" eyebrow="Hermes · OpenClaw · custom MCP or REST">
