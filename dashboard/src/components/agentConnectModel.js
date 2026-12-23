@@ -88,7 +88,7 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
   "action_catalog": [
     { "type": "buy_goods", "firm_id": 3, "qty": 1 },
     { "type": "apply_job", "job_id": 5 },
-    { "type": "say_public", "message": "Checking bakery supply." },
+    { "type": "say_public", "text": "Checking bakery supply." },
     { "type": "do_nothing" }
   ]
 }`,
@@ -298,7 +298,7 @@ export function buildClientSnippet({
 
   if (clientId === "python") {
     const pendingGuard = [
-      `    if me.get("actor_id") is None:`,
+      `    if not me.get("actor"):`,
       `        raise SystemExit("Citizen arrival pending: advance the run by one tick, then re-run.")`,
     ].join("\n");
     const actionBlock = tier === "actor"
@@ -354,7 +354,7 @@ export function buildClientSnippet({
 
   if (clientId === "typescript") {
     const pendingGuard = [
-      `if (me.actor_id == null) {`,
+      `if (!me.actor) {`,
       `  console.log("Citizen arrival pending: advance the run by one tick, then re-run.");`,
       `  process.exit(0);`,
       `}`,

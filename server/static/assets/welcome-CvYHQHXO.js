@@ -1,1 +1,0 @@
-import{d as e,t,u as n}from"./Welcome-B0quMRUm.js";var r=e(),i=n();(0,r.createRoot)(document.getElementById(`root`)).render((0,i.jsx)(t,{}));

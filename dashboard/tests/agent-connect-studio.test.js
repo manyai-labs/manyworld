@@ -127,10 +127,10 @@ test("SDK quickstarts match real Python and TypeScript client methods, entries f
     if (tier === "commons") {
       assert.match(py.code, /ae\.commons_read\(limit=10\)/);
       assert.match(py.code, /feed\.get\("entries"/);
-      assert.match(py.code, /me\.get\("actor_id"\) is None/);
+      assert.match(py.code, /if not me\.get\("actor"\):/);
     }
     if (tier === "actor") {
-      assert.match(py.code, /me\.get\("actor_id"\) is None/);
+      assert.match(py.code, /if not me\.get\("actor"\):/);
       assert.match(py.code, /Submission receipt:/);
     }
 
@@ -142,10 +142,10 @@ test("SDK quickstarts match real Python and TypeScript client methods, entries f
     if (tier === "commons") {
       assert.match(ts.code, /ae\.commonsRead\(\{ limit: 10 \}\)/);
       assert.match(ts.code, /commons\.entries/);
-      assert.match(ts.code, /me\.actor_id == null/);
+      assert.match(ts.code, /if \(!me\.actor\)/);
     }
     if (tier === "actor") {
-      assert.match(ts.code, /me\.actor_id == null/);
+      assert.match(ts.code, /if \(!me\.actor\)/);
       assert.match(ts.code, /Submission receipt:/);
     }
   }
@@ -157,6 +157,8 @@ test("turn walkthrough uses registry-valid actions and ae.receipt.v1 schema", ()
   const step4 = JSON.parse(TURN_SIMULATOR_STEPS[3].payload);
   const actionTypes = step2.action_catalog.map(item => item.type);
   assert.deepEqual(actionTypes, ["buy_goods", "apply_job", "say_public", "do_nothing"]);
+  assert.equal(typeof step2.action_catalog[2].text, "string");
+  assert.equal("message" in step2.action_catalog[2], false);
   assert.equal(step3.action.type, "buy_goods");
   assert.equal(step4.version, "ae.receipt.v1");
   assert.equal(step4.target_tick, 14);
