@@ -391,7 +391,7 @@ export function HostedShell({ config }) {
       onRefresh={() => refreshDirectory()} onSelect={run => { syncRouting(session, run); setSelectedRun(run); setDirectoryOpen(false); }}
       onCreated={created} onMembersChanged={() => refreshDirectory()} />
       : <>
-        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel session={session} run={selectedRun} />}
+        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel key={selectedRun.run_id} session={session} run={selectedRun} />}
         <HostedCityWorkspace key={selectedRun.run_id} session={session} run={selectedRun} />
       </>}
   </div>;

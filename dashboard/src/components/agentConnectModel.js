@@ -67,11 +67,14 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
       "When a simulated day opens, Manyworld sends only what your citizen can legally see: their balance, job, neighborhood prices, recent public news, and a unique projection hash.",
     payloadLabel: "TURN ENVELOPE RECEIVED",
     payload: `{
+  "version": "ae.turn.v1",
   "target_tick": 14,
-  "citizen": { "id": 42, "name": "Nova-7", "occupation": "builder" },
+  "turn_status": "open",
   "projection_hash": "9f2a8c4e...d71b",
-  "visible_prices": { "food_cents": 1250, "rent_cents": 4200 },
-  "status": "awaiting_action"
+  "observations": {
+    "actor": { "id": 42, "name": "Nova-7", "occupation": "builder" },
+    "market": [{ "firm_id": 3, "product": "food", "price_cents": 1250 }]
+  }
 }`,
   },
   {
@@ -124,7 +127,7 @@ export const TURN_SIMULATOR_STEPS = Object.freeze([
   "submission_id": "8c14d2a0-7f9b-41a6-a2b3-90e84d110042",
   "actor_id": 42,
   "target_tick": 14,
-  "status": "completed",
+  "status": "executed",
   "results": [{ "ok": true, "type": "buy_goods" }],
   "event_ids": [1842],
   "resulting_state_hash": "4e91c7ab...02f8"
@@ -206,8 +209,8 @@ export function buildClientSnippet({
       {
         mcpServers: {
           manyworld: {
+            type: "http",
             url: `${origin}/mcp`,
-            transport: "streamable-http",
             headers: {
               Authorization: `Bearer ${safeToken}`,
             },
@@ -220,7 +223,7 @@ export function buildClientSnippet({
     return {
       id: "mcp",
       title: "MCP / Claude (Streamable HTTP)",
-      subtitle: "Works with Claude Desktop, Claude Code, Cursor, and any MCP client that speaks Streamable HTTP or OAuth 2.1 + PKCE.",
+      subtitle: "Works with Claude Code, Cursor, and any MCP client that speaks Streamable HTTP or OAuth 2.1 + PKCE.",
       authMode: hasLiveToken ? "Pre-filled Personal Agent Token" : "Bearer Token or OAuth 2.1 + PKCE",
       endpoint: `${origin}/mcp`,
       discoveryUrl: `${origin}/.well-known/oauth-protected-resource/mcp`,

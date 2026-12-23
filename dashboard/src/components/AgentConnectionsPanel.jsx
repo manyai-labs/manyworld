@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { hostedApi, hostedPost } from "../api.js";
 import { connectionActivity, createConnectionPayload, externalConnectionsAvailable, scopesForTier } from "../agentConnections.js";
 import { tenantApiPath } from "../hostedRouting.js";
@@ -24,6 +24,11 @@ export function AgentConnectionsPanel({ session, run }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const engineSemanticsVersion = Number(run.engine_semantics_version || 0);
   const connectionsEnabled = externalConnectionsAvailable(run);
 
@@ -50,14 +55,15 @@ export function AgentConnectionsPanel({ session, run }) {
       const result = await hostedPost(
         tenantApiPath("/agent-connections", session.tenant_id),
         createConnectionPayload(run.run_id, draft));
+      if (!mountedRef.current) return;
       setCredential(result.credential);
       setCredentialMeta({ tier: createdTier, displayName: createdName });
       setQuickstartOpen(true);
       setNotice("Connection created. Copy the credential now; it will not be shown again.");
       setDraft(freshDraft());
       await refresh();
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function credentials(connection, action) {
@@ -66,6 +72,7 @@ export function AgentConnectionsPanel({ session, run }) {
       const result = await hostedPost(
         tenantApiPath(`/agent-connections/${connection.id}/credentials`, session.tenant_id),
         { action });
+      if (!mountedRef.current) return;
       if (action === "rotate") {
         setCredential(result);
         setCredentialMeta({ tier: connection.tier || "actor", displayName: connection.display_name || "" });
@@ -75,8 +82,8 @@ export function AgentConnectionsPanel({ session, run }) {
         setCredential(null); setNotice("All active credentials were revoked.");
       }
       await refresh();
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function status(connection, nextStatus) {

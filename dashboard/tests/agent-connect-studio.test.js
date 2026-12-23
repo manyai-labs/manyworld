@@ -76,6 +76,8 @@ test("buildClientSnippet emits valid tier-scoped configs for all six clients", (
       }
       if (tab.id === "mcp") {
         const parsed = JSON.parse(snippet.code);
+        assert.equal(parsed.mcpServers.manyworld.type, "http");
+        assert.equal("transport" in parsed.mcpServers.manyworld, false);
         assert.equal(parsed.mcpServers.manyworld.url, "https://city.manyworld.test/mcp");
         assert.equal(
           parsed.mcpServers.manyworld.headers.Authorization,
@@ -151,10 +153,15 @@ test("SDK quickstarts match real Python and TypeScript client methods, entries f
   }
 });
 
-test("turn walkthrough uses registry-valid actions and ae.receipt.v1 schema", () => {
+test("turn walkthrough uses real ae.turn.v1 envelope, registry-valid actions, and ae.receipt.v1 schema", () => {
+  const step1 = JSON.parse(TURN_SIMULATOR_STEPS[0].payload);
   const step2 = JSON.parse(TURN_SIMULATOR_STEPS[1].payload);
   const step3 = JSON.parse(TURN_SIMULATOR_STEPS[2].payload);
   const step4 = JSON.parse(TURN_SIMULATOR_STEPS[3].payload);
+  assert.equal(step1.version, "ae.turn.v1");
+  assert.equal(step1.turn_status, "open");
+  assert.equal(step1.observations.actor.id, 42);
+  assert.ok(Array.isArray(step1.observations.market));
   const actionTypes = step2.action_catalog.map(item => item.type);
   assert.deepEqual(actionTypes, ["buy_goods", "apply_job", "say_public", "do_nothing"]);
   assert.equal(typeof step2.action_catalog[2].text, "string");
@@ -162,7 +169,7 @@ test("turn walkthrough uses registry-valid actions and ae.receipt.v1 schema", ()
   assert.equal(step3.action.type, "buy_goods");
   assert.equal(step4.version, "ae.receipt.v1");
   assert.equal(step4.target_tick, 14);
-  assert.equal(step4.status, "completed");
+  assert.equal(step4.status, "executed");
   assert.ok(Array.isArray(step4.results));
   assert.ok(Array.isArray(step4.event_ids));
 });
