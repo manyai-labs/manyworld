@@ -12,8 +12,18 @@ import {
   TURN_SIMULATOR_STEPS,
   buildClientSnippet,
   normalizeBaseUrl,
+  slugifyAgentPrefix,
   toolsForTier,
 } from "../src/components/agentConnectModel.js";
+
+const pythonClientSource = readFileSync(
+  new URL("../../clients/python/src/agent_economy/client.py", import.meta.url),
+  "utf8",
+);
+const tsClientSource = readFileSync(
+  new URL("../../clients/typescript/src/client.ts", import.meta.url),
+  "utf8",
+);
 
 const welcomeSource = readFileSync(
   new URL("../src/intro/Welcome.tsx", import.meta.url),
@@ -100,4 +110,45 @@ test("Welcome, ConnectAgent, and AgentConnectionsPanel integrate onboarding clea
   assert.match(connectSource, /DEFAULT_ORIGIN_PLACEHOLDER/);
   assert.match(panelSource, /<AgentConnectStudio\b/);
   assert.match(panelSource, /founding-town-s30/);
+});
+
+test("SDK quickstarts match real Python and TypeScript client methods", () => {
+  assert.match(pythonClientSource, /def identity\(/);
+  assert.match(pythonClientSource, /def commons_read\(/);
+  assert.match(tsClientSource, /identity\(\):/);
+  assert.match(tsClientSource, /commonsRead\(/);
+
+  for (const tier of ["observer", "commons", "actor"]) {
+    const py = buildClientSnippet({ clientId: "python", baseUrl: "https://city.test", tier });
+    assert.match(py.code, /ae\.identity\(\)/);
+    assert.doesNotMatch(py.code, /ae\.me\(/);
+    assert.doesNotMatch(py.code, /ae\.commons\(/);
+    if (tier === "commons") {
+      assert.match(py.code, /ae\.commons_read\(limit=10\)/);
+    }
+
+    const ts = buildClientSnippet({ clientId: "typescript", baseUrl: "https://city.test", tier });
+    assert.match(ts.code, /ae\.identity\(\)/);
+    assert.doesNotMatch(ts.code, /ae\.me\(/);
+    assert.doesNotMatch(ts.code, /ae\.commons\(/);
+    if (tier === "commons") {
+      assert.match(ts.code, /ae\.commonsRead\(\{ limit: 10 \}\)/);
+    }
+  }
+});
+
+test("names with apostrophes or quotes produce safe slugs and shell-valid snippets", () => {
+  assert.equal(slugifyAgentPrefix("O'Brien \"The Builder\" $100"), "o-brien-the-builder-100");
+  assert.equal(slugifyAgentPrefix("'''"), "my-citizen");
+
+  const curlSnippet = buildClientSnippet({
+    clientId: "curl",
+    baseUrl: "https://city.test",
+    token: "ae_pat_test'quote",
+    tier: "actor",
+    displayName: "O'Brien",
+  });
+  assert.ok(curlSnippet.code.includes("o-brien-tick-14-attempt-1"));
+  assert.doesNotMatch(curlSnippet.code, /O'Brien/);
+  assert.match(curlSnippet.code, /ae_pat_test'\\''quote/);
 });

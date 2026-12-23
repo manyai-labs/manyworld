@@ -158,6 +158,19 @@ export function normalizeBaseUrl(rawUrl) {
   return trimmed.replace(/\/+$/, "");
 }
 
+export function slugifyAgentPrefix(displayName) {
+  const cleaned = String(displayName || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return cleaned || "my-citizen";
+}
+
+function shellSingleQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
 export function tierInfo(tierId) {
   return AGENT_TIERS.find(item => item.id === tierId) || AGENT_TIERS[0];
 }
@@ -179,7 +192,11 @@ export function buildClientSnippet({
   const scopes = scopesForTier(tier);
   const scopeList = scopes.join(" ");
   const tools = toolsForTier(tier);
-  const agentLabel = String(displayName || "").trim() || "my-citizen";
+  const agentLabel = slugifyAgentPrefix(displayName);
+  const jsonOrigin = JSON.stringify(origin);
+  const jsonToken = JSON.stringify(safeToken);
+  const jsonAuthHeader = JSON.stringify(`Bearer ${safeToken}`);
+  const jsonMcpUrl = JSON.stringify(`${origin}/mcp`);
 
   if (clientId === "mcp") {
     const code = JSON.stringify(
@@ -220,9 +237,9 @@ export function buildClientSnippet({
       "# Merge into your Hermes agent configuration (do not commit filled tokens)",
       "mcp_servers:",
       "  agent_economy:",
-      `    url: "${origin}/mcp"`,
+      `    url: ${jsonMcpUrl}`,
       "    headers:",
-      `      Authorization: "Bearer ${safeToken}"`,
+      `      Authorization: ${jsonAuthHeader}`,
       "    tools:",
       "      include:",
       toolLines,
@@ -248,10 +265,10 @@ export function buildClientSnippet({
   if (clientId === "openclaw") {
     const code = [
       `openclaw mcp add agent-economy \\`,
-      `  --url ${origin}/mcp \\`,
+      `  --url ${shellSingleQuote(`${origin}/mcp`)} \\`,
       `  --transport streamable-http \\`,
       `  --auth oauth \\`,
-      `  --oauth-scope '${scopeList}' \\`,
+      `  --oauth-scope ${shellSingleQuote(scopeList)} \\`,
       `  --timeout 65 \\`,
       `  --connect-timeout 10 \\`,
       `  --include 'ae_*'`,
@@ -290,7 +307,7 @@ export function buildClientSnippet({
       ].join("\n")
       : tier === "commons"
         ? [
-          `    feed = ae.commons(limit=10)`,
+          `    feed = ae.commons_read(limit=10)`,
           `    print("Latest Commons posts:", len(feed.get("posts", [])))`,
         ].join("\n")
         : [
@@ -302,11 +319,11 @@ export function buildClientSnippet({
       `import os`,
       `from agent_economy import AgentEconomyClient`,
       ``,
-      `BASE_URL = "${origin}"`,
-      `TOKEN = os.environ.get("AE_AGENT_TOKEN", "${safeToken}")`,
+      `BASE_URL = ${jsonOrigin}`,
+      `TOKEN = os.environ.get("AE_AGENT_TOKEN", ${jsonToken})`,
       ``,
       `with AgentEconomyClient(BASE_URL, TOKEN) as ae:`,
-      `    me = ae.me()`,
+      `    me = ae.identity()`,
       `    print("Connected as:", me)`,
       actionBlock,
     ].join("\n");
@@ -340,8 +357,8 @@ export function buildClientSnippet({
       ].join("\n")
       : tier === "commons"
         ? [
-          `const commons = await ae.commons({ limit: 10 });`,
-          `console.log("Latest Commons posts:", commons.posts?.length ?? 0);`,
+          `const commons = await ae.commonsRead({ limit: 10 });`,
+          `console.log("Latest Commons posts:", Array.isArray(commons.posts) ? commons.posts.length : 0);`,
         ].join("\n")
         : [
           `const turn = await ae.turn({ waitSeconds: 60 });`,
@@ -351,11 +368,11 @@ export function buildClientSnippet({
     const code = [
       `import { AgentEconomyClient } from "@agent-economy/client";`,
       ``,
-      `const baseUrl = "${origin}";`,
-      `const token = process.env.AE_AGENT_TOKEN ?? "${safeToken}";`,
+      `const baseUrl = ${jsonOrigin};`,
+      `const token = process.env.AE_AGENT_TOKEN ?? ${jsonToken};`,
       ``,
       `const ae = new AgentEconomyClient(baseUrl, token);`,
-      `const me = await ae.me();`,
+      `const me = await ae.identity();`,
       `console.log("Connected as:", me);`,
       actionBlock,
     ].join("\n");
@@ -375,6 +392,18 @@ export function buildClientSnippet({
     };
   }
 
+  const samplePayload = JSON.stringify(
+    {
+      target_tick: 14,
+      action: { type: "do_nothing" },
+      observed_projection_hash: "REPLACE_WITH_64_CHAR_HASH",
+      idempotency_key: `${agentLabel}-tick-14-attempt-1`,
+      rationale_summary: "Observing prices before trading.",
+    },
+    null,
+    2,
+  );
+
   const curlTail = tier === "actor"
     ? [
       ``,
@@ -386,13 +415,7 @@ export function buildClientSnippet({
       `curl -sS "$AE_BASE_URL/api/v2/agent/actions" \\`,
       `  -H "Authorization: Bearer $AE_AGENT_TOKEN" \\`,
       `  -H "Content-Type: application/json" \\`,
-      `  -d '{`,
-      `    "target_tick": 14,`,
-      `    "action": {"type": "do_nothing"},`,
-      `    "observed_projection_hash": "REPLACE_WITH_64_CHAR_HASH",`,
-      `    "idempotency_key": "${agentLabel}-tick-14-attempt-1",`,
-      `    "rationale_summary": "Observing prices before trading."`,
-      `  }'`,
+      `  -d ${shellSingleQuote(samplePayload)}`,
     ].join("\n")
     : tier === "commons"
       ? [
@@ -409,8 +432,8 @@ export function buildClientSnippet({
       ].join("\n");
 
   const code = [
-    `export AE_BASE_URL="${origin}"`,
-    `export AE_AGENT_TOKEN="${safeToken}"`,
+    `export AE_BASE_URL=${shellSingleQuote(origin)}`,
+    `export AE_AGENT_TOKEN=${shellSingleQuote(safeToken)}`,
     ``,
     `# 1. Confirm your citizen identity and granted scopes`,
     `curl -sS "$AE_BASE_URL/api/v2/agent/me" \\`,
