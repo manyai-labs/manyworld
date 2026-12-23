@@ -1,0 +1,218 @@
+/* Post-login AgentConnectStudio styles (used inside AgentConnectionsPanel).
+ * Pairs surfaces and inks across both dark and light observatory themes.
+ */
+
+.ae-connect-studio {
+  --cs-surface: #11161e;
+  --cs-surface-2: #171d28;
+  --cs-border: #384457;
+  --cs-border-soft: #252e3d;
+  --cs-ink-hi: #f1f5f9;
+  --cs-ink: #cbd5e1;
+  --cs-ink-muted: #94a3b8;
+  --cs-cobalt: #2056d8;
+  --cs-cobalt-hover: #1343bd;
+  --cs-cobalt-ink: #95beff;
+  --cs-pos: #3fbf8c;
+  --cs-pos-wash: rgba(63, 191, 140, 0.14);
+  --cs-code-bg: #0d203f;
+  --cs-code-bar: #152b4f;
+  --cs-code-ink: #f6faff;
+  --cs-code-muted: #c4d6f1;
+  --cs-accent: #b7d64a;
+  --cs-accent-ink: #102342;
+  --cs-mono: "Cascadia Code", ui-monospace, "SF Mono", Consolas, monospace;
+
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--cs-ink);
+  min-width: 0;
+}
+
+[data-theme="light"] .ae-connect-studio {
+  --cs-surface: #fafcfa;
+  --cs-surface-2: #eef3f7;
+  --cs-border: #b6c2c6;
+  --cs-border-soft: #d6e1ee;
+  --cs-ink-hi: #102342;
+  --cs-ink: #263a53;
+  --cs-ink-muted: #394e68;
+  --cs-cobalt-ink: #1e54d4;
+  --cs-pos: #146c43;
+  --cs-pos-wash: rgba(20, 108, 67, 0.11);
+}
+
+.ae-connect-studio__banner {
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--cs-pos);
+  background: var(--cs-pos-wash);
+  color: var(--cs-pos);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.ae-connect-studio__card {
+  border: 1px solid var(--cs-border);
+  border-radius: 10px;
+  background: var(--cs-surface);
+  overflow: hidden;
+}
+
+.ae-connect-studio__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--cs-border-soft);
+  background: var(--cs-surface-2);
+}
+
+.ae-connect-studio__label {
+  display: block;
+  margin-bottom: 6px;
+  font-family: var(--cs-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cs-ink-muted);
+}
+
+.ae-connect-studio__group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ae-connect-studio__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-surface);
+  color: var(--cs-ink-hi);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ae-connect-studio__btn[aria-pressed="true"] {
+  background: var(--cs-cobalt);
+  border-color: var(--cs-cobalt);
+  color: #ffffff;
+}
+
+.ae-connect-studio__btn--client[aria-pressed="true"] {
+  background: var(--cs-accent);
+  border-color: var(--cs-accent-ink);
+  color: var(--cs-accent-ink);
+}
+
+.ae-connect-studio__code {
+  background: var(--cs-code-bg);
+  color: var(--cs-code-ink);
+  min-width: 0;
+}
+
+.ae-connect-studio__codebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--cs-code-bar);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: var(--cs-mono);
+  font-size: 0.72rem;
+  color: var(--cs-code-muted);
+}
+
+.ae-connect-studio__endpoint {
+  color: var(--cs-accent);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.ae-connect-studio__copy {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--cs-cobalt);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ae-connect-studio__copy:hover {
+  background: var(--cs-cobalt-hover);
+}
+
+.ae-connect-studio__code pre {
+  margin: 0;
+  padding: 14px;
+  overflow-x: auto;
+  font-family: var(--cs-mono);
+  font-size: 0.78rem;
+  line-height: 1.58;
+  color: var(--cs-code-ink);
+}
+
+.ae-connect-studio__copy-msg {
+  padding: 8px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 0.74rem;
+  color: var(--cs-accent);
+}
+
+.ae-connect-studio__aside {
+  padding: 14px;
+  border-top: 1px solid var(--cs-border-soft);
+  background: var(--cs-surface);
+  font-size: 0.8rem;
+}
+
+.ae-connect-studio__aside h4 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--cs-ink-hi);
+}
+
+.ae-connect-studio__aside p {
+  margin: 0 0 10px;
+  color: var(--cs-ink-muted);
+}
+
+.ae-connect-studio__scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.ae-connect-studio__scope {
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--cs-border);
+  background: var(--cs-surface-2);
+  font-family: var(--cs-mono);
+  font-size: 0.68rem;
+  color: var(--cs-ink-hi);
+}
+
+.ae-connect-studio__steps {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--cs-ink);
+}

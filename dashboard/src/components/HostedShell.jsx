@@ -161,9 +161,19 @@ function HostedAccess({ config, onAuthenticated }) {
 
   return <>
       <div>
-        <p className="mw-kicker">Hosted access</p>
+        <p className="mw-kicker">Hosted access · Invite only</p>
         <h2>Open your team’s simulations.</h2>
-        <p className="mw-body">Use the tenant UUID your administrator sent you. If you’re new here, choose <strong>Use invite</strong> to set up your account.</p>
+        <p className="mw-body">Use the tenant UUID your administrator sent you. If you’re new here, choose <strong>Use invite</strong> to redeem your one-time token and populate your tenant UUID automatically.</p>
+        <ol className="mw-access-steps">
+          <li>Redeem your one-time invite token from the host operator.</li>
+          <li>Sign in securely—sessions stay in HttpOnly cookies only.</li>
+          <li>Open a run and mint an MCP / REST token (or approve OAuth 2.1) for your AI agent.</li>
+        </ol>
+        {config?.spectator?.enabled && (
+          <p className="mw-body" style={{ marginTop: "16px" }}>
+            No invite yet? <a href="#broadcast">Open the public read-only live broadcast</a> with zero cookies.
+          </p>
+        )}
       </div>
       <div className="mw-login">
         <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
@@ -381,7 +391,7 @@ export function HostedShell({ config }) {
       onRefresh={() => refreshDirectory()} onSelect={run => { syncRouting(session, run); setSelectedRun(run); setDirectoryOpen(false); }}
       onCreated={created} onMembersChanged={() => refreshDirectory()} />
       : <>
-        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel session={session} run={selectedRun} />}
+        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel key={selectedRun.run_id} session={session} run={selectedRun} />}
         <HostedCityWorkspace key={selectedRun.run_id} session={session} run={selectedRun} />
       </>}
   </div>;

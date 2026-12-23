@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { hostedApi, hostedPost } from "../api.js";
 import { connectionActivity, createConnectionPayload, externalConnectionsAvailable, scopesForTier } from "../agentConnections.js";
 import { tenantApiPath } from "../hostedRouting.js";
+import { AgentConnectStudio } from "./AgentConnectStudio";
 import { Badge, Empty, Panel } from "./ui";
 
 const freshDraft = () => ({
@@ -17,10 +18,17 @@ export function AgentConnectionsPanel({ session, run }) {
   const [connections, setConnections] = useState([]);
   const [draft, setDraft] = useState(freshDraft);
   const [credential, setCredential] = useState(null);
+  const [credentialMeta, setCredentialMeta] = useState({ tier: "actor", displayName: "" });
+  const [quickstartOpen, setQuickstartOpen] = useState(false);
   const [quota, setQuota] = useState(100);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const engineSemanticsVersion = Number(run.engine_semantics_version || 0);
   const connectionsEnabled = externalConnectionsAvailable(run);
 
@@ -41,16 +49,21 @@ export function AgentConnectionsPanel({ session, run }) {
 
   async function create(event) {
     event.preventDefault(); setBusy(true); setError(""); setNotice(""); setCredential(null);
+    const createdTier = draft.tier;
+    const createdName = draft.displayName.trim();
     try {
       const result = await hostedPost(
         tenantApiPath("/agent-connections", session.tenant_id),
         createConnectionPayload(run.run_id, draft));
+      if (!mountedRef.current) return;
       setCredential(result.credential);
+      setCredentialMeta({ tier: createdTier, displayName: createdName });
+      setQuickstartOpen(true);
       setNotice("Connection created. Copy the credential now; it will not be shown again.");
       setDraft(freshDraft());
       await refresh();
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function credentials(connection, action) {
@@ -59,15 +72,18 @@ export function AgentConnectionsPanel({ session, run }) {
       const result = await hostedPost(
         tenantApiPath(`/agent-connections/${connection.id}/credentials`, session.tenant_id),
         { action });
+      if (!mountedRef.current) return;
       if (action === "rotate") {
         setCredential(result);
+        setCredentialMeta({ tier: connection.tier || "actor", displayName: connection.display_name || "" });
+        setQuickstartOpen(true);
         setNotice("Credential rotated. Copy the replacement now; the prior token is revoked.");
       } else {
         setCredential(null); setNotice("All active credentials were revoked.");
       }
       await refresh();
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function status(connection, nextStatus) {
@@ -109,7 +125,15 @@ export function AgentConnectionsPanel({ session, run }) {
     {credential?.token && <div className="mb-4 rounded-xl border border-gold-300/25 bg-gold-300/[.05] p-4">
       <div className="eyebrow">One-time personal agent token · copy now</div>
       <code className="mt-2 block break-all rounded-lg bg-ink-950 p-3 text-xs text-gold-300">{credential.token}</code>
-      <div className="mt-2 flex gap-2"><button className="button" onClick={copyCredential}>Copy token</button><button className="button" onClick={() => setCredential(null)}>I saved it</button></div>
+      <div className="mt-2 flex flex-wrap gap-2"><button className="button" onClick={copyCredential}>Copy token</button><button className="button" onClick={() => setCredential(null)}>I saved it</button></div>
+      {quickstartOpen && <div className="mt-4">
+        <AgentConnectStudio
+          key={`${credentialMeta.tier}-${credential.token.slice(-6)}`}
+          token={credential.token}
+          defaultTier={credentialMeta.tier}
+          displayName={credentialMeta.displayName}
+        />
+      </div>}
     </div>}
     <div className="grid gap-4 xl:grid-cols-[420px_1fr]">
       <Panel title="Connect an outside agent" eyebrow="Hermes · OpenClaw · custom MCP or REST">
@@ -123,14 +147,28 @@ export function AgentConnectionsPanel({ session, run }) {
           <button className="button button-primary w-full" disabled={busy}>Create dedicated connection</button>
           <p className="text-[11px] leading-relaxed text-slate-600">Commons and actor tiers create a new citizen at the next deterministic arrival boundary. They never take over an existing citizen.</p>
         </form> : <div className="p-4 text-xs leading-relaxed text-slate-500" role="status">
-          {engineSemanticsVersion < 9 ? <>External agent connections require engine semantics 9 or newer. Create or select a run using the <code>world-os-external</code> profile; this run remains unchanged on semantics {engineSemanticsVersion || "unknown"}.</> : <>The external gateway is disabled for this run. Create or select a run using the <code>world-os-external</code> profile.</>}
+          {engineSemanticsVersion < 9 ? <>External agent connections require engine semantics 9 or newer. Create or select a run using <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>; this run remains unchanged on semantics {engineSemanticsVersion || "unknown"}.</> : <>The external gateway is disabled for this run. Create or select a run using <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>.</>}
         </div>}
         {session.role === "admin" && <form className="border-t border-mint-300/10 p-4" onSubmit={saveQuota}>
           <label className="block text-xs text-slate-500">Maximum connections per run<input className="field mt-1" type="number" min="0" max="10000" value={quota} onChange={event => setQuota(event.target.value)} /></label>
           <button className="button mt-2 w-full" disabled={busy}>Save tenant quota</button>
         </form>}
       </Panel>
-      <Panel title={`Connections · ${connections.length}`} eyebrow={`Run ${run.display_name}`} action={<button className="button !min-h-8" disabled={busy} onClick={refresh}>Refresh</button>}>
+      <Panel
+        title={`Connections · ${connections.length}`}
+        eyebrow={`Run ${run.display_name}`}
+        action={<div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="button !min-h-8"
+            aria-expanded={quickstartOpen}
+            onClick={() => setQuickstartOpen(open => !open)}
+          >
+            {quickstartOpen ? "Hide setup guide" : "Connection guide"}
+          </button>
+          <button className="button !min-h-8" disabled={busy} onClick={refresh}>Refresh</button>
+        </div>}
+      >
         {connections.length ? <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>Agent</th><th>Tier and scopes</th><th>Actor</th><th>Last seen / lease</th><th>Controls</th></tr></thead><tbody>{connections.map(connection => <tr key={connection.id}>
           <td><strong>{connection.display_name}</strong><br /><code className="text-[10px]">{connection.id}</code></td>
           <td><Badge tone={connection.tier === "actor" ? "good" : "neutral"}>{connection.tier}</Badge><div className="mt-1 text-[10px] text-slate-600">{(connection.scopes || []).join(", ")}</div></td>
@@ -138,6 +176,9 @@ export function AgentConnectionsPanel({ session, run }) {
           <td className="text-[10px] text-slate-500">{connection.last_seen_at || "Never"}<br />{connection.lease_expires_at ? `lease ${connection.lease_expires_at}` : "no active lease"}</td>
           <td><div className="flex flex-wrap gap-1"><button className="button !min-h-8" disabled={busy || connection.status === "revoked"} onClick={() => credentials(connection, "rotate")}>Rotate</button><button className="button !min-h-8" disabled={busy || connection.status === "revoked"} onClick={() => credentials(connection, "revoke")}>Revoke token</button>{session.role === "admin" && connection.status !== "revoked" && <button className="button !min-h-8" disabled={busy} onClick={() => status(connection, connection.status === "suspended" ? "active" : "suspended")}>{connection.status === "suspended" ? "Resume" : "Suspend"}</button>}</div></td>
         </tr>)}</tbody></table></div> : <Empty>No external agents are attached to this run.</Empty>}
+        {quickstartOpen && !credential?.token && <div className="border-t border-mint-300/10 p-4">
+          <AgentConnectStudio defaultTier={draft.tier} displayName={draft.displayName} />
+        </div>}
       </Panel>
     </div>
   </section>;
