@@ -115,7 +115,7 @@ test("when the browser blocks copying, the setup commands are selected for manua
   await page.goto("/welcome.html#start");
   await page.getByRole("button", { name: "Copy commands" }).click();
   await expect(page.getByRole("status")).toContainText("copy");
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(await page.locator("pre").textContent());
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(await page.locator("#start pre").textContent());
 });
 
 test("hosted access retains invitation and validation without a spectator", async ({ page }) => {
@@ -164,4 +164,33 @@ test("the broadcast is optional and keeps its public, cookie-free boundary", asy
   await page.goBack();
   await page.getByRole("link", { name: "Back to Manyworld" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
+});
+
+test("connect agent studio switches tiers, runtimes, turn walkthrough, and fills live hosted origin", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/welcome.html#connect");
+  const section = page.locator("#connect");
+
+  // Standalone tour uses placeholder origin (never leaks static hosting origin as /mcp)
+  await expect(section.locator(".mw-connect-grid pre")).toContainText("https://your-manyworld-host.example/mcp");
+
+  // Switching tier to Observer and client to Hermes restricts granted tools
+  await section.getByRole("group", { name: "Agent permission tier" }).getByRole("button", { name: "Observer" }).click();
+  await section.getByRole("group", { name: "AI agent client" }).getByRole("button", { name: "Hermes" }).click();
+  await expect(section.locator(".mw-connect-grid pre")).toContainText("ae_world_observe");
+  await expect(section.locator(".mw-connect-grid pre")).not.toContainText("ae_action_submit");
+
+  await section.getByRole("button", { name: "Copy agent configuration" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain("mcp_servers:");
+
+  // Interactive 4-step turn walkthrough advances cleanly
+  await expect(section.locator(".mw-turn-body")).toContainText("GET /api/v2/agent/turn?wait_seconds=60");
+  await section.getByRole("button", { name: /Next step/ }).click();
+  await expect(section.locator(".mw-turn-body")).toContainText("ae_actions_list");
+
+  // Hosted mode auto-fills the live host origin and surfaces hero live broadcast CTA when enabled
+  await hosted(page, true);
+  await page.goto("/");
+  await expect(page.getByRole("link", { name: /Open live broadcast/ })).toBeVisible();
+  await expect(page.locator("#connect .mw-connect-grid pre")).toContainText("http://127.0.0.1:4174/mcp");
 });

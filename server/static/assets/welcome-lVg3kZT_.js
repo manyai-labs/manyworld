@@ -1,0 +1,1 @@
+import{d as e,t,u as n}from"./Welcome-Cn1DBsfR.js";var r=e(),i=n();(0,r.createRoot)(document.getElementById(`root`)).render((0,i.jsx)(t,{}));

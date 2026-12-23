@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BankExample } from "./BankExample";
+import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
 import { Icon } from "./Icon";
 import { Quickstart } from "./Quickstart";
@@ -56,7 +57,7 @@ function Navigation({ hosted, broadcast }: { hosted: boolean; broadcast: boolean
         <a href="#how">How it works</a>
         {broadcast ? <a href="#broadcast">Watch broadcast</a> : <a href="#inside">Inside the app</a>}
         {hosted && <a href="#start">Run locally</a>}
-        <a href={repo + "/blob/main/clients/README.md"}>Connect an agent <Icon name="external" size={14} /></a>
+        <a href="#connect">Connect an agent</a>
         <a href={handbook}>Docs <Icon name="external" size={14} /></a>
       </nav>
       <div className="mw-header-actions">
@@ -78,7 +79,7 @@ function Navigation({ hosted, broadcast }: { hosted: boolean; broadcast: boolean
   </header>;
 }
 
-function Hero({ night, setNight }: { night: boolean; setNight: (value: boolean) => void }) {
+function Hero({ night, setNight, broadcast }: { night: boolean; setNight: (value: boolean) => void; broadcast: boolean }) {
   const [selected, setSelected] = useState<number | null>(null);
   const profile = selected === null ? null : residents[selected];
   const heading = useRef<HTMLHeadingElement>(null);
@@ -120,6 +121,11 @@ function Hero({ night, setNight }: { night: boolean; setNight: (value: boolean) 
               <path d="m8 6 6 4-6 4z" fill="currentColor"/>
             </svg>Test a rumor
           </a>
+          {broadcast && (
+            <a href="#broadcast" className="mw-btn mw-secondary">
+              Open live broadcast <Icon name="arrow" size={16} />
+            </a>
+          )}
         </div>
       </div>
     </div>
@@ -162,9 +168,10 @@ export function Welcome({ access, broadcast = false }: { access?: ReactNode; bro
     <a className="mw-skip" href="#how">Skip to interactive example</a>
     <Navigation hosted={Boolean(access)} broadcast={broadcast} />
     <main>
-      <Hero night={night} setNight={setNight} />
+      <Hero night={night} setNight={setNight} broadcast={broadcast} />
       <BankExample />
       <DashboardTour />
+      <ConnectAgent hosted={Boolean(access)} repo={repo} />
       <Quickstart repo={repo} />
       {access && <section id="access" className="mw-wrap mw-access" aria-label="Sign in or use an invite" tabIndex={-1}>
         {access}

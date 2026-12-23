@@ -181,6 +181,9 @@ test("agent owner dashboard manages connections, returns to runs, and logs out",
   await page.getByRole("button", { name: "Create dedicated connection" }).click();
 
   await expect(page.getByText("ae_pat_created_once", { exact: true })).toBeVisible();
+  await expect(page.locator(".ae-connect-studio pre")).toContainText("ae_pat_created_once");
+  await page.locator(".ae-connect-studio").getByRole("button", { name: "Hermes" }).click();
+  await expect(page.locator(".ae-connect-studio pre")).toContainText("mcp_servers:");
   await page.getByRole("button", { name: "Copy token" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Credential copied." })).toHaveText("Credential copied.");
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("ae_pat_created_once");
