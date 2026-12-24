@@ -1,0 +1,457 @@
+/* Public Read-Only Live City Spectator Shell
+ * Strictly pairs surface and text tokens from design/tokens.css so BOTH
+ * Day (data-theme="light") and Night (data-theme="dark") clear WCAG AA contrast
+ * on desktop and mobile widths without horizontal overflow.
+ */
+
+.plc-shell {
+  --plc-accent-bg: #2457d6;
+  --plc-accent-ink: #ffffff;
+  background: var(--ae-surface-1);
+  color: var(--ae-text);
+  border: 1px solid var(--ae-border-soft);
+  border-radius: 12px;
+  padding: 18px;
+  display: grid;
+  gap: 16px;
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.plc-shell[data-theme="light"] {
+  --plc-accent-bg: #1a56c4;
+  --plc-accent-ink: #ffffff;
+}
+
+.plc-shell--broadcast {
+  border-radius: 8px;
+  padding: 14px 16px;
+}
+
+.plc-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.plc-header-main {
+  min-width: 0;
+  flex: 1 1 360px;
+}
+
+.plc-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.plc-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ae-pos);
+  flex-shrink: 0;
+}
+
+.plc-kicker {
+  font-family: var(--ae-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ae-text-2);
+}
+
+.plc-title {
+  margin: 8px 0 0;
+  font-size: clamp(1.35rem, 2.3vw, 1.85rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--ae-text-hi);
+}
+
+.plc-lead {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ae-text-2);
+  max-width: 68ch;
+}
+
+.plc-broadcast-head {
+  margin-top: 6px;
+}
+
+.plc-subtitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  color: var(--ae-text-hi);
+}
+
+.plc-sublead {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--ae-text-2);
+}
+
+.plc-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plc-theme-switch {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.plc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--ae-border-soft);
+  background: var(--ae-surface-2);
+  color: var(--ae-text-hi);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plc-btn:hover:not(:disabled) {
+  border-color: var(--ae-accent);
+  color: var(--ae-accent);
+}
+
+.plc-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.plc-btn[aria-pressed="true"],
+.plc-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--plc-accent-bg);
+  border-color: var(--plc-accent-bg);
+  color: var(--plc-accent-ink);
+}
+
+.plc-btn--primary,
+.plc-btn--primary:hover:not(:disabled) {
+  background: var(--plc-accent-bg);
+  border-color: var(--plc-accent-bg);
+  color: var(--plc-accent-ink);
+}
+
+.plc-btn--primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.plc-btn--compact {
+  min-height: 28px;
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+.plc-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--ae-border-soft);
+  background: var(--ae-surface-2);
+  color: var(--ae-text-2);
+  font-family: var(--ae-font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.plc-pill--pos {
+  border-color: var(--ae-pos);
+  color: var(--ae-pos);
+}
+
+.plc-pill--accent {
+  border-color: var(--ae-accent);
+  color: var(--ae-accent);
+}
+
+.plc-notice {
+  padding: 14px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--ae-divider);
+  background: var(--ae-surface-2);
+  color: var(--ae-text-2);
+  font-size: 13px;
+}
+
+.plc-notice a {
+  color: var(--ae-accent);
+  font-weight: 600;
+}
+
+.plc-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 2.05fr) minmax(280px, 0.95fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.plc-map-column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 520px;
+}
+
+.plc-map-column .lc-map-panel {
+  flex: 1 1 auto;
+  min-height: 520px;
+  border: 1px solid var(--ae-border-soft);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--ae-surface-1);
+}
+
+.plc-map-column .lc-map-wrap {
+  min-height: 410px;
+}
+
+.plc-side {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.plc-card {
+  background: var(--ae-surface-2);
+  border: 1px solid var(--ae-divider);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.plc-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plc-card-eyebrow {
+  margin: 0;
+  font-family: var(--ae-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ae-text-3);
+}
+
+.plc-card-title {
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ae-text-hi);
+}
+
+.plc-roster,
+.plc-conv-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.plc-roster-btn,
+.plc-conv-btn {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--ae-divider);
+  background: var(--ae-surface-1);
+  color: var(--ae-text);
+  border-radius: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+
+.plc-conv-btn {
+  gap: 4px;
+}
+
+.plc-roster-btn:hover,
+.plc-conv-btn:hover,
+.plc-roster-btn[aria-pressed="true"],
+.plc-conv-btn[aria-pressed="true"] {
+  border-color: var(--ae-accent);
+  background: var(--ae-wash-accent);
+}
+
+.plc-roster-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.plc-roster-main strong {
+  font-size: 12.5px;
+  color: var(--ae-text-hi);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.plc-roster-meta {
+  font-size: 11.5px;
+  color: var(--ae-text-2);
+}
+
+.plc-roster-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.plc-locate-cue {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ae-accent);
+}
+
+.plc-conv-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ae-text-hi);
+}
+
+.plc-conv-tick {
+  font-family: var(--ae-font-mono);
+  font-size: 10.5px;
+  color: var(--ae-text-3);
+  flex-shrink: 0;
+}
+
+.plc-conv-excerpt {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ae-text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.plc-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plc-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.plc-facts dt {
+  font-family: var(--ae-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ae-text-3);
+}
+
+.plc-facts dd {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ae-text-hi);
+}
+
+.plc-quote {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--ae-accent);
+  background: var(--ae-surface-1);
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ae-text);
+}
+
+.plc-quote footer {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--ae-text-3);
+}
+
+.plc-privacy-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ae-text-3);
+}
+
+@media (max-width: 980px) {
+  .plc-stage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plc-map-column,
+  .plc-map-column .lc-map-panel {
+    min-height: 440px;
+  }
+
+  .plc-map-column .lc-map-wrap {
+    min-height: 340px;
+  }
+}
+
+@media (max-width: 640px) {
+  .plc-shell {
+    padding: 12px;
+  }
+
+  .plc-map-column,
+  .plc-map-column .lc-map-panel {
+    min-height: 380px;
+  }
+
+  .plc-map-column .lc-map-wrap {
+    min-height: 290px;
+  }
+
+  .plc-roster-btn {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .plc-roster-tags {
+    justify-content: flex-start;
+  }
+}

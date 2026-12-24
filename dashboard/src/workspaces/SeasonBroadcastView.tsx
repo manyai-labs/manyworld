@@ -4,6 +4,7 @@ import { useParams } from "react-router";
 import { projectionApi } from "../app/api";
 import { projectionScopeParams, useObserverViewState } from "../app/observerViewState";
 import { apiRouting } from "../hostedRouting.js";
+import { PublicLiveCity } from "../components/PublicLiveCity";
 import {
   bankStressTone,
   buildDossierHtmlHref,
@@ -22,6 +23,7 @@ import "./season-broadcast.css";
 export type PublicSpectatorConfig = {
   broadcastPath: string;
   dossierHtmlPath: string;
+  worldProxyPrefix?: string | null;
   seasonTitle?: string;
 };
 
@@ -291,6 +293,15 @@ export function SeasonBroadcastView({
           </button>
         </div>
       </header>
+
+      {publicSpectator?.worldProxyPrefix && (
+        <PublicLiveCity
+          worldProxyPrefix={publicSpectator.worldProxyPrefix}
+          seasonTitle={publicSpectator.seasonTitle || season?.title}
+          variant="broadcast"
+          theme="dark"
+        />
+      )}
 
       {query.isPending && (
         <p role="status" className="season-broadcast__notice">

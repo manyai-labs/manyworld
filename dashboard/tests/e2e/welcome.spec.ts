@@ -194,3 +194,121 @@ test("connect agent studio switches tiers, runtimes, turn walkthrough, and fills
   await expect(page.getByRole("link", { name: /Open live broadcast/ })).toBeVisible();
   await expect(page.locator("#connect .mw-connect-grid pre")).toContainText("http://127.0.0.1:4174/mcp");
 });
+
+test("hosted landing and broadcast render the live read-only city map with zero cookies", async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: "test_session", value: "secret-cookie", url: baseURL! }]);
+  const spectatorCookies: string[] = [];
+
+  await page.route("**/api/v2/mode", route => route.fulfill({
+    json: {
+      hosted: true,
+      mode: "hosted",
+      api_base: "/api/v2",
+      csrf_cookie_name: "__Host-ae_csrf",
+      csrf_header_name: "X-AE-CSRF",
+      profiles: ["founding-town-s30"],
+      spectator: {
+        enabled: true,
+        broadcast_path: "/api/v2/public/season",
+        dossier_html_path: "/api/v2/public/season/dossier.html",
+        world_proxy_prefix: "/api/v2/public/season/world",
+        season_title: "Manyworld · Foundersburg Season 1",
+      },
+    },
+  }));
+
+  await page.route("**/api/v2/public/season/world/v2/civilization/overview", async route => {
+    spectatorCookies.push((await route.request().headerValue("cookie")) ?? "");
+    await route.fulfill({
+      json: {
+        meta: { tick: 18, status: "paused", semantics_version: 30, living_citizens: 110, cities_count: 1, firms_count: 12 },
+        cities: [{
+          id: 1, region_key: "foundersburg", name: "Foundersburg", currency_code: "NSD",
+          x: 0.3, y: 0.45, population: 110, firms_count: 12, hospitals_count: 1,
+          universities_count: 0, buildings_count: 2, parcels_total: 12, parcels_occupied: 2, max_ring: 1,
+        }],
+        corridors: [],
+        buildings: [
+          {
+            id: "place:1", project_id: null, place_id: 1, parcel_id: null, region_id: 1,
+            building_type: "residential_district", name: "Foundersburg Residential District 1",
+            firm_id: null, firm_name: null, status: "active", zone_key: "residential", ring: 0, slot_index: 0, x: 0.28, y: 0.44,
+          },
+          {
+            id: "place:2", project_id: null, place_id: 2, parcel_id: null, region_id: 1,
+            building_type: "firm", name: "Food Co 1", firm_id: 1, firm_name: "Food Co 1",
+            firm_status: "listed", status: "active", zone_key: "commercial", ring: 0, slot_index: 1, x: 0.31, y: 0.46,
+          },
+        ],
+        citizens: [
+          {
+            id: 105, name: "Aria Vance (DeepSeek V4.1)", occupation: "urban_planner", role: "citizen",
+            age: 42, health: "healthy", alive: true, region_id: 1, city_name: "Foundersburg",
+            model_tier: "premium", employer_name: null, degrees: [], is_legislator: true, is_external: true,
+            current_place_id: 2, activity_state: "civic_session",
+          },
+        ],
+        active_conversations: [
+          {
+            id: "conv:1", source: "conversation", tick: 18, topic: "housing", visibility: "public",
+            participants: [{ id: 105, name: "Aria Vance (DeepSeek V4.1)", tier: "premium", occupation: "urban_planner" }],
+            turns: [{ id: 1, agent_id: 105, name: "Aria Vance (DeepSeek V4.1)", tier: "premium", occupation: "urban_planner", text: "Expanding transit and housing.", excerpt: "Expanding transit and housing.", tick: 18, seq: 1 }],
+            excerpt: "Expanding transit and housing.",
+          },
+        ],
+      },
+    });
+  });
+
+  await page.route("**/api/v2/public/season/world/v2/civilization/pulse", async route => {
+    spectatorCookies.push((await route.request().headerValue("cookie")) ?? "");
+    await route.fulfill({
+      json: {
+        tick: 18,
+        legislators: [{ id: 10, agent_id: 105, name: "Aria Vance (DeepSeek V4.1)", chamber: "house", seat_number: 6, party_name: "Civic Coalition", term_start_tick: 18 }],
+        communications: [],
+        articles: [],
+      },
+    });
+  });
+
+  await page.route("**/api/v2/public/season", async route => {
+    spectatorCookies.push((await route.request().headerValue("cookie")) ?? "");
+    await route.fulfill({
+      json: {
+        data: {
+          season: { title: "Manyworld · Foundersburg Season 1", tick: 18, ledger_reconciled: true, unsealing_enabled: false, sealed_private_total: 0, unsealed_total: 0 },
+          macro_weather: { population_alive: 110, firms_active: 12, firms_bankrupt: 0, recent_ledger_volume_cents: 500000, banks: [] },
+          dossier: { stories: [] },
+          leaderboard: [],
+          citizen_standings: [],
+          press_dispatches: [],
+        },
+      },
+    });
+  });
+
+  await page.goto("/");
+  const liveCity = page.locator("#live-city");
+  await expect(liveCity).toBeVisible();
+  await expect(liveCity.getByText("Foundersburg", { exact: false }).first()).toBeVisible();
+  // Clicking a connected AI citizen in the roster opens the read-only public profile with legislator badge
+  const ariaRosterBtn = liveCity.locator(".plc-roster").getByRole("button", { name: /Aria Vance \(DeepSeek V4\.1\)/ });
+  await expect(ariaRosterBtn).toBeVisible();
+  await ariaRosterBtn.click();
+  await expect(liveCity.getByText("House Seat 6")).toBeVisible();
+  await expect(liveCity.getByText(/Strictly public spectator data/)).toBeVisible();
+
+  // Toggling Night lighting syncs data-theme on the live city container
+  await page.getByRole("button", { name: "Night" }).click();
+  await expect(liveCity.locator(".plc-shell")).toHaveAttribute("data-theme", "dark");
+
+  // Navigating to #broadcast also renders the live interactive city map above season stats
+  await page.getByRole("link", { name: "Watch broadcast" }).click();
+  await expect(page.getByText("Interactive Live City Map · Foundersburg")).toBeVisible();
+  await expect(page.locator("#season-broadcast .lc-map-svg")).toBeVisible();
+
+  // Every public spectator fetch must omit cookies
+  expect(spectatorCookies.length).toBeGreaterThanOrEqual(3);
+  expect(new Set(spectatorCookies)).toEqual(new Set([""]));
+});
