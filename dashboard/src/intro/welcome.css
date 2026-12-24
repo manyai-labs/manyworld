@@ -629,6 +629,31 @@
   .mw-scene { height: 310px; }
   .mw-marker:first-child { top: 70%; }
 }
+.mw-live-city {
+  padding-block: 56px 24px;
+}
+.mw-live-city-loading {
+  padding: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper-2, var(--paper));
+  color: var(--ink-2);
+  font-size: 14px;
+}
+.mw .plc-title {
+  margin: 8px 0 0;
+  font-size: clamp(24px, 2.6vw, 34px);
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+}
+.mw .plc-card-title {
+  margin: 3px 0 0;
+  font-size: 14px;
+  line-height: 1.25;
+}
+@media (max-width: 760px) {
+  .mw-live-city { padding-block: 34px 16px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   html:has(.mw) { scroll-behavior: smooth; }
   .mw-intro:has(.mw-back) > :is(h1, .mw-question, .mw-deck) { animation: mw-reveal .32s ease-out; }

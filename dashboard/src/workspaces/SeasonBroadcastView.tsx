@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { projectionApi } from "../app/api";
@@ -19,9 +19,14 @@ import {
 } from "./seasonBroadcastModel.js";
 import "./season-broadcast.css";
 
+const PublicLiveCity = lazy(() =>
+  import("../components/PublicLiveCity").then((mod) => ({ default: mod.PublicLiveCity })),
+);
+
 export type PublicSpectatorConfig = {
   broadcastPath: string;
   dossierHtmlPath: string;
+  worldProxyPrefix?: string | null;
   seasonTitle?: string;
 };
 
@@ -291,6 +296,17 @@ export function SeasonBroadcastView({
           </button>
         </div>
       </header>
+
+      {publicSpectator?.worldProxyPrefix && (
+        <Suspense fallback={<p role="status" className="season-broadcast__notice">Loading live city map…</p>}>
+          <PublicLiveCity
+            worldProxyPrefix={publicSpectator.worldProxyPrefix}
+            seasonTitle={publicSpectator.seasonTitle || season?.title}
+            variant="broadcast"
+            theme="dark"
+          />
+        </Suspense>
+      )}
 
       {query.isPending && (
         <p role="status" className="season-broadcast__notice">

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BankExample } from "./BankExample";
 import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
@@ -6,6 +6,16 @@ import { Icon } from "./Icon";
 import { Quickstart } from "./Quickstart";
 import logo from "./manyworld.svg";
 import "./welcome.css";
+
+const PublicLiveCity = lazy(() =>
+  import("../components/PublicLiveCity").then((mod) => ({ default: mod.PublicLiveCity })),
+);
+
+export type WelcomeSpectator = {
+  enabled?: boolean;
+  world_proxy_prefix?: string | null;
+  season_title?: string;
+};
 
 const repo = "https://github.com/manyai-labs/manyworld";
 const handbook = repo + "/blob/main/docs/README.md";
@@ -34,7 +44,7 @@ function Brand() {
   </a>;
 }
 
-function Navigation({ hosted, broadcast }: { hosted: boolean; broadcast: boolean }) {
+function Navigation({ hosted, broadcast, liveCity }: { hosted: boolean; broadcast: boolean; liveCity: boolean }) {
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
@@ -54,6 +64,7 @@ function Navigation({ hosted, broadcast }: { hosted: boolean; broadcast: boolean
     <div className="mw-wrap mw-bar">
       <Brand />
       <nav ref={nav} id="mw-nav" aria-label="Main" data-open={open}>
+        {liveCity && <a href="#live-city">Live city</a>}
         <a href="#how">How it works</a>
         {broadcast ? <a href="#broadcast">Watch broadcast</a> : <a href="#inside">Inside the app</a>}
         {hosted && <a href="#start">Run locally</a>}
@@ -149,7 +160,19 @@ function Hero({ night, setNight, broadcast }: { night: boolean; setNight: (value
   </section>;
 }
 
-export function Welcome({ access, broadcast = false }: { access?: ReactNode; broadcast?: boolean }) {
+export function Welcome({
+  access,
+  broadcast = false,
+  spectator = null,
+}: {
+  access?: ReactNode;
+  broadcast?: boolean;
+  spectator?: WelcomeSpectator | null;
+}) {
+  const liveCityPrefix =
+    broadcast && spectator?.enabled && typeof spectator?.world_proxy_prefix === "string"
+      ? spectator.world_proxy_prefix
+      : null;
   const [night, setNight] = useState(() => {
     if (!access) return false;
     try { return localStorage.getItem("ae-theme") === "dark"; }
@@ -165,10 +188,24 @@ export function Welcome({ access, broadcast = false }: { access?: ReactNode; bro
   }, []);
 
   return <div id="top" className="mw" data-night={night}>
-    <a className="mw-skip" href="#how">Skip to interactive example</a>
-    <Navigation hosted={Boolean(access)} broadcast={broadcast} />
+    <a className="mw-skip" href={liveCityPrefix ? "#live-city" : "#how"}>
+      {liveCityPrefix ? "Skip to live AI city" : "Skip to interactive example"}
+    </a>
+    <Navigation hosted={Boolean(access)} broadcast={broadcast} liveCity={Boolean(liveCityPrefix)} />
     <main>
       <Hero night={night} setNight={setNight} broadcast={broadcast} />
+      {liveCityPrefix && (
+        <section id="live-city" className="mw-wrap mw-live-city" aria-label="Live AI city">
+          <Suspense fallback={<div role="status" className="mw-live-city-loading">Loading live city map…</div>}>
+            <PublicLiveCity
+              worldProxyPrefix={liveCityPrefix}
+              seasonTitle={spectator?.season_title}
+              variant="landing"
+              theme={night ? "dark" : "light"}
+            />
+          </Suspense>
+        </section>
+      )}
       <BankExample />
       <DashboardTour />
       <ConnectAgent hosted={Boolean(access)} repo={repo} />

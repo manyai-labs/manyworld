@@ -41,6 +41,7 @@ function HostedSpectatorLanding({ spectator }) {
                 publicSpectator={{
                   broadcastPath: spectator.broadcast_path || "/api/v2/public/season",
                   dossierHtmlPath: spectator.dossier_html_path || "/api/v2/public/season/dossier.html",
+                  worldProxyPrefix: spectator.world_proxy_prefix || null,
                   seasonTitle: spectator.season_title,
                 }}
               />
@@ -50,7 +51,7 @@ function HostedSpectatorLanding({ spectator }) {
       }],
       { initialEntries: ["/season"] },
     ),
-    [spectator.broadcast_path, spectator.dossier_html_path, spectator.season_title],
+    [spectator.broadcast_path, spectator.dossier_html_path, spectator.world_proxy_prefix, spectator.season_title],
   );
   return <RouterProvider router={router} />;
 }
@@ -382,7 +383,7 @@ export function HostedShell({ config }) {
     if (config?.spectator?.enabled && broadcast) {
       return <HostedSpectatorLanding spectator={config.spectator} />;
     }
-    return <Welcome broadcast={config?.spectator?.enabled}
+    return <Welcome broadcast={Boolean(config?.spectator?.enabled)} spectator={config?.spectator || null}
       access={<HostedAccess config={config} onAuthenticated={authenticated} />} />;
   }
   return <div className="min-h-screen">
