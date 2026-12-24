@@ -297,7 +297,7 @@ test("hosted landing and broadcast render the live read-only city map with zero 
   await expect(ariaRosterBtn).toBeVisible();
   await ariaRosterBtn.click();
   await expect(liveCity.getByText("House Seat 6")).toBeVisible();
-  await expect(liveCity.getByText(/Strictly public spectator data/)).toBeVisible();
+  await expect(liveCity.getByText(/Display-filtered to public city facts/)).toBeVisible();
 
   // Toggling Night lighting syncs data-theme on the live city container
   await page.getByRole("button", { name: "Night" }).click();

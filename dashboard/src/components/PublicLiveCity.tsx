@@ -72,6 +72,7 @@ export function PublicLiveCity({
 
   const [selectedCityId, setSelectedCityId] = useState<number>(1);
   const [selectedCitizenId, setSelectedCitizenId] = useState<number | null>(null);
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [locateCitizenId, setLocateCitizenId] = useState<number | null>(null);
   const [locateCitizenNonce, setLocateCitizenNonce] = useState<number>(0);
   const [spotlightConvId, setSpotlightConvId] = useState<string | null>(null);
@@ -114,15 +115,39 @@ export function PublicLiveCity({
     return cities[0]?.id ?? 1;
   }, [cities, selectedCityId]);
 
+  const activeCityLivingResidents = useMemo(() => {
+    const list = (overview?.citizens || []).filter(
+      (c) => c && c.alive !== false && (cities.length <= 1 || Number(c.region_id) === Number(effectiveCityId)),
+    );
+    return [...list].sort((a, b) => Number(Boolean(b.is_external)) - Number(Boolean(a.is_external)) || a.name.localeCompare(b.name));
+  }, [overview?.citizens, cities.length, effectiveCityId]);
+
+  const selectedConversation = useMemo(
+    () => (selectedConvId ? conversations.find((c) => c.id === selectedConvId) || null : null),
+    [conversations, selectedConvId],
+  );
+
   if (!endpoints) return null;
 
   const handleSelectCitizen = (agentId: number) => {
+    const matched = (overview?.citizens || []).find((c) => Number(c.id) === Number(agentId));
+    if (matched?.region_id != null && Number(matched.region_id) !== Number(effectiveCityId)) {
+      setSelectedCityId(Number(matched.region_id));
+    }
+    setSelectedConvId(null);
     setSelectedCitizenId(agentId);
     setLocateCitizenId(agentId);
     setLocateCitizenNonce((n) => n + 1);
   };
 
   const handleSpotlightConversation = (convId: string) => {
+    setSpotlightConvId(convId);
+    setLocateConvNonce((n) => n + 1);
+  };
+
+  const handleOpenPublicExchange = (convId: string) => {
+    setSelectedCitizenId(null);
+    setSelectedConvId(convId);
     setSpotlightConvId(convId);
     setLocateConvNonce((n) => n + 1);
   };
@@ -250,6 +275,7 @@ export function PublicLiveCity({
               onSelectCitizen={handleSelectCitizen}
               spotlightConvId={spotlightConvId}
               onSpotlightConv={setSpotlightConvId}
+              onOpenCommInConsole={handleOpenPublicExchange}
               locateCitizenNonce={locateCitizenNonce}
               locateConvNonce={locateConvNonce}
               theme={activeTheme}
@@ -257,7 +283,40 @@ export function PublicLiveCity({
           </div>
 
           <aside className="plc-side" aria-label="Live city roster and activity">
-            {selectedCitizen ? (
+            {pulseQuery.isError && (
+              <div role="status" className="plc-notice plc-notice--compact">
+                Civic pulse refresh failed; seat badges and public square feed may be stale until the next refresh.
+              </div>
+            )}
+            {selectedConversation ? (
+              <section className="plc-card plc-inspector" aria-label="Public plaza exchange">
+                <div className="plc-card-head">
+                  <div>
+                    <p className="plc-card-eyebrow">Public Square Exchange · Day {selectedConversation.tick}</p>
+                    <h4 className="plc-card-title">{selectedConversation.topic || "Public discussion"}</h4>
+                  </div>
+                  <button
+                    type="button"
+                    className="plc-btn plc-btn--compact"
+                    onClick={() => setSelectedConvId(null)}
+                  >
+                    Close
+                  </button>
+                </div>
+                {selectedConversation.turns && selectedConversation.turns.length > 0 ? (
+                  <ol className="plc-turns-list">
+                    {selectedConversation.turns.slice(0, 6).map((turn) => (
+                      <li key={turn.id} className="plc-turn-item">
+                        <strong>{turn.name}</strong>
+                        <p>{turn.text || turn.excerpt}</p>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="plc-privacy-note">{selectedConversation.excerpt}</p>
+                )}
+              </section>
+            ) : selectedCitizen ? (
               <section className="plc-card plc-inspector" aria-label={`Public profile: ${selectedCitizen.name}`}>
                 <div className="plc-card-head">
                   <div>
@@ -328,7 +387,7 @@ export function PublicLiveCity({
                 )}
 
                 <p className="plc-privacy-note">
-                  Strictly public spectator data. Private accounts, memories, and direct messages are withheld.
+                  Display-filtered to public city facts and plaza conversations; private accounts, memories, and direct messages are omitted from this view.
                 </p>
               </section>
             ) : (
@@ -371,6 +430,27 @@ export function PublicLiveCity({
                     </li>
                   ))}
                 </ul>
+                {activeCityLivingResidents.length > 0 && (
+                  <label className="plc-resident-select-wrap">
+                    <span className="plc-card-eyebrow">Inspect any resident ({activeCityLivingResidents.length})</span>
+                    <select
+                      className="plc-resident-select"
+                      aria-label="Inspect any living resident in active city"
+                      value={selectedCitizenId ?? ""}
+                      onChange={(event) => {
+                        const id = Number(event.target.value);
+                        if (Number.isFinite(id) && id > 0) handleSelectCitizen(id);
+                      }}
+                    >
+                      <option value="">Choose a citizen to locate…</option>
+                      {activeCityLivingResidents.map((resident) => (
+                        <option key={resident.id} value={resident.id}>
+                          {resident.name} · {resident.occupation.replaceAll("_", " ")}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </section>
             )}
 
