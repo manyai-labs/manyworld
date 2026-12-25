@@ -5,6 +5,9 @@ never collide with built-in action types without importing ``engine.actions``.
 """
 from __future__ import annotations
 
+import json
+from typing import Any
+
 ESTATE_BID_TYPES: set[str] = {
     "place_estate_property_bid",
     "accept_estate_property_bid",
@@ -103,6 +106,29 @@ VALID_TYPES |= PRODUCTION_ACTION_TYPES
 VALID_TYPES |= HOUSING_ACTION_TYPES
 VALID_TYPES |= LIVING_CIV_ACTION_TYPES
 
+
+def _authorization_payload(action: dict[str, Any]) -> str | None:
+    submitted = {
+        key: value for key, value in action.items()
+        if key not in _ACTION_PROVENANCE_FIELDS
+    }
+    try:
+        return json.dumps(
+            submitted, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+    except (TypeError, ValueError):
+        return None
+
+
+def _json(value: Any, default: Any) -> Any:
+    if value is None or value == "":
+        return default
+    try:
+        return json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError):
+        return default
+
+
 __all__ = [
     "COMMUNICATION_TYPES",
     "EDUCATION_ACTION_TYPES",
@@ -112,4 +138,6 @@ __all__ = [
     "PRODUCTION_ACTION_TYPES",
     "VALID_TYPES",
     "_ACTION_PROVENANCE_FIELDS",
+    "_authorization_payload",
+    "_json",
 ]

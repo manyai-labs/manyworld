@@ -23,7 +23,10 @@ def admit_arrival_citizen(
     housing_cost_cents: int,
     engine_semantics_version: int,
 ) -> tuple[int, int, int]:
-    """Persist a newly arrived citizen, open bank accounts, and settle move-in housing."""
+    """Persist a newly arrived citizen, open bank accounts, and settle move-in housing.
+
+    Caller must hold an enclosing ``store.savepoint(...)`` transaction (e.g., ``tick_{tick}_night_close``).
+    """
     store = economy.store
     agent_id = int(
         store.insert(

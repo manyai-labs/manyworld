@@ -11,7 +11,10 @@ def apply_healthcare_intervention(
     event: Mapping[str, Any],
     data: Mapping[str, Any],
 ) -> None:
-    """Apply a recorded ``lab_healthcare_intervention_applied`` control event idempotently."""
+    """Apply a recorded ``lab_healthcare_intervention_applied`` control event idempotently.
+
+    Caller must hold an enclosing ``store.savepoint(...)`` transaction for atomicity.
+    """
     existing = store.query_one(
         "SELECT kind,payload_json FROM events WHERE id=?",
         (event["id"],),
