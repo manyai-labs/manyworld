@@ -9,11 +9,15 @@ from uuid import uuid4
 import pytest
 
 import hosted.app as hosted_app
+import hosted.catalog as hosted_catalog
 import hosted.supervisor as hosted_supervisor
 from hosted.supervisor_models import HandleLifecycleState, HostedRunError, RunHandle
 from run_config import load_config
 import server.app as server_app
+import server.controller as server_controller
 import server.external_api as external_api
+import server.living_civ_api as living_civ_api
+import server.v2_api as v2_api
 from world.bootstrap import open_run
 
 
@@ -33,6 +37,13 @@ DECOMPOSED_MODULES = (
     "hosted/supervisor_lifecycle.py",
     "hosted/supervisor_snapshots.py",
     "hosted/supervisor_watchers.py",
+    "hosted/catalog.py",
+    "hosted/catalog_models.py",
+    "hosted/catalog_identity.py",
+    "hosted/catalog_invitations.py",
+    "hosted/catalog_runs.py",
+    "hosted/catalog_external.py",
+    "hosted/catalog_security.py",
     "server/app.py",
     "server/app_helpers.py",
     "server/app_routes_read.py",
@@ -40,6 +51,17 @@ DECOMPOSED_MODULES = (
     "server/external_api.py",
     "server/external_schemas.py",
     "server/external_mcp.py",
+    "server/living_civ_api.py",
+    "server/living_civ_helpers.py",
+    "server/living_civ_overview.py",
+    "server/living_civ_citizen.py",
+    "server/v2_api.py",
+    "server/v2_schemas.py",
+    "server/v2_routes_broadcast.py",
+    "server/v2_routes_workspaces.py",
+    "server/v2_routes_analytics.py",
+    "server/controller.py",
+    "server/controller_hub.py",
 )
 
 
@@ -410,4 +432,75 @@ def test_open_record_post_open_failure_closes_runtime_and_releases_lease(
     assert "lease_released" in events
     assert run_id not in supervisor._handles
     assert run_id not in supervisor._pending_run_ids
+
+
+def test_p2a_part2_catalog_v2_living_civ_and_controller_seams(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Catalog re-exports and dynamic MAX_OAUTH_CLIENTS monkeypatch seam.
+    for attr in (
+        "HostedCatalog",
+        "CatalogError",
+        "CatalogConflict",
+        "TENANT_CONTEXT_SQL",
+        "MAX_OAUTH_CLIENTS",
+        "TenantRecord",
+        "UserRecord",
+        "MembershipRecord",
+        "SessionRecord",
+        "InvitationRecord",
+        "LoginThrottleReservation",
+        "RunRecord",
+        "ExternalAgentRecord",
+        "ExternalCredentialRecord",
+    ):
+        assert hasattr(hosted_catalog, attr), f"hosted.catalog missing {attr}"
+    monkeypatch.setattr(hosted_catalog, "MAX_OAUTH_CLIENTS", 42)
+    assert hosted_catalog.HostedCatalog._max_oauth_clients() == 42
+    assert hosted_catalog.HostedCatalog.get_user_by_email is hosted_catalog.HostedCatalog.find_user_by_email
+    assert hosted_catalog.HostedCatalog.get_session_by_token_hash is hosted_catalog.HostedCatalog.lookup_session_by_hash
+    assert hosted_catalog.HostedCatalog.get_invite_by_token_hash is hosted_catalog.HostedCatalog.lookup_invitation_by_hash
+    assert hosted_catalog.HostedCatalog.redeem_invite is hosted_catalog.HostedCatalog.consume_invitation
+
+    # Living Civilization exports.
+    for attr in (
+        "install_living_civ_routes",
+        "install_hosted_living_civ_routes",
+        "build_civilization_overview",
+        "build_citizen_biography",
+        "build_civilization_pulse",
+        "_tier_display_label",
+        "_sanitize_hosted_overview",
+        "_sanitize_hosted_pulse",
+        "_sanitize_hosted_citizen_biography",
+    ):
+        assert hasattr(living_civ_api, attr), f"server.living_civ_api missing {attr}"
+
+    # v2_api exports and monkeypatch targets.
+    for attr in (
+        "install_v2_routes",
+        "GodActionBody",
+        "ForkBody",
+        "InvestigationCreateBody",
+        "InvestigationUpdateBody",
+        "InvestigationItemBody",
+        "HypothesisBody",
+        "_page",
+        "build_season_broadcast",
+        "build_daily_dossier",
+        "render_dossier_html",
+        "build_backfill",
+        "monetary_relief_as_of",
+    ):
+        assert hasattr(v2_api, attr), f"server.v2_api missing {attr}"
+
+    # Controller exports.
+    for attr in (
+        "RunController",
+        "WebSocketHub",
+        "build_tick_payload",
+        "_is_expected_proactor_client_disconnect",
+    ):
+        assert hasattr(server_controller, attr), f"server.controller missing {attr}"
+
 
