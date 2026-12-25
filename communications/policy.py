@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+import logging
 from typing import Callable
+
+_log = logging.getLogger("agent_economy.communications.policy")
 
 
 class AccessBasis(str, Enum):
@@ -125,13 +128,15 @@ class CommunicationPolicy:
         if (
             principal.agent_id is None
             and principal.unseal_lag_ticks is not None
+            and not isinstance(principal.unseal_lag_ticks, bool)
             and int(principal.unseal_lag_ticks) >= 1
             and int(message["deliver_at_tick"]) <= int(as_of_tick)
             and int(as_of_tick) - int(message["created_tick"]) >= int(principal.unseal_lag_ticks)
         ):
             resolved = self.store.query_one(
                 "SELECT id FROM comm_audiences WHERE message_id=? "
-                "AND resolution_status<>'queued' AND resolved_tick<=? LIMIT 1",
+                "AND resolution_status IN ('delivered','partial','published') "
+                "AND resolved_tick<=? LIMIT 1",
                 (int(message_id), int(as_of_tick)),
             )
             if resolved is not None:
@@ -139,7 +144,13 @@ class CommunicationPolicy:
         if principal.operator_truth and self.truth_audit is not None:
             try:
                 audited = bool(self.truth_audit(principal, int(message_id), field, int(as_of_tick)))
-            except Exception:
+            except Exception as exc:
+                _log.warning(
+                    "communications.policy.truth_audit_error message_id=%s field=%s exc_type=%s",
+                    int(message_id),
+                    field.value,
+                    type(exc).__name__,
+                )
                 audited = False
             if audited:
                 return AccessDecision(True, AccessBasis.OPERATOR_TRUTH)
@@ -153,10 +164,17 @@ class CommunicationPolicy:
         as_of_tick: int,
         include_body: bool = True,
     ) -> dict | None:
-        required_field = MessageField.BODY if include_body else MessageField.EXISTENCE
-        decision = self.can_read_field(principal, message_id, required_field, as_of_tick)
-        if not decision.allowed:
-            return None
+        required_fields = (
+            (MessageField.EXISTENCE, MessageField.SUBJECT, MessageField.PARTICIPANTS, MessageField.BODY)
+            if include_body
+            else (MessageField.EXISTENCE, MessageField.SUBJECT, MessageField.PARTICIPANTS)
+        )
+        decision: AccessDecision | None = None
+        for required_field in required_fields:
+            decision = self.can_read_field(principal, message_id, required_field, as_of_tick)
+            if not decision.allowed:
+                return None
+        assert decision is not None
         row = self.store.query_one(
             "SELECT m.id,m.thread_id,m.parent_message_id,m.forwarded_from_id,"
             "m.sender_agent_id,m.created_tick,m.deliver_at_tick,m.visibility,m.status,"

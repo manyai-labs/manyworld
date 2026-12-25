@@ -1,12 +1,132 @@
 """Policy-filtered deterministic causal neighborhoods and semantic rows."""
 from __future__ import annotations
 
+from collections import deque
+
 from causal import CausalLinkService
 from communications.policy import CommunicationPolicy, MessageField, Principal
 from engine.store import load_json
-from .decisions import observer_event_payload, redact_firm_finance_action_result
+from .decisions import is_private_bank_funding_event, observer_event_payload, redact_firm_finance_action_result
 from .education import (PRIVATE_ACTION_TYPES, PRIVATE_EVENT_TYPES, HOUSING_PRIVATE_ACTION_TYPES,
-                        is_private_housing_event, private_action_receipt)
+                        is_private_education_event, is_private_housing_event, private_action_receipt)
+
+_EDGE_REDACTED_KEYS = frozenset({
+    "body",
+    "body_text",
+    "text",
+    "content",
+    "excerpt",
+    "memory_note",
+    "subject",
+    "message",
+    "rationale",
+    "rationale_summary",
+    "prompt",
+    "response",
+    "secret",
+    "password",
+    "token",
+    "cash_collateral_cents",
+    "bank_after",
+    "required_outflow_cents",
+    "ledger_entry_frontier",
+    "buyer_account_id",
+    "seller_account_id",
+    "settlement_payouts",
+    "closing_shares",
+    "ownership_frontiers",
+})
+_PRIVATE_ACTION_IDENTITY_KEYS = frozenset({
+    "actor_id",
+    "student_id",
+    "payer_account_id",
+    "household_id",
+    "applicant_id",
+})
+
+
+def _parse_positive_int(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _sanitize_edge_value(
+    value,
+    *,
+    store,
+    policy: CommunicationPolicy,
+    principal: Principal,
+    as_of_tick: int,
+):
+    if isinstance(value, dict):
+        return _sanitize_edge_mapping(
+            value, store=store, policy=policy, principal=principal, as_of_tick=as_of_tick
+        )
+    if isinstance(value, list):
+        return [
+            _sanitize_edge_value(
+                item, store=store, policy=policy, principal=principal, as_of_tick=as_of_tick
+            )
+            for item in value
+        ]
+    return value
+
+
+def _sanitize_edge_mapping(
+    raw: dict,
+    *,
+    store,
+    policy: CommunicationPolicy,
+    principal: Principal,
+    as_of_tick: int,
+) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    for key, raw_msg in raw.items():
+        if str(key).casefold() == "message_id" and raw_msg is not None:
+            msg_id = _parse_positive_int(raw_msg)
+            if msg_id is None or not policy.can_read_field(
+                principal, msg_id, MessageField.BODY, as_of_tick
+            ).allowed:
+                return {"visibility": "redacted"}
+    action_type = raw.get("action_type")
+    if not isinstance(action_type, str):
+        action_obj = raw.get("action")
+        if isinstance(action_obj, dict) and isinstance(action_obj.get("type"), str):
+            action_type = action_obj["type"]
+        elif isinstance(raw.get("type"), str):
+            action_type = raw["type"]
+    is_private_action = isinstance(action_type, str) and action_type in PRIVATE_ACTION_TYPES
+    cleaned: dict = {}
+    for key, value in raw.items():
+        key_cf = str(key).casefold()
+        if key_cf in _EDGE_REDACTED_KEYS:
+            continue
+        if key_cf == "transaction_id":
+            txn_id = _parse_positive_int(value)
+            if txn_id is not None and _firm_finance_private_node(store, "ledger_transaction", txn_id):
+                continue
+        if is_private_action and key_cf in _PRIVATE_ACTION_IDENTITY_KEYS:
+            continue
+        if key == "action_result":
+            redacted = redact_firm_finance_action_result(store, action_type, value)
+            if is_private_action:
+                _, redacted = private_action_receipt(action_type, redacted)
+            cleaned[key] = _sanitize_edge_value(
+                redacted, store=store, policy=policy, principal=principal, as_of_tick=as_of_tick
+            )
+        elif key == "action" and is_private_action:
+            cleaned[key] = {"type": action_type}
+        else:
+            cleaned[key] = _sanitize_edge_value(
+                value, store=store, policy=policy, principal=principal, as_of_tick=as_of_tick
+            )
+    return cleaned
 
 
 def _message_for_memory(store, memory_id: int) -> int | None:
@@ -82,26 +202,47 @@ def _semantic_row(
             "SELECT tick,phase,kind,subject_type,subject_id,importance,payload_json "
             "FROM events WHERE id=?", (object_id,))
         if row:
-            anonymous = row["kind"] in PRIVATE_EVENT_TYPES or is_private_housing_event(
-                row["kind"], load_json(row["payload_json"], {}) or {})
+            payload = load_json(row["payload_json"], {}) or {}
+            anonymous = (
+                row["kind"] in PRIVATE_EVENT_TYPES
+                or is_private_education_event(row["kind"], payload)
+                or is_private_housing_event(row["kind"], payload)
+                or (
+                    is_private_bank_funding_event(row["kind"], payload)
+                    and str(row["subject_type"] or "").casefold() == "agent"
+                )
+            )
             base.update({
                 "tick": int(row["tick"]), "phase": row["phase"], "label": row["kind"],
                 "subject_type": None if anonymous else row["subject_type"], "subject_id": None if anonymous else row["subject_id"],
                 "importance": float(row["importance"]),
-                "payload": observer_event_payload(row["kind"], load_json(row["payload_json"], {}) or {}),
+                "payload": observer_event_payload(row["kind"], payload),
             })
     elif kind == "action_proposal":
         row = store.query_one(
-            "SELECT tick,actor_id,action_type,validation_status,result_json "
+            "SELECT tick,actor_id,action_type,payload_json,validation_status,result_json "
             "FROM action_proposals WHERE id=?", (object_id,))
         if row:
+            prop_payload = load_json(row["payload_json"], {}) or {}
             result = load_json(row["result_json"], None)
             result = redact_firm_finance_action_result(store, row["action_type"], result)
-            if row["action_type"] in PRIVATE_ACTION_TYPES:
+            is_private_action = row["action_type"] in PRIVATE_ACTION_TYPES
+            is_private_collateral_loan = (
+                row["action_type"] == "apply_loan"
+                and isinstance(prop_payload, dict)
+                and "cash_collateral_cents" in prop_payload
+            )
+            if is_private_action:
                 _, result = private_action_receipt(row["action_type"], result)
+            elif is_private_collateral_loan:
+                result = {
+                    "ok": result.get("ok") if isinstance(result, dict) else None,
+                    "visibility": "private_bank_funding",
+                }
             base.update({
                 "tick": int(row["tick"]), "label": row["action_type"],
-                "actor_id": int(row["actor_id"]), "status": row["validation_status"],
+                "actor_id": None if (is_private_action or is_private_collateral_loan) else int(row["actor_id"]),
+                "status": row["validation_status"],
                 "result": result,
             })
     elif kind == "ledger_transaction":
@@ -296,9 +437,9 @@ def build_causal_projection(
             adj.setdefault(s, []).append(t)
             adj.setdefault(t, []).append(s)
         reachable: set[tuple[str, str]] = {root_key}
-        frontier = [root_key]
+        frontier = deque([root_key])
         while frontier:
-            cur = frontier.pop(0)
+            cur = frontier.popleft()
             for nxt in adj.get(cur, ()):
                 if nxt not in reachable:
                     reachable.add(nxt)
@@ -315,10 +456,22 @@ def build_causal_projection(
             continue
         if authorities and str(row["authority"]) not in authorities:
             continue
-        provenance = load_json(row["provenance_json"], {}) or {}
-        if isinstance(provenance, dict) and "action_result" in provenance:
-            provenance = {**provenance, "action_result": redact_firm_finance_action_result(
-                store, provenance.get("action_type"), provenance["action_result"])}
+        raw_provenance = load_json(row["provenance_json"], {}) or {}
+        provenance = (
+            _sanitize_edge_mapping(
+                raw_provenance, store=store, policy=policy, principal=principal, as_of_tick=cutoff_tick
+            )
+            if isinstance(raw_provenance, dict)
+            else {}
+        )
+        raw_evidence = load_json(row["evidence_json"], {}) or {}
+        evidence = (
+            _sanitize_edge_mapping(
+                raw_evidence, store=store, policy=policy, principal=principal, as_of_tick=cutoff_tick
+            )
+            if isinstance(raw_evidence, dict)
+            else {}
+        )
         edge = {
             "id": int(row["id"]),
             "source": {"kind": str(row["source_kind"]), "id": str(row["source_id"])},
@@ -328,7 +481,7 @@ def build_causal_projection(
             "confidence": float(row["confidence"]),
             "method": row["method"],
             "provenance": provenance,
-            "evidence": load_json(row["evidence_json"], {}) or {},
+            "evidence": evidence,
         }
         edges.append(edge)
     filtered_cycles = [

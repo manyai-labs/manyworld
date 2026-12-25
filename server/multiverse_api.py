@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, Response
@@ -169,7 +170,9 @@ def install_multiverse_routes(app, world, controller, *, csrf_token: str) -> Non
                 status_code=403,
                 detail="Interactive multiverse forking is available to the local operator only.",
             )
-        if not x_csrf_token or x_csrf_token != csrf_token:
+        if not x_csrf_token or not secrets.compare_digest(
+            x_csrf_token.encode("utf-8"), csrf_token.encode("utf-8")
+        ):
             raise HTTPException(status_code=403, detail="Valid operator CSRF token required.")
 
         clean_source_id: str | None = None

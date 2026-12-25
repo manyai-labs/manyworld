@@ -3,23 +3,58 @@ import json
 from engine.semantics import FIRM_FINANCE_SEMANTICS_VERSION
 from engine.store import load_json
 
-from .education import PRIVATE_ACTION_TYPES, PRIVATE_EVENT_TYPES, HOUSING_PRIVATE_ACTION_TYPES, housing_private_action_type, is_private_housing_event, private_action_receipt
+from .education import (
+    ACTION_LIFECYCLE_EVENT_KINDS,
+    HOUSING_PRIVATE_ACTION_TYPES,
+    PRIVATE_ACTION_TYPES,
+    PRIVATE_EVENT_TYPES,
+    housing_private_action_type,
+    is_private_education_event,
+    is_private_housing_event,
+    private_action_receipt,
+    private_education_action_type,
+)
+
+
+def _is_private_collateral_loan_action(action) -> bool:
+    return (
+        isinstance(action, dict)
+        and action.get("type") == "apply_loan"
+        and "cash_collateral_cents" in action
+    )
 
 
 def decision_summary(payload):
     calls = payload.get("calls", [])
     outcomes = payload.get("outcomes", [])
-    selected = next((c for c in payload.get("candidates", [])
-                     if c.get("id") == payload.get("selected_candidate")), {})
+    selected_id = payload.get("selected_candidate")
+    candidates = payload.get("candidates", [])
+    selected = next(
+        (
+            c for c in (candidates if isinstance(candidates, list) else [])
+            if isinstance(c, dict)
+            and selected_id is not None
+            and not isinstance(selected_id, bool)
+            and not isinstance(c.get("id"), bool)
+            and c.get("id") == selected_id
+        ),
+        {},
+    )
+    selected_actions = selected.get("actions", [])
     return {"status": payload.get("status"), "reason": payload.get("reason"),
         "domains": payload.get("domains", ["citizen_routine"]),
         "controller": payload.get("controller", "native"),
-        "candidate_count": payload.get("candidate_count", len(payload.get("candidates", []))),
+        "candidate_count": payload.get("candidate_count", len(candidates) if isinstance(candidates, list) else 0),
         "coverage_excluded_count": len(payload.get("coverage_exclusions", [])),
         "confidence": payload.get("confidence"), "escalated": payload.get("escalated") is True,
         "confidence_meaning": "Answer concentration, not probability of economic success",
-        "action_types": [a.get("type") for a in selected.get("actions", [])
-                         if a.get("type") not in HOUSING_PRIVATE_ACTION_TYPES],
+        "action_types": [
+            a.get("type")
+            for a in (selected_actions if isinstance(selected_actions, list) else [])
+            if isinstance(a, dict)
+            and a.get("type") not in PRIVATE_ACTION_TYPES
+            and not _is_private_collateral_loan_action(a)
+        ],
         "accepted": sum(o.get("ok") is True for o in outcomes), "attempted": len(outcomes),
         "provider_calls": len(calls), "cost_usd": sum(c.get("cost_usd", 0) for c in calls),
         "models": sorted({c.get("resolved_model") or c.get("requested_model", "unknown") for c in calls}),
@@ -34,10 +69,25 @@ def is_private_bank_funding_event(kind, payload):
             or (kind == "liquidity_support_requested" and ("bank_funding_regime" in payload
                 or "required_outflow_cents" in payload))):
         return True
-    if isinstance(payload, dict) and kind in {"action_rejected", "participant_action_queued", "participant_action_replaced"}:
+    if isinstance(payload, dict) and kind == "typed_decision":
+        selected = payload.get("selected_candidate")
+        candidates = payload.get("candidates")
+        if selected is not None and not isinstance(selected, bool) and isinstance(candidates, list):
+            for candidate in candidates:
+                cid = candidate.get("id") if isinstance(candidate, dict) else None
+                if not isinstance(cid, bool) and cid == selected:
+                    actions = candidate.get("actions")
+                    if isinstance(actions, list) and any(
+                        _is_private_collateral_loan_action(a) for a in actions
+                    ):
+                        return True
+        return False
+    if isinstance(payload, dict) and kind in ACTION_LIFECYCLE_EVENT_KINDS:
         action = payload.get("action")
-        return (isinstance(action, dict) and action.get("type") == "apply_loan"
-                and "cash_collateral_cents" in action)
+        if _is_private_collateral_loan_action(action):
+            return True
+        if payload.get("action_type") == "apply_loan" and "cash_collateral_cents" in payload:
+            return True
     return False
 
 
@@ -117,11 +167,10 @@ def observer_event_payload(kind, payload):
     housing_action = housing_private_action_type(kind, payload)
     if housing_action:
         return {"action": {"type": housing_action}, "visibility": "private_housing"}
-    if isinstance(payload, dict) and kind in {"action_rejected", "participant_action_queued", "participant_action_replaced"}:
-        action = payload.get("action")
-        if isinstance(action, dict) and action.get("type") in PRIVATE_ACTION_TYPES:
-            _, redacted = private_action_receipt(action["type"], None)
-            return {"action": {"type": action["type"]}, "visibility": redacted["visibility"]}
+    edu_action = private_education_action_type(kind, payload)
+    if edu_action:
+        _, redacted = private_action_receipt(edu_action, None)
+        return {"action": {"type": edu_action}, "visibility": redacted["visibility"]}
     if kind == "bounded_selection":
         return {"service": payload.get("service"), "controller": payload.get("controller"),
                 "provider_calls": len(payload.get("calls", [])),
@@ -156,9 +205,14 @@ def build_decision_workspace(store, *, as_of_tick):
         """, (as_of_tick,))]
     items = []
     for row in rows:
-        payload = json.loads(row["payload_json"])
+        payload = load_json(row["payload_json"], {}) or {}
+        private_actor = (
+            is_private_housing_event("typed_decision", payload)
+            or is_private_education_event("typed_decision", payload)
+            or is_private_bank_funding_event("typed_decision", payload)
+        )
         items.append({"id": row["id"], "tick": row["tick"],
-            "agent_id": None if is_private_housing_event("typed_decision", payload) else row["subject_id"],
+            "agent_id": None if private_actor else row["subject_id"],
             **decision_summary(payload)})
     return {"total": total, "window": 200, "totals": totals, "totals_scope": "all_decisions_through_as_of_tick",
         "services": services, "items": items}
