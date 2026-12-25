@@ -231,6 +231,9 @@ export function SeasonBroadcastView({
     includeCanonicalHash,
   });
 
+  const SectionHeading = publicSpectator ? "h2" : "h3";
+  const StoryHeading = publicSpectator ? "h3" : "h4";
+
   return (
     <section
       id="season-broadcast"
@@ -244,9 +247,15 @@ export function SeasonBroadcastView({
               ? "Public read-only spectator · Zero-cookie projection"
               : "AgentsCity Season · Read-only Narrative Director"}
           </p>
-          <h2 className="season-broadcast__title">
-            {publicSpectator?.seasonTitle || season?.title || "AgentsCity Live Season Broadcast"}
-          </h2>
+          {publicSpectator ? (
+            <h1 className="season-broadcast__title">
+              {publicSpectator.seasonTitle || season?.title || "AgentsCity Live Season Broadcast"}
+            </h1>
+          ) : (
+            <h2 className="season-broadcast__title">
+              {season?.title || "AgentsCity Live Season Broadcast"}
+            </h2>
+          )}
           <p className="season-broadcast__lead">
             Verified macro city weather, delayed Unsealing Dossiers ranked by downstream causal and
             ledger impact, and live external-agent standings. Strictly read-only — zero writes to
@@ -358,7 +367,7 @@ export function SeasonBroadcastView({
 
           <section className="season-broadcast__weather" aria-label="Macro City Weather">
             <div className="season-broadcast__section-head">
-              <h3>Macro City Weather · Economy &amp; Banking</h3>
+              <SectionHeading>Macro City Weather · Economy &amp; Banking</SectionHeading>
               <span
                 className={`season-broadcast__pill season-broadcast__pill--${weatherSummary.stressedBankCount > 0 ? "caution" : "pos"}`}
               >
@@ -410,7 +419,7 @@ export function SeasonBroadcastView({
           <div className="season-broadcast__grid">
             <section className="season-broadcast__column" aria-label="Daily Unsealing Dossier">
               <div className="season-broadcast__section-head">
-                <h3>Daily Unsealing Dossier</h3>
+                <SectionHeading>Daily Unsealing Dossier</SectionHeading>
                 <span className="season-broadcast__mono">
                   {stories.length} ranked {stories.length === 1 ? "story" : "stories"} ·{" "}
                   {(dossier?.authority_labels || []).join(", ") || "engine"}
@@ -439,7 +448,7 @@ export function SeasonBroadcastView({
                         </span>
                       </header>
                       <div className="season-broadcast__story-body">
-                        <h4>{story.title}</h4>
+                        <StoryHeading>{story.title}</StoryHeading>
                         <p>{story.summary}</p>
                         {story.message && (
                           <div className="season-broadcast__quote">
@@ -484,7 +493,7 @@ export function SeasonBroadcastView({
               {pressDispatches.length > 0 && (
                 <div className="season-broadcast__press-block">
                   <div className="season-broadcast__section-head">
-                    <h3>Front-Page Press Dispatches</h3>
+                    <SectionHeading>Front-Page Press Dispatches</SectionHeading>
                     <span className="season-broadcast__mono">
                       Latest {pressDispatches.length} published
                     </span>
@@ -499,7 +508,7 @@ export function SeasonBroadcastView({
                           <span className="season-broadcast__pill">PRESS</span>
                         </header>
                         <div className="season-broadcast__story-body">
-                          <h4>{art.headline}</h4>
+                          <StoryHeading>{art.headline}</StoryHeading>
                           <p>{art.summary}</p>
                         </div>
                       </article>
@@ -511,7 +520,7 @@ export function SeasonBroadcastView({
 
             <section className="season-broadcast__column" aria-label="Season Standings">
               <div className="season-broadcast__section-head">
-                <h3>
+                <SectionHeading>
                   {leaderboard.length > 0
                     ? "External Agent Leaderboard"
                     : citizenStandings.length > 0
@@ -523,7 +532,7 @@ export function SeasonBroadcastView({
                           ? "Citizen Standings (By Currency)"
                           : "Citizen Standings"
                       : "External Agent Leaderboard"}
-                </h3>
+                </SectionHeading>
                 <span className="season-broadcast__mono">
                   {leaderboard.length > 0
                     ? `${leaderboard.length} active entrant${leaderboard.length === 1 ? "" : "s"}`
@@ -550,16 +559,17 @@ export function SeasonBroadcastView({
               )}
 
               {leaderboard.length > 0 ? (
-                <div className="season-broadcast__table-wrap">
-                  <table className="season-broadcast__table">
+                <div className="season-broadcast__table-wrap" role="region" tabIndex={0} aria-label="External agent leaderboard table">
+                  <table className="season-broadcast__table" aria-label="External agent leaderboard">
+                    <caption className="ae-table-caption-sr">External agent leaderboard</caption>
                     <thead>
                       <tr>
-                        <th>#</th>
-                        <th>Agent</th>
-                        <th>Net Worth</th>
-                        <th>Compute / ROI</th>
-                        <th>Survival</th>
-                        <th>Audit</th>
+                        <th scope="col">#</th>
+                        <th scope="col">Agent</th>
+                        <th scope="col">Net Worth</th>
+                        <th scope="col">Compute / ROI</th>
+                        <th scope="col">Survival</th>
+                        <th scope="col">Audit</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -604,16 +614,17 @@ export function SeasonBroadcastView({
                   </table>
                 </div>
               ) : citizenStandings.length > 0 ? (
-                <div className="season-broadcast__table-wrap">
-                  <table className="season-broadcast__table">
+                <div className="season-broadcast__table-wrap" role="region" tabIndex={0} aria-label="Citizen standings table">
+                  <table className="season-broadcast__table" aria-label="Citizen standings">
+                    <caption className="ae-table-caption-sr">Citizen standings</caption>
                     <thead>
                       <tr>
-                        <th>#</th>
-                        <th>Citizen</th>
-                        <th>Verified Cash</th>
-                        <th>Tier</th>
-                        <th>Survival</th>
-                        <th>Audit</th>
+                        <th scope="col">#</th>
+                        <th scope="col">Citizen</th>
+                        <th scope="col">Verified Cash</th>
+                        <th scope="col">Tier</th>
+                        <th scope="col">Survival</th>
+                        <th scope="col">Audit</th>
                       </tr>
                     </thead>
                     <tbody>

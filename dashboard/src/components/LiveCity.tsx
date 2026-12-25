@@ -470,7 +470,11 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
   const playback = useRef<{ elapsed: number; startedAt: number | null; speed: number }>({ elapsed: 0, startedAt: null, speed: 1 });
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [playbackPlaying, setPlaybackPlaying] = useState(false);
-  const [scrubMs, setScrubMs] = useState(0);
+  const [pageHidden, setPageHidden] = useState(() => (
+    typeof document !== "undefined" ? document.hidden : false
+  ));
+  const scrubInputRef = useRef<HTMLInputElement | null>(null);
+  const [rovingAgentId, setRovingAgentId] = useState<number | null>(null);
   const dayDurationMs = plan.dayMs ?? DAY_MS;
   const scrubMarkers = useMemo(
     () => buildDayLegMarkers(plan, mapTick ?? 0),
@@ -702,12 +706,33 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
         ? current
         : { legIndex: effective.legIndex, nearIndex: effective.nearIndex }
     ));
+    if (scrubInputRef.current) {
+      const totalMs = legs.dayMs ?? DAY_MS;
+      const isPlaying = playback.current.startedAt !== null;
+      const displayMs = totalMs > 0
+        ? (isPlaying
+          ? Math.round(elapsed % totalMs)
+          : Math.min(totalMs, Math.max(0, Math.round(elapsed))))
+        : 0;
+      const str = String(displayMs);
+      if (scrubInputRef.current.value !== str) {
+        scrubInputRef.current.value = str;
+      }
+    }
   }, [cameraPositionRef]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => setPageHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   /* Every new committed day starts paused at its first placement. */
   useLayoutEffect(() => {
     playback.current = { elapsed: 0, startedAt: null, speed: playback.current.speed };
     lastFrame.current = null;
+    if (scrubInputRef.current) scrubInputRef.current.value = "0";
     setPlaybackPlaying(false);
     paint(performance.now());
   }, [runId, frame?.fork_id, mapTick, visibleKey, paint]);
@@ -737,7 +762,7 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
   }, [playbackPlaying, playbackSpeed, mapTick === null, paint]);
 
   useEffect(() => {
-    if (!playbackPlaying) { paint(performance.now()); return; }
+    if (!playbackPlaying || pageHidden) { paint(performance.now()); return; }
     if (reducedMotion) {
       const timer = window.setInterval(() => paint(performance.now()), 1000);
       return () => window.clearInterval(timer);
@@ -749,7 +774,7 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
     };
     handle = window.requestAnimationFrame(step);
     return () => window.cancelAnimationFrame(handle);
-  }, [paint, reducedMotion, playbackPlaying]);
+  }, [paint, reducedMotion, playbackPlaying, pageHidden]);
 
   useEffect(() => {
     if (!focus?.pinned) return;
@@ -1099,9 +1124,30 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
     if (id === null) return;
     setFocus(current => (current?.pinned ? current : { id, pinned: false }));
   };
+  const activeRovingAgentId = useMemo(() => {
+    if (rovingAgentId != null && model.agents.some(agent => agent.id === rovingAgentId)) {
+      return rovingAgentId;
+    }
+    if (focus?.id != null && model.agents.some(agent => agent.id === focus.id)) {
+      return focus.id;
+    }
+    if (selectedAgentId != null && model.agents.some(agent => agent.id === selectedAgentId)) {
+      return selectedAgentId;
+    }
+    return model.agents[0]?.id ?? null;
+  }, [rovingAgentId, focus?.id, selectedAgentId, model.agents]);
+
+  const moveChipFocus = useCallback((currentIdx: number, nextIdx: number) => {
+    const target = model.agents[nextIdx];
+    if (!target || nextIdx === currentIdx) return;
+    setRovingAgentId(target.id);
+    chipRefs.current.get(target.id)?.focus();
+  }, [model.agents]);
+
   const onChipClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const id = agentUnder(event.target);
     const selected = id === null || (focus?.id === id && focus.pinned) ? null : id;
+    if (id !== null) setRovingAgentId(id);
     setFocus(selected === null ? null : { id: selected, pinned: true });
     if (selected !== null) onSelectAgent(selected);
   };
@@ -1112,7 +1158,7 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
       <span>Tick {mapTick ?? "—"} · {fromCopy.label} → {toCopy.label}</span>
       {!historical && frame && <button type="button" onClick={onPinDay}>Pin this day</button>}
     </header>
-    <aside className="live-city__clock" ref={clockHand} aria-live="polite">
+    <aside className="live-city__clock" ref={clockHand} aria-label="Recorded day playback controls">
       <div className="live-city__playback">
         <button type="button" className="button" disabled={unresolved || Boolean(mapError) || !model.agents.length}
           onClick={() => setPlaybackPlaying(current => !current)}
@@ -1122,13 +1168,43 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
         <button type="button" className="button" disabled={unresolved || Boolean(mapError) || !model.agents.length}
           onClick={() => {
             playback.current = { elapsed: 0, startedAt: null, speed: playbackSpeed };
+            if (scrubInputRef.current) scrubInputRef.current.value = "0";
             setPlaybackPlaying(false); paint(performance.now());
           }}>Restart playback</button>
         <label>Playback speed <select value={playbackSpeed} onChange={event => setPlaybackSpeed(Number(event.target.value))}>
           {[0.5, 1, 2, 4].map(speed => <option key={speed} value={speed}>{speed}×</option>)}
         </select></label>
+        {model.agents.length > 0 && (
+          <label className="live-city__follow">
+            <span>Inspect resident</span>
+            <select
+              aria-label="Select a resident on the recorded city map"
+              value={focus?.pinned ? focus.id : ""}
+              onChange={event => {
+                const raw = event.target.value;
+                if (!raw) {
+                  setFocus(null);
+                  return;
+                }
+                const nextId = Number(raw);
+                if (Number.isFinite(nextId)) {
+                  setRovingAgentId(nextId);
+                  setFocus({ id: nextId, pinned: true });
+                  onSelectAgent(nextId);
+                }
+              }}
+            >
+              <option value="">All residents ({model.agents.length})</option>
+              {model.agents.map(agent => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name || `Resident #${agent.id}`}{agent.occupation ? ` · ${agent.occupation}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <button type="button" className="recorded-day__open-evidence" onClick={onOpenEvidence}>Open selected evidence</button>
-        <span>{playbackPlaying ? "Playing" : "Paused"} · display time only</span>
+        <span role="status" aria-live="polite">{playbackPlaying ? "Playing" : "Paused"} · display time only</span>
       </div>
       <div className="live-city__leg-track"><i /></div>
       <div className="live-city__day-track"><i /></div>
@@ -1141,16 +1217,16 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
           onClick={() => {
             const now = performance.now();
             playback.current = stepPlaybackToEvent(playback.current, scrubMarkers, -1, dayDurationMs, now);
-            setScrubMs(Math.round(playback.current.elapsed));
             paint(now);
           }}
         >‹</button>
         <input
+          ref={scrubInputRef}
           type="range"
           min={0}
           max={dayDurationMs}
           step={250}
-          value={Math.min(dayDurationMs, Math.max(0, scrubMs))}
+          defaultValue={0}
           aria-label="Scrub recorded day position"
           disabled={unresolved || Boolean(mapError) || !model.agents.length}
           style={{ flex: 1 }}
@@ -1158,7 +1234,6 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
             const next = Number(event.target.value);
             const now = performance.now();
             playback.current = seekPlayback(playback.current, next, dayDurationMs, now);
-            setScrubMs(Math.round(playback.current.elapsed));
             paint(now);
           }}
         />
@@ -1170,7 +1245,6 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
           onClick={() => {
             const now = performance.now();
             playback.current = stepPlaybackToEvent(playback.current, scrubMarkers, 1, dayDurationMs, now);
-            setScrubMs(Math.round(playback.current.elapsed));
             paint(now);
           }}
         >›</button>
@@ -1304,17 +1378,50 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
 
       {projection && <div
         className="live-city__chips"
-        aria-hidden="true"
+        role="group"
+        aria-label="Recorded residents on city map"
         onPointerOver={onChipPointer}
         onPointerLeave={() => setFocus(current => (current?.pinned ? current : null))}
+        onBlur={event => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setFocus(current => (current?.pinned ? current : null));
+          }
+        }}
         onClick={onChipClick}
       >
-        {model.agents.map(agent => <div
+        {model.agents.map((agent, idx) => <button
           key={agent.id}
+          type="button"
           className="live-city__chip"
           data-agent-id={agent.id}
           data-haul={agent.longHaul ? "1" : undefined}
           data-dense={dense.has(agent.id) ? "1" : undefined}
+          tabIndex={agent.id === activeRovingAgentId ? 0 : -1}
+          aria-pressed={Boolean(focus?.pinned && focus.id === agent.id)}
+          aria-label={`${agent.name || `Resident #${agent.id}`}${agent.occupation ? `, ${agent.occupation}` : ""}`}
+          onFocus={() => {
+            setRovingAgentId(agent.id);
+            setFocus(current => (current?.pinned ? current : { id: agent.id, pinned: false }));
+          }}
+          onKeyDown={event => {
+            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+              event.preventDefault();
+              event.stopPropagation();
+              moveChipFocus(idx, (idx + 1) % model.agents.length);
+            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+              event.preventDefault();
+              event.stopPropagation();
+              moveChipFocus(idx, (idx - 1 + model.agents.length) % model.agents.length);
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              event.stopPropagation();
+              moveChipFocus(idx, 0);
+            } else if (event.key === "End") {
+              event.preventDefault();
+              event.stopPropagation();
+              moveChipFocus(idx, model.agents.length - 1);
+            }
+          }}
           ref={node => {
             if (node) chipRefs.current.set(agent.id, node);
             else {
@@ -1325,12 +1432,13 @@ export function RecordedDayCity({ frame, visibleAgentIds, selectedAgentId, onSel
         >
           <i
             className="live-city__wake"
+            aria-hidden="true"
             ref={node => {
               if (node) wakeRefs.current.set(agent.id, node);
               else wakeRefs.current.delete(agent.id);
             }}
           />
-        </div>)}
+        </button>)}
       </div>}
 
       {/*

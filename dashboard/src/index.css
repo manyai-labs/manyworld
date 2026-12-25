@@ -28,7 +28,7 @@ html { background: #050a09; scroll-behavior: smooth; }
 body { margin: 0; min-width: 320px; min-height: 100vh; }
 button, input, select, textarea { font: inherit; }
 button, [role="button"], a { -webkit-tap-highlight-color: transparent; }
-:focus-visible { outline: 2px solid #79e6bd; outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--ae-focus, #1a56c4); outline-offset: 2px; }
 
 body::before {
   content: "";
@@ -111,7 +111,34 @@ body::before {
   padding: .58rem .72rem;
   font-size: .82rem;
 }
-.field::placeholder { color: #668078; }
+.field::placeholder { color: #82a095; }
+
+/* Ensure legacy Tailwind muted utilities and focus rings inside hardcoded dark
+   Observatory panels/modals clear WCAG AA even if html[data-theme="light"] is persisted. */
+.panel .text-slate-500,
+.panel .text-slate-600,
+.modal .text-slate-500,
+.modal .text-slate-600 {
+  color: #98a1af;
+}
+.panel :focus-visible,
+.modal :focus-visible {
+  outline: 2px solid #9cc4ff;
+  outline-offset: 2px;
+}
+
+/* Visually hidden table caption that preserves display: table-caption so Chromium
+   and screen readers reliably expose the caption as the table's accessible name. */
+.ae-table-caption-sr {
+  caption-side: top;
+  height: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  overflow: hidden;
+  line-height: 0;
+  white-space: nowrap;
+}
 
 .citizen-menu {
   display: flex;
@@ -121,8 +148,8 @@ body::before {
 }
 .citizen-menu__label {
   margin-right: .25rem;
-  /* 4.49:1 against the Observatory masthead, i.e. under the floor by a hair. */
-  color: #5a736a;
+  /* Raised to #82a095 (>5.8:1 against the Observatory masthead) to clear WCAG AA. */
+  color: #82a095;
   font-size: .58rem;
   font-weight: 760;
   letter-spacing: .16em;
@@ -135,7 +162,7 @@ body::before {
   justify-content: center;
   border: 1px solid transparent;
   border-radius: 999px;
-  color: #80968e;
+  color: #92aba2;
   padding: .3rem .65rem;
   font-size: .68rem;
   font-weight: 680;
