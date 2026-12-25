@@ -6,10 +6,10 @@ import { CityRunControls } from './CityRunControls';
 import { ParticipantPanel } from '../components/ParticipantPanel';
 
 type Participant={enabled:boolean;active:boolean;running:boolean;completed_tick:number;controlled_agent?:{id:number;name:string};queued_action?:{action:unknown}|null;action_catalog?:Array<{type:string;enabled?:boolean}>};
-export function CityControls({runId,selectedAgentId,stale,showClock=true}:{runId:string;selectedAgentId:number|null;stale:boolean;showClock?:boolean}){
+export function CityControls({runId,selectedAgentId,stale,showClock=true,paused=false}:{runId:string;selectedAgentId:number|null;stale:boolean;showClock?:boolean;paused?:boolean}){
   const hosted=Boolean(useHostedSession());
   const client=useQueryClient(),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  const query=useQuery({queryKey:['city-participant',runId],queryFn:({signal})=>workspaceApi<Participant>('/api/participant',{signal}),enabled:!hosted,refetchInterval:hosted?false:3000});
+  const query=useQuery({queryKey:['city-participant',runId],queryFn:({signal})=>workspaceApi<Participant>('/api/participant',{signal}),enabled:!hosted,refetchInterval:hosted||paused?false:3000});
   async function act(path:string,body:unknown){
     if(hosted)return;
     setError('');setBusy(true);

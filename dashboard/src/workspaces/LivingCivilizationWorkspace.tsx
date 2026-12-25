@@ -308,10 +308,12 @@ export function LivingCivilizationWorkspace({
     return () => window.clearTimeout(id);
   }, [scrollToConvNonce, spotlightConvId, activeTab]);
 
+  const backgroundPaused = Boolean(panel);
   const runStatus = useQuery({
-    queryKey: ["living-civ", "run-status", runId],
+    queryKey: ["city-run-status", runId],
     queryFn: ({ signal }) => workspaceApi<RunStatusResponse>("/api/run/status", { signal }),
-    refetchInterval: 2000,
+    staleTime: 900,
+    refetchInterval: backgroundPaused ? false : 2000,
     retry: false,
   });
 
@@ -319,7 +321,7 @@ export function LivingCivilizationWorkspace({
     queryKey: ["living-civ", "overview", runId],
     queryFn: ({ signal }) => workspaceApi<OverviewResponse>("/api/v2/civilization/overview", { signal }),
     refetchInterval: query => (
-      TERMINAL_STATUSES.has(String(query.state.data?.meta.status || "").toLowerCase()) ? false : 4000
+      backgroundPaused || TERMINAL_STATUSES.has(String(query.state.data?.meta.status || "").toLowerCase()) ? false : 4000
     ),
     retry: false,
   });
@@ -329,7 +331,7 @@ export function LivingCivilizationWorkspace({
   const pulse = useQuery({
     queryKey: ["living-civ", "pulse", runId],
     queryFn: ({ signal }) => workspaceApi<PulseResponse>("/api/v2/civilization/pulse", { signal }),
-    refetchInterval: isTerminal ? false : 4000,
+    refetchInterval: backgroundPaused || isTerminal ? false : 4000,
     retry: false,
   });
 
@@ -365,6 +367,7 @@ export function LivingCivilizationWorkspace({
         setRetryNotice(`Invalidated ${n} failed call${n === 1 ? "" : "s"} for retry and resumed simulation.`);
       }
       queryClient.invalidateQueries({ queryKey: ["living-civ"] });
+      queryClient.invalidateQueries({ queryKey: ["city-run-status", runId] });
     },
     onError: err => {
       setRetryNotice(err instanceof Error ? err.message : "Could not retry failed calls.");
@@ -652,6 +655,7 @@ export function LivingCivilizationWorkspace({
           onOpenCommInConsole={handleOpenCommInConsole}
           locateCitizenNonce={locateCitizenNonce}
           locateConvNonce={locateConvNonce}
+          paused={backgroundPaused || forkModalOpen || modelsModalOpen}
           theme={theme}
         />
 

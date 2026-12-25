@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MAP_VIEW_W,
   MAP_VIEW_H,
@@ -8,6 +8,7 @@ import {
   computeCitizenMotion,
   computeVehiclePosition,
   shortBuildingLabel,
+  type CityGrid,
   type GridPoint,
   type IsoPoint,
   type PlacedBuilding,
@@ -335,6 +336,182 @@ function isoWindowQuad(
   return `${x0.toFixed(1)},${(y0 - zb).toFixed(1)} ${x1.toFixed(1)},${(y1 - zb).toFixed(1)} ${x1.toFixed(1)},${(y1 - zt).toFixed(1)} ${x0.toFixed(1)},${(y0 - zt).toFixed(1)}`;
 }
 
+/** Memoized static island base (shadow, 2.5D slab, lawn, and canal water). */
+const StaticIslandGround = memo(function StaticIslandGround({
+  grid,
+  pal,
+}: {
+  grid: CityGrid;
+  pal: Palette;
+}) {
+  const g0 = grid.project(grid.minX, grid.minY);
+  const g1 = grid.project(grid.maxX, grid.minY);
+  const g2 = grid.project(grid.maxX, grid.maxY + grid.canalDepth);
+  const g3 = grid.project(grid.minX, grid.maxY + grid.canalDepth);
+  const slabDepth = 20;
+
+  return (
+    <g aria-hidden="true">
+      {/* Soft Island Ground Drop Shadow */}
+      <polygon
+        points={`${g0.x},${g0.y + 34} ${g1.x},${g1.y + 34} ${g2.x},${g2.y + 38} ${g3.x},${g3.y + 34}`}
+        fill={pal.shadow}
+        opacity="0.55"
+      />
+
+      {/* 2.5D Island Base Slab with Geological Strata Line */}
+      <polygon points={`${g3.x},${g3.y} ${g2.x},${g2.y} ${g2.x},${g2.y + slabDepth} ${g3.x},${g3.y + slabDepth}`} fill={pal.slabSideL} />
+      <polygon points={`${g2.x},${g2.y} ${g1.x},${g1.y} ${g1.x},${g1.y + slabDepth} ${g2.x},${g2.y + slabDepth}`} fill={pal.slabSideR} />
+      <line x1={g3.x} y1={g3.y + 8} x2={g2.x} y2={g2.y + 8} stroke={pal.slabStrata} strokeWidth="2.2" />
+      <line x1={g2.x} y1={g2.y + 8} x2={g1.x} y2={g1.y + 8} stroke={pal.slabStrata} strokeWidth="2.2" opacity="0.65" />
+
+      {/* Top Ground Lawn Surface */}
+      <polygon
+        points={grid.rectPolygon(grid.minX, grid.minY, grid.maxX - grid.minX, grid.maxY - grid.minY)}
+        fill={pal.grass}
+      />
+
+      {/* Scenic Canal Riverfront along South Edge */}
+      <polygon
+        points={grid.rectPolygon(grid.minX, grid.maxY, grid.maxX - grid.minX, grid.canalDepth)}
+        fill={pal.water}
+      />
+      <polygon
+        points={grid.rectPolygon(grid.minX, grid.maxY + 0.92, grid.maxX - grid.minX, 0.43)}
+        fill={pal.waterDeep}
+        opacity="0.55"
+      />
+    </g>
+  );
+});
+
+/** Memoized static city blocks, roads, bridges, plaza, fountain basin, and lamps. */
+const StaticCityInfrastructure = memo(function StaticCityInfrastructure({
+  grid,
+  pal,
+  theme,
+}: {
+  grid: CityGrid;
+  pal: Palette;
+  theme: "dark" | "light";
+}) {
+  const fc = grid.project(grid.fountainCenter.gx, grid.fountainCenter.gy);
+
+  return (
+    <g aria-hidden="true">
+      {/* Pedestrian Canal Bridges */}
+      {grid.bridges.map(bx => (
+        <g key={`bridge-${bx}`}>
+          <polygon points={grid.rectPolygon(bx - 0.38, grid.maxY - 0.04, 0.76, grid.canalDepth + 0.07, 4)} fill={pal.bridge} stroke={pal.roadLine} strokeWidth="1" />
+        </g>
+      ))}
+
+      {/* Slightly raised sidewalk pads under each urban block */}
+      {grid.blocks.map(blk => (
+        <polygon
+          key={`blk-${blk.col}-${blk.row}`}
+          points={grid.rectPolygon(blk.gx, blk.gy, blk.w, blk.d)}
+          fill={blk.isCivicPark ? pal.parkGrass : pal.sidewalk}
+          stroke={pal.grassAlt}
+          strokeWidth="1"
+        />
+      ))}
+
+      {/* Subtle Painted Corner District Signage */}
+      {grid.districtSigns.map(ds => {
+        const pt = grid.project(ds.gx, ds.gy);
+        return (
+          <text
+            key={ds.label}
+            x={pt.x}
+            y={pt.y}
+            textAnchor="middle"
+            fill={pal.districtInk}
+            fontSize="8.5"
+            fontWeight="700"
+            letterSpacing="0.09em"
+          >
+            {ds.label}
+          </text>
+        );
+      })}
+
+      {/* Central Founders Civic Park Plaza & Stone Fountain Basin */}
+      <polygon points={grid.rectPolygon(grid.parkPlazaRect.gx, grid.parkPlazaRect.gy, grid.parkPlazaRect.w, grid.parkPlazaRect.d)} fill={pal.plazaStone} opacity="0.94" />
+      <ellipse cx={fc.x} cy={fc.y} rx="21" ry="11" fill={pal.water} stroke={pal.plazaStone} strokeWidth="3" />
+
+      {/* Shared Boulevard Road Network */}
+      {grid.roadX.map(rx => (
+        <g key={`rx-${rx}`}>
+          <polygon points={grid.rectPolygon(rx - ROAD_HALF_WIDTH, grid.minY, ROAD_HALF_WIDTH * 2, grid.maxY - grid.minY)} fill={pal.road} />
+          {Array.from({ length: grid.rows * 3 }, (_, idx) => 1.6 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gy => {
+            const p0 = grid.project(rx, gy);
+            const p1 = grid.project(rx, gy + 0.52);
+            return <line key={`dl-x-${rx}-${gy}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
+          })}
+        </g>
+      ))}
+      {grid.roadY.map(ry => (
+        <g key={`ry-${ry}`}>
+          <polygon points={grid.rectPolygon(grid.minX, ry - ROAD_HALF_WIDTH, grid.maxX - grid.minX, ROAD_HALF_WIDTH * 2)} fill={pal.road} />
+          {Array.from({ length: grid.cols * 3 }, (_, idx) => 1.8 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gx => {
+            const p0 = grid.project(gx, ry);
+            const p1 = grid.project(gx + 0.52, ry);
+            return <line key={`dl-y-${ry}-${gx}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
+          })}
+        </g>
+      ))}
+
+      {/* Intersection Zebra Crosswalk Markers */}
+      {grid.roadX.map(rx =>
+        grid.roadY.map(ry => {
+          const pt = grid.project(rx, ry);
+          return <circle key={`xw-${rx}-${ry}`} cx={pt.x} cy={pt.y} r="3.4" fill={pal.crosswalk} opacity="0.34" />;
+        }),
+      )}
+
+      {/* Twilight Boulevard Streetlamps + Soft Light Pools */}
+      {grid.lamps.map((lp, idx) => {
+        const pt = grid.project(lp.gx, lp.gy);
+        return (
+          <g key={`lamp-${idx}`}>
+            {theme === "dark" && <ellipse cx={pt.x} cy={pt.y} rx="22" ry="11" fill="url(#lc-lamp-glow)" />}
+            <line x1={pt.x} y1={pt.y} x2={pt.x} y2={pt.y - 13} stroke={theme === "dark" ? "#94a3b8" : "#475569"} strokeWidth="1.3" />
+            <circle cx={pt.x} cy={pt.y - 14} r="2.2" fill={theme === "dark" ? "#fde68a" : "#e2e8f0"} />
+          </g>
+        );
+      })}
+    </g>
+  );
+});
+
+/** Memoized static isometric shade trees. */
+const StaticCityTrees = memo(function StaticCityTrees({
+  grid,
+  pal,
+}: {
+  grid: CityGrid;
+  pal: Palette;
+}) {
+  return (
+    <g aria-hidden="true">
+      {grid.trees.map((tr, i) => {
+        const pt = grid.project(tr.gx, tr.gy);
+        const s = tr.scale;
+        return (
+          <g key={`tree-${i}`} transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) scale(${s})`}>
+            <ellipse cx="2.5" cy="2" rx="10" ry="5" fill={pal.shadow} />
+            <rect x="-1.6" y="-9" width="3.2" height="10" rx="0.8" fill={pal.trunk} />
+            <circle cx="-4" cy="-12" r="5.8" fill={pal.treeShade} />
+            <circle cx="4" cy="-11.5" r="5.4" fill={pal.treeMid} />
+            <circle cx="0" cy="-16.5" r="6.8" fill={pal.treeTop} />
+          </g>
+        );
+      })}
+    </g>
+  );
+});
+
 export function CivilizationMap({
   cities,
   corridors,
@@ -352,6 +529,7 @@ export function CivilizationMap({
   onOpenCommInConsole,
   locateCitizenNonce,
   locateConvNonce,
+  paused = false,
   theme,
 }: {
   cities: CivCity[];
@@ -370,6 +548,7 @@ export function CivilizationMap({
   onOpenCommInConsole?: (convId: string) => void;
   locateCitizenNonce?: number;
   locateConvNonce?: number;
+  paused?: boolean;
   theme: "dark" | "light";
 }) {
   const pal = theme === "dark" ? DARK_PALETTE : LIGHT_PALETTE;
@@ -383,6 +562,9 @@ export function CivilizationMap({
   const [motionEnabled, setMotionEnabled] = useState(() => (
     !(typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
   ));
+  const [pageHidden, setPageHidden] = useState(() => (
+    typeof document !== "undefined" ? document.hidden : false
+  ));
   const [rotationPaused, setRotationPaused] = useState(() => (
     typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
   ));
@@ -391,10 +573,35 @@ export function CivilizationMap({
   const [selectedBuildingId, setSelectedBuildingId] = useState<string | null>(null);
   const [hoveredBuildingId, setHoveredBuildingId] = useState<string | null>(null);
   const [hoveredCitizenId, setHoveredCitizenId] = useState<number | null>(null);
+  const [focusedCitizenId, setFocusedCitizenId] = useState<number | null>(null);
+  const [rovingCitizenId, setRovingCitizenId] = useState<number | null>(null);
   const [autoConvIndex, setAutoConvIndex] = useState(0);
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const buildingPopoverRef = useRef<HTMLDivElement | null>(null);
+  const quotesToggleRef = useRef<HTMLButtonElement | null>(null);
   const buildingTriggerRefs = useRef(new Map<string, SVGGElement>());
+  const citizenTriggerRefs = useRef(new Map<number, SVGGElement>());
+  const citizenLegLRefs = useRef(new Map<number, SVGLineElement>());
+  const citizenLegRRefs = useRef(new Map<number, SVGLineElement>());
+  const shimmerRefs = useRef(new Map<number, SVGLineElement>());
+  const boatRef = useRef<SVGGElement | null>(null);
+  const fountainRippleRef = useRef<SVGEllipseElement | null>(null);
+  const vehicleRefs = useRef(new Map<string, SVGGElement>());
+  const craneRefs = useRef(new Map<string, {
+    rc: IsoPoint;
+    slotIndex: number;
+    jib: SVGLineElement | null;
+    stay: SVGLineElement | null;
+    cable: SVGLineElement | null;
+    hook: SVGRectElement | null;
+  }>());
+  const beaconRefs = useRef(new Map<string, SVGCircleElement>());
+  const smokeRefs = useRef(new Map<string, { el: SVGCircleElement; sx: number; rcY: number; sIdx: number }>());
+  const commPulseRefs = useRef(new Map<string, SVGCircleElement>());
+  const citizenLivePosRef = useRef(new Map<number, IsoPoint>());
+  const closeFocusTimerRef = useRef<number | null>(null);
+  const animSecRef = useRef(0);
 
   // Listen live to OS prefers-reduced-motion changes
   useEffect(() => {
@@ -411,8 +618,26 @@ export function CivilizationMap({
     return () => mq.removeEventListener?.("change", onChange);
   }, []);
 
+  // Pause map animation whenever tab/document is backgrounded
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => setPageHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // Clean up any pending popover focus-return timer on unmount
+  useEffect(() => () => {
+    if (closeFocusTimerRef.current !== null) {
+      window.clearTimeout(closeFocusTimerRef.current);
+      closeFocusTimerRef.current = null;
+    }
+  }, []);
+
   // Camera transform (pan/zoom inside viewBox)
   const [zoom, setZoom] = useState(1.0);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const [pan, setPan] = useState<IsoPoint>({ x: 0, y: 0 });
   const dragRef = useRef<{ x: number; y: number; startPanX: number; startPanY: number } | null>(null);
 
@@ -425,25 +650,18 @@ export function CivilizationMap({
     };
   }, []);
 
-  // Animation clock
-  const [animSec, setAnimSec] = useState(0);
-  useEffect(() => {
-    if (!motionEnabled || reducedMotion) return;
-    let raf = 0;
-    const start = performance.now();
-    const tick = (now: number) => {
-      setAnimSec((now - start) / 1000);
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [motionEnabled, reducedMotion]);
-
   const closeBuildingPopover = useCallback(() => {
     const prevId = selectedBuildingId;
     setSelectedBuildingId(null);
+    if (closeFocusTimerRef.current !== null) {
+      window.clearTimeout(closeFocusTimerRef.current);
+      closeFocusTimerRef.current = null;
+    }
     if (prevId) {
-      window.setTimeout(() => buildingTriggerRefs.current.get(prevId)?.focus(), 0);
+      closeFocusTimerRef.current = window.setTimeout(() => {
+        closeFocusTimerRef.current = null;
+        buildingTriggerRefs.current.get(prevId)?.focus();
+      }, 0);
     }
   }, [selectedBuildingId]);
 
@@ -509,14 +727,14 @@ export function CivilizationMap({
     return list.slice(0, 4);
   }, [stagedConversations, pinnedConv]);
 
-  // Auto-rotate spotlight every 7s unless pinned, paused, hovered, focused, or reduced-motion
+  // Auto-rotate spotlight every 7s unless pinned, paused, hovered, focused, or hidden
   useEffect(() => {
-    if (spotlightConvId || rotationPaused || dockFocusedOrHovered || displayedConvs.length <= 1) return;
+    if (spotlightConvId || rotationPaused || paused || pageHidden || dockFocusedOrHovered || displayedConvs.length <= 1) return;
     const id = window.setInterval(() => {
       setAutoConvIndex(i => (i + 1) % displayedConvs.length);
     }, 7000);
     return () => window.clearInterval(id);
-  }, [spotlightConvId, rotationPaused, dockFocusedOrHovered, displayedConvs.length]);
+  }, [spotlightConvId, rotationPaused, paused, pageHidden, dockFocusedOrHovered, displayedConvs.length]);
 
   const activeDockConv = useMemo(() => {
     if (pinnedConv) return pinnedConv;
@@ -543,6 +761,13 @@ export function CivilizationMap({
     return anchors;
   }, [displayedConvs, grid.conversationSpots]);
 
+  // Move focus into the building inspector popover when opened for keyboard users (SC 2.4.3)
+  useEffect(() => {
+    if (selectedBuildingId && viewMode === "city") {
+      buildingPopoverRef.current?.focus();
+    }
+  }, [selectedBuildingId, viewMode]);
+
   const citizenFrames = useMemo(() => {
     return cityCitizens
       .map(cit => ({
@@ -551,13 +776,13 @@ export function CivilizationMap({
           cit,
           layout.byPlaceId,
           conversationAnchors.get(cit.id),
-          animSec,
+          0,
           motionEnabled && !reducedMotion,
           grid,
         ),
       }))
       .sort((a, b) => (a.frame.point.gx + a.frame.point.gy) - (b.frame.point.gx + b.frame.point.gy));
-  }, [cityCitizens, layout.byPlaceId, conversationAnchors, animSec, motionEnabled, reducedMotion, grid]);
+  }, [cityCitizens, layout.byPlaceId, conversationAnchors, motionEnabled, reducedMotion, grid]);
 
   const frameByCitizenId = useMemo(() => {
     const m = new Map<number, IsoPoint>();
@@ -565,18 +790,38 @@ export function CivilizationMap({
     return m;
   }, [citizenFrames]);
 
+  useEffect(() => {
+    const next = new Map<number, IsoPoint>();
+    for (const item of citizenFrames) next.set(item.citizen.id, item.frame.screen);
+    citizenLivePosRef.current = next;
+  }, [citizenFrames]);
+
+  const activeRovingCitizenId = useMemo(() => {
+    if (rovingCitizenId != null && citizenById.has(rovingCitizenId)) return rovingCitizenId;
+    if (selectedCitizenId != null && citizenById.has(selectedCitizenId)) return selectedCitizenId;
+    if (locateCitizenId != null && citizenById.has(locateCitizenId)) return locateCitizenId;
+    const talking = citizenFrames.find(item => item.frame.conversing)?.citizen.id;
+    return talking ?? citizenFrames[0]?.citizen.id ?? null;
+  }, [rovingCitizenId, selectedCitizenId, locateCitizenId, citizenById, citizenFrames]);
+
+  const moveCitizenFocus = useCallback((currentIdx: number, nextIdx: number) => {
+    const target = citizenFrames[nextIdx]?.citizen;
+    if (!target || nextIdx === currentIdx) return;
+    setRovingCitizenId(target.id);
+    citizenTriggerRefs.current.get(target.id)?.focus();
+  }, [citizenFrames]);
+
   // Locate citizen camera centering (clamped neatly inside bounds)
   useEffect(() => {
     const targetId = locateCitizenId ?? selectedCitizenId;
     if (!locateCitizenNonce || targetId == null) return;
-    const pt = frameByCitizenId.get(targetId);
+    const pt = citizenLivePosRef.current.get(targetId) ?? frameByCitizenId.get(targetId);
     if (!pt) return;
     setViewMode("city");
-    const targetZoom = Math.max(zoom, 1.3);
+    const targetZoom = Math.max(zoomRef.current, 1.3);
     setZoom(targetZoom);
     setPan(clampPan((MAP_VIEW_W / 2 - pt.x) * targetZoom, (MAP_VIEW_H / 2 - pt.y) * targetZoom, targetZoom));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locateCitizenNonce, locateCitizenId, selectedCitizenId, selectedCityId]);
+  }, [locateCitizenNonce, locateCitizenId, selectedCitizenId, selectedCityId, frameByCitizenId, clampPan]);
 
   // Spotlight conversation camera centering (gentle zoom, never clips the island edge)
   useEffect(() => {
@@ -586,15 +831,17 @@ export function CivilizationMap({
     setShowArcs(true);
     const conv = conversations.find(c => c.id === spotlightConvId);
     if (!conv || conv.participants.length === 0) return;
-    const p0 = frameByCitizenId.get(conv.participants[0].id);
-    const p1 = conv.participants[1] ? frameByCitizenId.get(conv.participants[1].id) : undefined;
+    const p0 = citizenLivePosRef.current.get(conv.participants[0].id) ?? frameByCitizenId.get(conv.participants[0].id);
+    const p1 = conv.participants[1]
+      ? (citizenLivePosRef.current.get(conv.participants[1].id) ?? frameByCitizenId.get(conv.participants[1].id))
+      : undefined;
     const anchor = p0 && p1 ? { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 } : (p0 ?? p1);
     if (!anchor) return;
-    const targetZoom = Math.max(1.0, Math.min(1.22, zoom < 1.1 ? 1.15 : zoom));
+    const curZoom = zoomRef.current;
+    const targetZoom = Math.max(1.0, Math.min(1.22, curZoom < 1.1 ? 1.15 : curZoom));
     setZoom(targetZoom);
     setPan(clampPan((MAP_VIEW_W / 2 - anchor.x) * targetZoom, (MAP_VIEW_H / 2 - anchor.y) * targetZoom, targetZoom));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locateConvNonce, spotlightConvId, selectedCityId, pinnedConv?.id]);
+  }, [locateConvNonce, spotlightConvId, selectedCityId, pinnedConv?.id, conversations, frameByCitizenId, clampPan]);
 
   const resetCamera = useCallback(() => {
     setZoom(1.0);
@@ -680,11 +927,10 @@ export function CivilizationMap({
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.1 : 0.91;
-      setZoom(z => {
-        const next = Math.max(0.85, Math.min(2.3, z * factor));
-        setPan(p => clampPan(p.x, p.y, next));
-        return next;
-      });
+      const next = Math.max(0.85, Math.min(2.3, zoomRef.current * factor));
+      zoomRef.current = next;
+      setZoom(next);
+      setPan(p => clampPan(p.x, p.y, next));
     };
     svg.addEventListener("wheel", handleWheel, { passive: false });
     return () => svg.removeEventListener("wheel", handleWheel);
@@ -697,6 +943,123 @@ export function CivilizationMap({
     else if (e.key === "ArrowDown") { e.preventDefault(); nudgePan(0, -40); }
   };
 
+  // Ref-driven 60 FPS animation loop (zero React re-renders per frame; pauses when hidden/modal-covered/reduced-motion)
+  const applyAnimationFrame = useCallback((sec: number, animated: boolean) => {
+    // 1. Canal shimmers
+    grid.canalShimmers.forEach((wx, idx) => {
+      const el = shimmerRefs.current.get(idx);
+      if (!el) return;
+      const shift = animated ? Math.sin(sec * 1.4 + idx) * 0.25 : 0;
+      const a = grid.project(wx + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
+      const b = grid.project(wx + 0.9 + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
+      el.setAttribute("x1", String(a.x));
+      el.setAttribute("y1", String(a.y));
+      el.setAttribute("x2", String(b.x));
+      el.setAttribute("y2", String(b.y));
+    });
+
+    // 2. Canal water taxi
+    if (boatRef.current) {
+      const boatU = ((sec * 0.045) % 1) * (grid.maxX - grid.minX - 1.6) + grid.minX + 0.8;
+      const boatPt = grid.project(boatU, grid.maxY + 0.68, 2);
+      boatRef.current.setAttribute("transform", `translate(${boatPt.x.toFixed(1)}, ${boatPt.y.toFixed(1)})`);
+    }
+
+    // 3. Park fountain ripple
+    if (fountainRippleRef.current) {
+      const ripple = animated ? (sec * 1.05) % 1 : 0.4;
+      fountainRippleRef.current.setAttribute("rx", String(6 + ripple * 13));
+      fountainRippleRef.current.setAttribute("ry", String(3 + ripple * 6.5));
+      fountainRippleRef.current.setAttribute("stroke-opacity", String(0.78 - ripple * 0.65));
+    }
+
+    // 4. Street vehicles
+    for (const v of grid.vehicles) {
+      const el = vehicleRefs.current.get(v.id);
+      if (!el) continue;
+      const pos = computeVehiclePosition(v, animated ? sec : 0, grid);
+      const pt = grid.project(pos.point.gx, pos.point.gy, 2);
+      el.setAttribute("transform", `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
+    }
+
+    // 5. Building cranes, listed spires, and factory smokestacks
+    for (const crane of craneRefs.current.values()) {
+      const swing = animated ? Math.sin(sec * 0.6 + crane.slotIndex) * 14 : 6;
+      const tipX = String(crane.rc.x + 14 + swing * 0.4);
+      const cableX = String(crane.rc.x + 10 + swing * 0.35);
+      crane.jib?.setAttribute("x2", tipX);
+      crane.stay?.setAttribute("x2", tipX);
+      crane.cable?.setAttribute("x1", cableX);
+      crane.cable?.setAttribute("x2", cableX);
+      crane.hook?.setAttribute("x", String(crane.rc.x + 7.5 + swing * 0.35));
+    }
+    const beaconOpacity = String(animated ? 0.55 + 0.45 * Math.sin(sec * 3.5) : 1);
+    for (const el of beaconRefs.current.values()) {
+      el.setAttribute("opacity", beaconOpacity);
+    }
+    for (const smoke of smokeRefs.current.values()) {
+      const puff = animated ? (sec * 0.4 + smoke.sIdx * 0.5) % 1 : 0.4;
+      smoke.el.setAttribute("cx", String(smoke.sx + 4 + puff * 6));
+      smoke.el.setAttribute("cy", String(smoke.rcY - 21 - puff * 10));
+      smoke.el.setAttribute("r", String(2.5 + puff * 3.5));
+      smoke.el.setAttribute("opacity", String(0.42 - puff * 0.38));
+    }
+
+    // 6. Articulated citizens (position, conversational bob, walking stride)
+    for (const { citizen } of citizenFrames) {
+      const g = citizenTriggerRefs.current.get(citizen.id);
+      if (!g) continue;
+      const frame = computeCitizenMotion(
+        citizen,
+        layout.byPlaceId,
+        conversationAnchors.get(citizen.id),
+        sec,
+        animated,
+        grid,
+      );
+      citizenLivePosRef.current.set(citizen.id, frame.screen);
+      const bob = frame.conversing && animated ? Math.sin(sec * 4.2 + citizen.id) * 1.1 : 0;
+      g.setAttribute("transform", `translate(${frame.screen.x.toFixed(1)}, ${(frame.screen.y + bob).toFixed(1)})`);
+      const legOffset = frame.moving ? frame.stride * 3 : 0;
+      citizenLegLRefs.current.get(citizen.id)?.setAttribute("x2", String(-1.9 - legOffset));
+      citizenLegRRefs.current.get(citizen.id)?.setAttribute("x2", String(1.9 + legOffset));
+    }
+
+    // 7. Communication arc pulses
+    for (const arc of commArcs) {
+      const el = commPulseRefs.current.get(arc.id);
+      if (!el) continue;
+      const pulseT = animated ? (sec * 0.42 + arc.idx * 0.27) % 1 : 0.5;
+      const qx = (1 - pulseT) * (1 - pulseT) * arc.a.x + 2 * (1 - pulseT) * pulseT * arc.ctrl.x + pulseT * pulseT * arc.b.x;
+      const qy = (1 - pulseT) * (1 - pulseT) * (arc.a.y - 16) + 2 * (1 - pulseT) * pulseT * arc.ctrl.y + pulseT * pulseT * (arc.b.y - 16);
+      el.setAttribute("cx", String(qx));
+      el.setAttribute("cy", String(qy));
+    }
+  }, [grid, citizenFrames, layout.byPlaceId, conversationAnchors, commArcs]);
+
+  const motionAllowed = motionEnabled && !reducedMotion;
+  const animateActive = motionAllowed && !paused && !pageHidden && viewMode === "city";
+
+  useEffect(() => {
+    if (viewMode !== "city") return;
+    if (!animateActive) {
+      // Freeze cleanly at animSecRef.current when paused/hidden, or rest pose when motion is off.
+      applyAnimationFrame(motionAllowed ? animSecRef.current : 0, motionAllowed);
+      return;
+    }
+    let raf = 0;
+    let prevNow = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - prevNow) / 1000));
+      prevNow = now;
+      animSecRef.current += dt;
+      applyAnimationFrame(animSecRef.current, true);
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [animateActive, motionAllowed, viewMode, applyAnimationFrame]);
+
   const dockSpeaker = activeDockConv?.turns[activeDockConv.turns.length - 1] ?? null;
   const dockRecipient = activeDockConv?.participants.find(p => p.id !== dockSpeaker?.agent_id) ?? null;
 
@@ -708,15 +1071,9 @@ export function CivilizationMap({
   const flashLabel = duplicateTierModels ? `Flash · ${flashModel}` : flashModel;
   const premiumLabel = duplicateTierModels ? `Premium · ${premiumModel}` : premiumModel;
 
-  const g0 = grid.project(grid.minX, grid.minY);
-  const g1 = grid.project(grid.maxX, grid.minY);
-  const g2 = grid.project(grid.maxX, grid.maxY + grid.canalDepth);
-  const g3 = grid.project(grid.minX, grid.maxY + grid.canalDepth);
-  const slabDepth = 20;
-
-  // Canal water taxi animation
-  const boatU = ((animSec * 0.045) % 1) * (grid.maxX - grid.minX - 1.6) + grid.minX + 0.8;
-  const boatPt = grid.project(boatU, grid.maxY + 0.68, 2);
+  // Deterministic initial canal water taxi position (imperatively updated by rAF)
+  const boatPt = grid.project(grid.minX + 0.8, grid.maxY + 0.68, 2);
+  const fc = grid.project(grid.fountainCenter.gx, grid.fountainCenter.gy);
 
   const stageSummary = `${grid.stageLabel} · ${layout.placed.length}/${grid.lots.length} lots${grid.maxRing > 0 ? ` · Ring ${grid.maxRing}` : ""}`;
 
@@ -742,7 +1099,7 @@ export function CivilizationMap({
         <div className="lc-map-controls" role="group" aria-label="Map layers and camera">
           {viewMode === "city" && (
             <>
-              <button type="button" className={`lc-chip-btn ${showDock ? "is-on" : ""}`} aria-pressed={showDock} onClick={() => setShowDock(v => !v)}>
+              <button ref={quotesToggleRef} type="button" className={`lc-chip-btn ${showDock ? "is-on" : ""}`} aria-pressed={showDock} onClick={() => setShowDock(v => !v)}>
                 Quotes
               </button>
               <button type="button" className={`lc-chip-btn ${showArcs ? "is-on" : ""}`} aria-pressed={showArcs} onClick={() => setShowArcs(v => !v)}>
@@ -761,13 +1118,32 @@ export function CivilizationMap({
               >
                 Motion
               </button>
+              <div className="lc-zoom-group" role="group" aria-label="Zoom and reset camera">
+                <button
+                  type="button"
+                  className="lc-chip-btn"
+                  aria-label="Zoom out"
+                  onClick={() => {
+                    const next = Math.max(0.85, zoomRef.current / 1.18);
+                    zoomRef.current = next;
+                    setZoom(next);
+                    setPan(p => clampPan(p.x, p.y, next));
+                  }}
+                >−</button>
+                <button type="button" className="lc-chip-btn" aria-label="Reset camera" onClick={resetCamera}>Reset</button>
+                <button
+                  type="button"
+                  className="lc-chip-btn"
+                  aria-label="Zoom in"
+                  onClick={() => {
+                    const next = Math.min(2.3, zoomRef.current * 1.18);
+                    zoomRef.current = next;
+                    setZoom(next);
+                  }}
+                >+</button>
+              </div>
             </>
           )}
-          <div className="lc-zoom-group" role="group" aria-label="Zoom and reset camera">
-            <button type="button" className="lc-chip-btn" aria-label="Zoom out" onClick={() => setZoom(z => { const n = Math.max(0.85, z / 1.18); setPan(p => clampPan(p.x, p.y, n)); return n; })}>−</button>
-            <button type="button" className="lc-chip-btn" aria-label="Reset camera" onClick={resetCamera}>Reset</button>
-            <button type="button" className="lc-chip-btn" aria-label="Zoom in" onClick={() => setZoom(z => Math.min(2.3, z * 1.18))}>+</button>
-          </div>
         </div>
       </header>
 
@@ -781,7 +1157,7 @@ export function CivilizationMap({
             preserveAspectRatio="xMidYMid meet"
             role="group"
             tabIndex={0}
-            aria-label={`Isometric ${grid.stageLabel.toLowerCase()} of ${activeCity?.name || "Foundersburg"} with ${layout.placed.length} of ${grid.lots.length} lots used and ${cityCitizens.length} citizens. Use arrow keys to pan.`}
+            aria-label={`Isometric ${grid.stageLabel.toLowerCase()} of ${activeCity?.name || "Foundersburg"} with ${layout.placed.length} of ${grid.lots.length} lots used and ${cityCitizens.length} citizens. Use arrow keys to pan the map, or tab into a citizen and use arrow keys to move between citizens.`}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -816,164 +1192,73 @@ export function CivilizationMap({
             <ellipse cx={MAP_VIEW_W / 2} cy={MAP_VIEW_H * 0.56} rx="490" ry="230" fill="url(#lc-island-glow)" aria-hidden="true" />
 
             <g transform={cameraTransform}>
-              {/* Soft Island Ground Drop Shadow */}
-              <polygon
-                points={`${g0.x},${g0.y + 34} ${g1.x},${g1.y + 34} ${g2.x},${g2.y + 38} ${g3.x},${g3.y + 34}`}
-                fill={pal.shadow}
-                opacity="0.55"
-                aria-hidden="true"
-              />
+              <StaticIslandGround grid={grid} pal={pal} />
 
-              {/* 2.5D Island Base Slab with Geological Strata Line */}
-              <polygon points={`${g3.x},${g3.y} ${g2.x},${g2.y} ${g2.x},${g2.y + slabDepth} ${g3.x},${g3.y + slabDepth}`} fill={pal.slabSideL} />
-              <polygon points={`${g2.x},${g2.y} ${g1.x},${g1.y} ${g1.x},${g1.y + slabDepth} ${g2.x},${g2.y + slabDepth}`} fill={pal.slabSideR} />
-              <line x1={g3.x} y1={g3.y + 8} x2={g2.x} y2={g2.y + 8} stroke={pal.slabStrata} strokeWidth="2.2" aria-hidden="true" />
-              <line x1={g2.x} y1={g2.y + 8} x2={g1.x} y2={g1.y + 8} stroke={pal.slabStrata} strokeWidth="2.2" opacity="0.65" aria-hidden="true" />
-
-              {/* Top Ground Lawn Surface */}
-              <polygon
-                points={grid.rectPolygon(grid.minX, grid.minY, grid.maxX - grid.minX, grid.maxY - grid.minY)}
-                fill={pal.grass}
-              />
-
-              {/* Scenic Canal Riverfront along South Edge */}
-              <polygon
-                points={grid.rectPolygon(grid.minX, grid.maxY, grid.maxX - grid.minX, grid.canalDepth)}
-                fill={pal.water}
-              />
-              <polygon
-                points={grid.rectPolygon(grid.minX, grid.maxY + 0.92, grid.maxX - grid.minX, 0.43)}
-                fill={pal.waterDeep}
-                opacity="0.55"
-              />
-              {/* Animated Canal Shimmer Lines */}
+              {/* Animated Canal Shimmer Lines (ref-driven) */}
               {grid.canalShimmers.map((wx, idx) => {
-                const shift = motionEnabled && !reducedMotion ? Math.sin(animSec * 1.4 + idx) * 0.25 : 0;
-                const a = grid.project(wx + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
-                const b = grid.project(wx + 0.9 + shift, grid.maxY + 0.36 + (idx % 2) * 0.36);
+                const a = grid.project(wx, grid.maxY + 0.36 + (idx % 2) * 0.36);
+                const b = grid.project(wx + 0.9, grid.maxY + 0.36 + (idx % 2) * 0.36);
                 return (
-                  <line key={wx} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={pal.waterHighlight} strokeWidth="1.8" strokeOpacity="0.42" strokeLinecap="round" aria-hidden="true" />
+                  <line
+                    key={wx}
+                    ref={el => {
+                      if (el) shimmerRefs.current.set(idx, el);
+                      else shimmerRefs.current.delete(idx);
+                    }}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                    stroke={pal.waterHighlight}
+                    strokeWidth="1.8"
+                    strokeOpacity="0.42"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  />
                 );
               })}
 
-              {/* Small Animated Canal Water Taxi with Wake */}
-              <g transform={`translate(${boatPt.x.toFixed(1)}, ${boatPt.y.toFixed(1)})`} aria-hidden="true">
+              {/* Small Animated Canal Water Taxi with Wake (ref-driven) */}
+              <g ref={boatRef} transform={`translate(${boatPt.x.toFixed(1)}, ${boatPt.y.toFixed(1)})`} aria-hidden="true">
                 <line x1="-22" y1="-6" x2="-6" y2="-2" stroke={pal.waterHighlight} strokeWidth="1.8" strokeOpacity="0.55" strokeLinecap="round" />
                 <polygon points="-9,1 7,5 12,1 -4,-3" fill={theme === "dark" ? "#e2e8f0" : "#ffffff"} stroke={pal.outline} strokeWidth="0.7" />
                 <rect x="-3" y="-4" width="6" height="4" rx="1" fill={pal.arcPublic} />
               </g>
 
-              {/* Pedestrian Canal Bridges */}
-              {grid.bridges.map(bx => (
-                <g key={`bridge-${bx}`} aria-hidden="true">
-                  <polygon points={grid.rectPolygon(bx - 0.38, grid.maxY - 0.04, 0.76, grid.canalDepth + 0.07, 4)} fill={pal.bridge} stroke={pal.roadLine} strokeWidth="1" />
-                </g>
-              ))}
+              <StaticCityInfrastructure grid={grid} pal={pal} theme={theme} />
 
-              {/* Slightly raised sidewalk pads under each urban block */}
-              {grid.blocks.map(blk => (
-                <polygon
-                  key={`blk-${blk.col}-${blk.row}`}
-                  points={grid.rectPolygon(blk.gx, blk.gy, blk.w, blk.d)}
-                  fill={blk.isCivicPark ? pal.parkGrass : pal.sidewalk}
-                  stroke={pal.grassAlt}
-                  strokeWidth="1"
+              {/* Animated Central Fountain Ripple & Water Jet */}
+              <g aria-hidden="true">
+                <ellipse
+                  ref={fountainRippleRef}
+                  cx={fc.x}
+                  cy={fc.y}
+                  rx={6 + 0.4 * 13}
+                  ry={3 + 0.4 * 6.5}
+                  fill="none"
+                  stroke={pal.waterHighlight}
+                  strokeOpacity={0.78 - 0.4 * 0.65}
+                  strokeWidth="1.2"
                 />
-              ))}
+                <circle cx={fc.x} cy={fc.y - 4.5} r="3" fill={pal.waterHighlight} />
+              </g>
 
-              {/* Subtle Painted Corner District Signage */}
-              {grid.districtSigns.map(ds => {
-                const pt = grid.project(ds.gx, ds.gy);
-                return (
-                  <text
-                    key={ds.label}
-                    x={pt.x}
-                    y={pt.y}
-                    textAnchor="middle"
-                    fill={pal.districtInk}
-                    fontSize="8.5"
-                    fontWeight="700"
-                    letterSpacing="0.09em"
-                    aria-hidden="true"
-                  >
-                    {ds.label}
-                  </text>
-                );
-              })}
-
-              {/* Central Founders Civic Park Plaza, Radial Paths & Stone Fountain */}
-              <polygon points={grid.rectPolygon(grid.parkPlazaRect.gx, grid.parkPlazaRect.gy, grid.parkPlazaRect.w, grid.parkPlazaRect.d)} fill={pal.plazaStone} opacity="0.94" />
-              {(() => {
-                const fc = grid.project(grid.fountainCenter.gx, grid.fountainCenter.gy);
-                const ripple = motionEnabled && !reducedMotion ? (animSec * 1.05) % 1 : 0.4;
-                return (
-                  <g aria-hidden="true">
-                    <ellipse cx={fc.x} cy={fc.y} rx="21" ry="11" fill={pal.water} stroke={pal.plazaStone} strokeWidth="3" />
-                    <ellipse
-                      cx={fc.x}
-                      cy={fc.y}
-                      rx={6 + ripple * 13}
-                      ry={3 + ripple * 6.5}
-                      fill="none"
-                      stroke={pal.waterHighlight}
-                      strokeOpacity={0.78 - ripple * 0.65}
-                      strokeWidth="1.2"
-                    />
-                    <circle cx={fc.x} cy={fc.y - 4.5} r="3" fill={pal.waterHighlight} />
-                  </g>
-                );
-              })()}
-
-              {/* Shared Boulevard Road Network */}
-              {grid.roadX.map(rx => (
-                <g key={`rx-${rx}`} aria-hidden="true">
-                  <polygon points={grid.rectPolygon(rx - ROAD_HALF_WIDTH, grid.minY, ROAD_HALF_WIDTH * 2, grid.maxY - grid.minY)} fill={pal.road} />
-                  {Array.from({ length: grid.rows * 3 }, (_, idx) => 1.6 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gy => {
-                    const p0 = grid.project(rx, gy);
-                    const p1 = grid.project(rx, gy + 0.52);
-                    return <line key={`dl-x-${rx}-${gy}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
-                  })}
-                </g>
-              ))}
-              {grid.roadY.map(ry => (
-                <g key={`ry-${ry}`} aria-hidden="true">
-                  <polygon points={grid.rectPolygon(grid.minX, ry - ROAD_HALF_WIDTH, grid.maxX - grid.minX, ROAD_HALF_WIDTH * 2)} fill={pal.road} />
-                  {Array.from({ length: grid.cols * 3 }, (_, idx) => 1.8 + Math.floor(idx / 3) * 4 + (idx % 3) * 1.2).map(gx => {
-                    const p0 = grid.project(gx, ry);
-                    const p1 = grid.project(gx + 0.52, ry);
-                    return <line key={`dl-y-${ry}-${gx}`} x1={p0.x} y1={p0.y} x2={p1.x} y2={p1.y} stroke={pal.roadLine} strokeWidth="1.4" strokeDasharray="4 4" />;
-                  })}
-                </g>
-              ))}
-
-              {/* Intersection Zebra Crosswalk Markers */}
-              {grid.roadX.map(rx =>
-                grid.roadY.map(ry => {
-                  const pt = grid.project(rx, ry);
-                  return <circle key={`xw-${rx}-${ry}`} cx={pt.x} cy={pt.y} r="3.4" fill={pal.crosswalk} opacity="0.34" aria-hidden="true" />;
-                }),
-              )}
-
-              {/* Twilight Boulevard Streetlamps + Soft Light Pools */}
-              {grid.lamps.map((lp, idx) => {
-                const pt = grid.project(lp.gx, lp.gy);
-                return (
-                  <g key={`lamp-${idx}`} aria-hidden="true">
-                    {theme === "dark" && <ellipse cx={pt.x} cy={pt.y} rx="22" ry="11" fill="url(#lc-lamp-glow)" />}
-                    <line x1={pt.x} y1={pt.y} x2={pt.x} y2={pt.y - 13} stroke={theme === "dark" ? "#94a3b8" : "#475569"} strokeWidth="1.3" />
-                    <circle cx={pt.x} cy={pt.y - 14} r="2.2" fill={theme === "dark" ? "#fde68a" : "#e2e8f0"} />
-                  </g>
-                );
-              })}
-
-              {/* Animated Lane-Offset Street Traffic */}
+              {/* Animated Lane-Offset Street Traffic (ref-driven) */}
               {grid.vehicles.map(v => {
-                const pos = computeVehiclePosition(v, motionEnabled && !reducedMotion ? animSec : 0, grid);
+                const pos = computeVehiclePosition(v, 0, grid);
                 const pt = grid.project(pos.point.gx, pos.point.gy, 2);
                 const bodyCol = v.kind === "shuttle" ? (theme === "dark" ? "#38bdf8" : "#0284c7") : v.kind === "van" ? (theme === "dark" ? "#f59e0b" : "#b45309") : (theme === "dark" ? "#e2e8f0" : "#e44732");
                 const len = v.kind === "shuttle" ? 13 : 9;
                 return (
-                  <g key={v.id} transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`} aria-hidden="true">
+                  <g
+                    key={v.id}
+                    ref={el => {
+                      if (el) vehicleRefs.current.set(v.id, el);
+                      else vehicleRefs.current.delete(v.id);
+                    }}
+                    transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`}
+                    aria-hidden="true"
+                  >
                     <ellipse cx="0" cy="2" rx={len * 0.6} ry="3.2" fill={pal.shadow} />
                     <rect x={-len / 2} y="-4.2" width={len} height="5.2" rx="1.8" fill={bodyCol} stroke={pal.outline} strokeWidth="0.6" />
                     <rect x={-len / 4} y="-6.2" width={len / 2} height="2.6" rx="1" fill={theme === "dark" ? "#0f172a" : "#bae6fd"} opacity="0.82" />
@@ -981,20 +1266,7 @@ export function CivilizationMap({
                 );
               })}
 
-              {/* Layered Multi-Cluster Isometric Shade Trees */}
-              {grid.trees.map((tr, i) => {
-                const pt = grid.project(tr.gx, tr.gy);
-                const s = tr.scale;
-                return (
-                  <g key={`tree-${i}`} transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) scale(${s})`} aria-hidden="true">
-                    <ellipse cx="2.5" cy="2" rx="10" ry="5" fill={pal.shadow} />
-                    <rect x="-1.6" y="-9" width="3.2" height="10" rx="0.8" fill={pal.trunk} />
-                    <circle cx="-4" cy="-12" r="5.8" fill={pal.treeShade} />
-                    <circle cx="4" cy="-11.5" r="5.4" fill={pal.treeMid} />
-                    <circle cx="0" cy="-16.5" r="6.8" fill={pal.treeTop} />
-                  </g>
-                );
-              })}
+              <StaticCityTrees grid={grid} pal={pal} />
 
               {/* 2.5D Handcrafted Architectural Buildings (back-to-front painter's order) */}
               {layout.placed.map(pb => {
@@ -1026,7 +1298,29 @@ export function CivilizationMap({
                 const rc = grid.project(gx + w / 2, gy + d / 2, h);
                 const labelText = b.display_name || b.name;
                 const rows = h >= 44 ? [0.2, 0.42, 0.64, 0.82] : h >= 34 ? [0.22, 0.46, 0.7] : h >= 24 ? [0.26, 0.58] : [0.35];
-                const craneSwing = motionEnabled && !reducedMotion ? Math.sin(animSec * 0.6 + b.slot_index) * 14 : 6;
+                const craneSwing = 6;
+
+                const updateCraneRef = (patch: Partial<{
+                  jib: SVGLineElement | null;
+                  stay: SVGLineElement | null;
+                  cable: SVGLineElement | null;
+                  hook: SVGRectElement | null;
+                }>) => {
+                  const prev = craneRefs.current.get(b.id) ?? {
+                    rc,
+                    slotIndex: b.slot_index,
+                    jib: null,
+                    stay: null,
+                    cable: null,
+                    hook: null,
+                  };
+                  const next = { ...prev, rc, slotIndex: b.slot_index, ...patch };
+                  if (!next.jib && !next.stay && !next.cable && !next.hook) {
+                    craneRefs.current.delete(b.id);
+                  } else {
+                    craneRefs.current.set(b.id, next);
+                  }
+                };
 
                 return (
                   <g
@@ -1142,14 +1436,14 @@ export function CivilizationMap({
                           strokeWidth="1.6"
                           strokeDasharray="4 2"
                         />
-                        {/* Animated Lattice Tower Crane & Hook Line */}
+                        {/* Animated Lattice Tower Crane & Hook Line (ref-driven) */}
                         <rect x={rc.x - 14} y={rc.y - 38} width="4" height="39" fill="#d97706" stroke={pal.outline} strokeWidth="0.6" />
-                        <line x1={rc.x - 26} y1={rc.y - 35} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#f59e0b" strokeWidth="2.8" strokeLinecap="round" />
-                        <line x1={rc.x - 12} y1={rc.y - 43} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#fbbf24" strokeWidth="1" />
+                        <line ref={el => updateCraneRef({ jib: el })} x1={rc.x - 26} y1={rc.y - 35} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#f59e0b" strokeWidth="2.8" strokeLinecap="round" />
+                        <line ref={el => updateCraneRef({ stay: el })} x1={rc.x - 12} y1={rc.y - 43} x2={rc.x + 14 + craneSwing * 0.4} y2={rc.y - 37} stroke="#fbbf24" strokeWidth="1" />
                         <line x1={rc.x - 12} y1={rc.y - 43} x2={rc.x - 24} y2={rc.y - 35} stroke="#fbbf24" strokeWidth="1" />
                         <rect x={rc.x - 27} y={rc.y - 36.5} width="5.5" height="4" rx="0.6" fill="#475569" />
-                        <line x1={rc.x + 10 + craneSwing * 0.35} y1={rc.y - 36.5} x2={rc.x + 10 + craneSwing * 0.35} y2={rc.y - 19} stroke="#e2e8f0" strokeWidth="0.9" />
-                        <rect x={rc.x + 7.5 + craneSwing * 0.35} y={rc.y - 19} width="5" height="4" rx="0.5" fill="#f59e0b" />
+                        <line ref={el => updateCraneRef({ cable: el })} x1={rc.x + 10 + craneSwing * 0.35} y1={rc.y - 36.5} x2={rc.x + 10 + craneSwing * 0.35} y2={rc.y - 19} stroke="#e2e8f0" strokeWidth="0.9" />
+                        <rect ref={el => updateCraneRef({ hook: el })} x={rc.x + 7.5 + craneSwing * 0.35} y={rc.y - 19} width="5" height="4" rx="0.5" fill="#f59e0b" />
                       </g>
                     )}
 
@@ -1217,19 +1511,40 @@ export function CivilizationMap({
                         {/* Setback skyline penthouse + illuminated spire */}
                         <polygon points={grid.rectPolygon(gx + 0.24, gy + 0.22, w - 0.48, d - 0.44, h + 13)} fill={col.roof} stroke={col.accent} strokeWidth="1.1" />
                         <line x1={rc.x} y1={rc.y - 12} x2={rc.x} y2={rc.y - 30} stroke={col.accent} strokeWidth="2" />
-                        <circle cx={rc.x} cy={rc.y - 31} r="3" fill={col.accent} opacity={motionEnabled && !reducedMotion ? (0.55 + 0.45 * Math.sin(animSec * 3.5)) : 1} />
+                        <circle
+                          ref={el => {
+                            if (el) beaconRefs.current.set(b.id, el);
+                            else beaconRefs.current.delete(b.id);
+                          }}
+                          cx={rc.x}
+                          cy={rc.y - 31}
+                          r="3"
+                          fill={col.accent}
+                          opacity={1}
+                        />
                       </g>
                     )}
 
                     {!isBuilding && isFactory && !isListed && !isBankrupt && (
                       <g aria-hidden="true">
-                        {/* Twin smokestacks with gentle rising wisps */}
+                        {/* Twin smokestacks with gentle rising wisps (ref-driven) */}
                         {[rc.x - 10, rc.x + 4].map((sx, sIdx) => {
-                          const puff = motionEnabled && !reducedMotion ? (animSec * 0.4 + sIdx * 0.5) % 1 : 0.4;
+                          const puff = 0.4;
+                          const smokeKey = `${b.id}:${sIdx}`;
                           return (
                             <g key={sx}>
                               <rect x={sx} y={rc.y - 18} width="5" height="16" rx="1" fill={theme === "dark" ? "#64748b" : "#475569"} />
-                              <circle cx={sx + 4 + puff * 6} cy={rc.y - 21 - puff * 10} r={2.5 + puff * 3.5} fill={theme === "dark" ? "#cbd5e1" : "#94a3b8"} opacity={0.42 - puff * 0.38} />
+                              <circle
+                                ref={el => {
+                                  if (el) smokeRefs.current.set(smokeKey, { el, sx, rcY: rc.y, sIdx });
+                                  else smokeRefs.current.delete(smokeKey);
+                                }}
+                                cx={sx + 4 + puff * 6}
+                                cy={rc.y - 21 - puff * 10}
+                                r={2.5 + puff * 3.5}
+                                fill={theme === "dark" ? "#cbd5e1" : "#94a3b8"}
+                                opacity={0.42 - puff * 0.38}
+                              />
                             </g>
                           );
                         })}
@@ -1239,58 +1554,116 @@ export function CivilizationMap({
                 );
               })}
 
-              {/* Recognizable Articulated Citizens */}
-              {citizenFrames.map(({ citizen, frame }) => {
+              {/* Recognizable Articulated Citizens (ref-driven animation + WCAG 2.2 roving tabindex) */}
+              <g role="group" aria-label={`Citizens on city map (${citizenFrames.length}). Use arrow keys to move between citizens.`}>
+              {citizenFrames.map(({ citizen, frame }, citIdx) => {
                 const jacket = tierColor(citizen.model_tier, theme);
                 const isSelected = selectedCitizenId === citizen.id;
                 const isLocated = locateCitizenId === citizen.id;
                 const isHighlighted = isSelected || isLocated;
                 const isHovered = hoveredCitizenId === citizen.id;
+                const isFocused = focusedCitizenId === citizen.id;
                 const isTalking = frame.conversing;
                 const isDistressed = citizen.activity_state === "distressed";
                 const legOffset = frame.moving ? frame.stride * 3 : 0;
-                const bob = frame.conversing && motionEnabled && !reducedMotion ? Math.sin(animSec * 4.2 + citizen.id) * 1.1 : 0;
 
                 return (
                   <g
                     key={citizen.id}
+                    ref={el => {
+                      if (el) citizenTriggerRefs.current.set(citizen.id, el);
+                      else citizenTriggerRefs.current.delete(citizen.id);
+                    }}
                     data-interactive="true"
                     role="button"
-                    tabIndex={isHighlighted || isTalking ? 0 : -1}
+                    tabIndex={citizen.id === activeRovingCitizenId ? 0 : -1}
+                    aria-pressed={isSelected}
                     aria-label={`${citizen.name}, ${citizen.occupation}, ${citizen.activity_state || "active"}, ${citizen.model_tier} tier`}
-                    transform={`translate(${frame.screen.x.toFixed(1)}, ${(frame.screen.y + bob).toFixed(1)})`}
+                    transform={`translate(${frame.screen.x.toFixed(1)}, ${frame.screen.y.toFixed(1)})`}
                     style={{ cursor: "pointer" }}
+                    onFocus={() => {
+                      setRovingCitizenId(citizen.id);
+                      setFocusedCitizenId(citizen.id);
+                    }}
+                    onBlur={() => setFocusedCitizenId(cur => (cur === citizen.id ? null : cur))}
                     onMouseEnter={() => setHoveredCitizenId(citizen.id)}
                     onMouseLeave={() => setHoveredCitizenId(cur => (cur === citizen.id ? null : cur))}
                     onClick={e => {
                       e.stopPropagation();
+                      setRovingCitizenId(citizen.id);
                       onSelectCitizen(citizen.id);
                     }}
                     onKeyDown={e => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
+                        e.stopPropagation();
                         onSelectCitizen(citizen.id);
+                      } else if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        moveCitizenFocus(citIdx, (citIdx + 1) % citizenFrames.length);
+                      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        moveCitizenFocus(citIdx, (citIdx - 1 + citizenFrames.length) % citizenFrames.length);
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        moveCitizenFocus(citIdx, 0);
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        moveCitizenFocus(citIdx, citizenFrames.length - 1);
                       }
                     }}
                   >
-                    {/* Enlarged invisible hit zone for easier clicking */}
-                    <circle cx="0" cy="-7" r="10" fill="transparent" />
-                    <ellipse cx="0" cy="2" rx={isHighlighted ? 8.5 : 5.8} ry={isHighlighted ? 4.2 : 2.7} fill={pal.shadow} />
+                    {/* Enlarged invisible hit zone (>= 24 CSS px target on desktop) */}
+                    <circle cx="0" cy="-7" r="14" fill="transparent" />
+                    <ellipse cx="0" cy="2" rx={isHighlighted || isFocused ? 8.5 : 5.8} ry={isHighlighted || isFocused ? 4.2 : 2.7} fill={pal.shadow} />
 
-                    {(isHighlighted || isTalking || isDistressed) && (
-                      <ellipse
-                        cx="0"
-                        cy="1.5"
-                        rx={isHighlighted ? 11 : 8.5}
-                        ry={isHighlighted ? 5.8 : 4.4}
-                        fill="none"
-                        stroke={isHighlighted ? "#facc15" : isDistressed ? "#ef4444" : pal.arcPublic}
-                        strokeWidth={isHighlighted ? 2 : 1.5}
-                      />
+                    {(isHighlighted || isFocused || isTalking || isDistressed) && (
+                      <>
+                        {isFocused && (
+                          <ellipse cx="0" cy="1.5" rx="13.5" ry="7.4" fill="none" stroke="#070e18" strokeWidth="3.5" />
+                        )}
+                        <ellipse
+                          cx="0"
+                          cy="1.5"
+                          rx={isHighlighted || isFocused ? 11.5 : 8.5}
+                          ry={isHighlighted || isFocused ? 6.2 : 4.4}
+                          fill="none"
+                          stroke={isHighlighted || isFocused ? "#facc15" : isDistressed ? "#ef4444" : pal.arcPublic}
+                          strokeWidth={isHighlighted || isFocused ? 2.2 : 1.5}
+                        />
+                      </>
                     )}
 
-                    <line x1="-1.9" y1="-2" x2={-1.9 - legOffset} y2="2" stroke={theme === "dark" ? "#cbd5e1" : "#1e293b"} strokeWidth="2" strokeLinecap="round" />
-                    <line x1="1.9" y1="-2" x2={1.9 + legOffset} y2="2" stroke={theme === "dark" ? "#cbd5e1" : "#1e293b"} strokeWidth="2" strokeLinecap="round" />
+                    <line
+                      ref={el => {
+                        if (el) citizenLegLRefs.current.set(citizen.id, el);
+                        else citizenLegLRefs.current.delete(citizen.id);
+                      }}
+                      x1="-1.9"
+                      y1="-2"
+                      x2={-1.9 - legOffset}
+                      y2="2"
+                      stroke={theme === "dark" ? "#cbd5e1" : "#1e293b"}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      ref={el => {
+                        if (el) citizenLegRRefs.current.set(citizen.id, el);
+                        else citizenLegRRefs.current.delete(citizen.id);
+                      }}
+                      x1="1.9"
+                      y1="-2"
+                      x2={1.9 + legOffset}
+                      y2="2"
+                      stroke={theme === "dark" ? "#cbd5e1" : "#1e293b"}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
                     <rect x="-3.8" y="-10" width="7.6" height="8.5" rx="2.6" fill={jacket} stroke={pal.outline} strokeWidth="0.95" />
                     <circle cx="0" cy="-13.2" r="3.4" fill={theme === "dark" ? "#fde6c4" : "#f3c79b"} stroke={pal.outline} strokeWidth="0.95" />
 
@@ -1306,8 +1679,8 @@ export function CivilizationMap({
                     {isTalking && (
                       <circle cx="5.2" cy="-15.8" r="2.8" fill={pal.arcPublic} stroke={pal.outline} strokeWidth="0.8" />
                     )}
-                    {/* Hover/Selected/Located Nameplate */}
-                    {(isHighlighted || isHovered) && (
+                    {/* Hover/Focus/Selected/Located Nameplate */}
+                    {(isHighlighted || isHovered || isFocused) && (
                       <g transform="translate(0, -25)">
                         <rect
                           x={-Math.max(30, citizen.name.length * 3.3 + 8)}
@@ -1316,7 +1689,7 @@ export function CivilizationMap({
                           height="16"
                           rx="4"
                           fill={pal.labelBg}
-                          stroke={isHighlighted ? "#facc15" : pal.arcPublic}
+                          stroke={isHighlighted || isFocused ? "#facc15" : pal.arcPublic}
                           strokeWidth="1.2"
                         />
                         <text x="0" y="2.2" textAnchor="middle" fill={pal.labelInk} fontSize="9.5" fontWeight="700">
@@ -1327,19 +1700,29 @@ export function CivilizationMap({
                   </g>
                 );
               })}
+              </g>
 
-              {/* Glowing Agent-to-Agent Communication Arcs (staggered pulses!) */}
+              {/* Glowing Agent-to-Agent Communication Arcs (ref-driven pulses!) */}
               {showArcs &&
                 commArcs.map(arc => {
                   const strokeCol = arc.source === "direct_message" ? pal.arcDm : pal.arcPublic;
                   const d = `M ${arc.a.x.toFixed(1)} ${(arc.a.y - 16).toFixed(1)} Q ${arc.ctrl.x.toFixed(1)} ${arc.ctrl.y.toFixed(1)} ${arc.b.x.toFixed(1)} ${(arc.b.y - 16).toFixed(1)}`;
-                  const pulseT = motionEnabled && !reducedMotion ? (animSec * 0.42 + arc.idx * 0.27) % 1 : 0.5;
+                  const pulseT = 0.5;
                   const qx = (1 - pulseT) * (1 - pulseT) * arc.a.x + 2 * (1 - pulseT) * pulseT * arc.ctrl.x + pulseT * pulseT * arc.b.x;
                   const qy = (1 - pulseT) * (1 - pulseT) * (arc.a.y - 16) + 2 * (1 - pulseT) * pulseT * arc.ctrl.y + pulseT * pulseT * (arc.b.y - 16);
                   return (
                     <g key={arc.id} aria-hidden="true" filter={arc.isActive ? "url(#lc-arc-glow)" : undefined}>
                       <path d={d} fill="none" stroke={strokeCol} strokeWidth={arc.isActive ? 2.8 : 1.5} strokeOpacity={arc.isActive ? 0.96 : 0.46} strokeDasharray={arc.source === "direct_message" ? "5 4" : undefined} />
-                      <circle cx={qx} cy={qy} r={arc.isActive ? 3.8 : 2.3} fill={strokeCol} />
+                      <circle
+                        ref={el => {
+                          if (el) commPulseRefs.current.set(arc.id, el);
+                          else commPulseRefs.current.delete(arc.id);
+                        }}
+                        cx={qx}
+                        cy={qy}
+                        r={arc.isActive ? 3.8 : 2.3}
+                        fill={strokeCol}
+                      />
                     </g>
                   );
                 })}
@@ -1466,9 +1849,15 @@ export function CivilizationMap({
           </svg>
         )}
 
-        {/* Building Inspector Popover (non-modal region with safe scrolling & focus return) */}
+        {/* Building Inspector Popover (non-modal region with safe scrolling, auto-focus & focus return) */}
         {selectedBuilding && viewMode === "city" && (
-          <div className="lc-building-popover" role="region" aria-label={`Building details: ${selectedBuilding.data.display_name || selectedBuilding.data.name}`}>
+          <div
+            ref={buildingPopoverRef}
+            tabIndex={-1}
+            className="lc-building-popover"
+            role="region"
+            aria-label={`Building details: ${selectedBuilding.data.display_name || selectedBuilding.data.name}`}
+          >
             <div className="lc-building-pop-head">
               <div>
                 <strong>{selectedBuilding.data.display_name || selectedBuilding.data.name}</strong>
@@ -1576,17 +1965,15 @@ export function CivilizationMap({
                   aria-label="Pause auto-rotation"
                   aria-pressed={rotationPaused}
                   onClick={() => {
-                    setRotationPaused(v => {
-                      const nextPaused = !v;
-                      if (!nextPaused) {
-                        const curIdx = activeDockConv
-                          ? displayedConvs.findIndex(c => c.id === activeDockConv.id)
-                          : autoConvIndex;
-                        if (curIdx >= 0) setAutoConvIndex(curIdx);
-                        onSpotlightConv(null);
-                      }
-                      return nextPaused;
-                    });
+                    const nextPaused = !rotationPaused;
+                    setRotationPaused(nextPaused);
+                    if (!nextPaused) {
+                      const curIdx = activeDockConv
+                        ? displayedConvs.findIndex(c => c.id === activeDockConv.id)
+                        : autoConvIndex;
+                      if (curIdx >= 0) setAutoConvIndex(curIdx);
+                      onSpotlightConv(null);
+                    }
                   }}
                 >
                   {rotationPaused ? "▶" : "❚❚"}
@@ -1608,7 +1995,15 @@ export function CivilizationMap({
                 </button>
               </div>
             )}
-            <button type="button" className="lc-chip-btn" aria-label="Hide quotes bar" onClick={() => setShowDock(false)}>×</button>
+            <button
+              type="button"
+              className="lc-chip-btn"
+              aria-label="Hide quotes bar"
+              onClick={() => {
+                setShowDock(false);
+                quotesToggleRef.current?.focus();
+              }}
+            >×</button>
           </div>
         </div>
       )}

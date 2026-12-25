@@ -5,12 +5,12 @@ import { RunReportNotice, type RunReportState } from '../components/RunReportNot
 import { inferenceMode } from '../lib/inferenceMode.js';
 
 type RunStatus=RunReportState & {run_id:string;status:string;tick:number;running:boolean;remaining_ticks?:number|null;provider_readiness?:any};
-export function CityRunControls({runId,stale,participantActive=false,hasQueuedAction=false,hosted=false,canControl=true,compact=false}:{runId:string;stale:boolean;participantActive?:boolean;hasQueuedAction?:boolean;hosted?:boolean;canControl?:boolean;compact?:boolean}){
+export function CityRunControls({runId,stale,participantActive=false,hasQueuedAction=false,hosted=false,canControl=true,compact=false,paused=false}:{runId:string;stale:boolean;participantActive?:boolean;hasQueuedAction?:boolean;hosted?:boolean;canControl?:boolean;compact?:boolean;paused?:boolean}){
   const client=useQueryClient(),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const pending=useRef(new Set<string>());
-  const query=useQuery({queryKey:['city-run-status',runId],queryFn:({signal})=>workspaceApi<RunStatus>('/api/run/status',{signal}),refetchInterval:1000});
+  const query=useQuery({queryKey:['city-run-status',runId],queryFn:({signal})=>workspaceApi<RunStatus>('/api/run/status',{signal}),staleTime:900,refetchInterval:paused?false:1000});
   const status=query.data;
-  const participant=useQuery({queryKey:['city-participant',runId],queryFn:({signal})=>workspaceApi<{active:boolean;queued_action?:unknown}>('/api/participant',{signal}),enabled:!hosted,refetchInterval:3000,retry:false});
+  const participant=useQuery({queryKey:['city-participant',runId],queryFn:({signal})=>workspaceApi<{active:boolean;queued_action?:unknown}>('/api/participant',{signal}),enabled:!hosted,refetchInterval:paused?false:3000,retry:false});
   participantActive=hosted?false:(participantActive||Boolean(participant.data?.active));
   hasQueuedAction=hosted?false:(hasQueuedAction||Boolean(participant.data?.queued_action));
   const participantBlocked=!hosted&&(participant.isPending||participant.isError);
@@ -31,10 +31,10 @@ export function CityRunControls({runId,stale,participantActive=false,hasQueuedAc
     <strong title={`Run ${runId} · ${mode.title}`}>Day {status?.tick??'—'} · {status?.status??'loading'}</strong>
     {!compact && <span title={mode.title}>Native agents: {mode.label}</span>}
     {hosted&&!canControl&&<span>Read-only access</span>}
-    <button disabled={unavailable||terminal||running||!!busy||status?.remaining_ticks===0||(participantActive&&!hasQueuedAction)} onClick={()=>control('step')}>{compact?'Step':'Advance one tick'}</button>
-    <button disabled={unavailable||terminal||running||!!busy||status?.remaining_ticks===0||participantActive} onClick={()=>control('start')}>Run</button>
-    <button disabled={unavailable||!running||busy==='pause'||busy==='stop'} onClick={()=>control('pause')}>Pause</button>
-    {!compact && <button disabled={unavailable||terminal||busy==='stop'} onClick={()=>control('stop')} title="Finish this run and generate its report">{busy==='stop'?'Stopping…':'Stop + report'}</button>}
+    <button type="button" disabled={unavailable||terminal||running||!!busy||status?.remaining_ticks===0||(participantActive&&!hasQueuedAction)} onClick={()=>control('step')}>{compact?'Step':'Advance one tick'}</button>
+    <button type="button" disabled={unavailable||terminal||running||!!busy||status?.remaining_ticks===0||participantActive} onClick={()=>control('start')}>Run</button>
+    <button type="button" disabled={unavailable||!running||busy==='pause'||busy==='stop'} onClick={()=>control('pause')}>Pause</button>
+    {!compact && <button type="button" disabled={unavailable||terminal||busy==='stop'} onClick={()=>control('stop')} title="Finish this run and generate its report">{busy==='stop'?'Stopping…':'Stop + report'}</button>}
     {status&&status.run_id!==runId&&<span role="alert">This address names a different run. Controls are disabled.</span>}
     {query.isError&&<span role="alert">Run status unavailable.</span>}
     {participantActive&&<span>{hasQueuedAction?'Citizen action queued. Advance one tick to resolve it.':'Queue a citizen action (including Do nothing) before advancing.'} Release the citizen to use continuous Run.</span>}

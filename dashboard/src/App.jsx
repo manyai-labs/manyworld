@@ -1,17 +1,42 @@
+import { lazy, Suspense } from "react";
 import { BootShell } from "./components/BootShell";
-import { HostedShell } from "./components/HostedShell";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useHostedMode } from "./hooks/useHostedMode";
 import { Route, Routes } from "react-router";
-import { WorldOSApp } from "./app/WorldOSApp";
-import { LocalCityHome } from "./app/LocalCityHome";
+
+const LazyHostedShell = lazy(() =>
+  import("./components/HostedShell").then((mod) => ({ default: mod.HostedShell })),
+);
+const LazyWorldOSApp = lazy(() =>
+  import("./app/WorldOSApp").then((mod) => ({ default: mod.WorldOSApp })),
+);
+const LazyLocalCityHome = lazy(() =>
+  import("./app/LocalCityHome").then((mod) => ({ default: mod.LocalCityHome })),
+);
+
+function HostedShell(props) {
+  return (
+    <ErrorBoundary label="Hosted observatory">
+      <Suspense fallback={<BootShell />}>
+        <LazyHostedShell {...props} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export function LocalRoutes() {
-  return <Routes>
-    <Route path="/runs/:runId/*" element={<WorldOSApp />} />
-    <Route path="/commons/*" element={<LocalCityHome destination="commons" />} />
-    <Route path="/observatory" element={<LocalCityHome />} />
-    <Route path="*" element={<LocalCityHome />} />
-  </Routes>;
+  return (
+    <ErrorBoundary label="Observatory route">
+      <Suspense fallback={<BootShell />}>
+        <Routes>
+          <Route path="/runs/:runId/*" element={<LazyWorldOSApp />} />
+          <Route path="/commons/*" element={<LazyLocalCityHome destination="commons" />} />
+          <Route path="/observatory" element={<LazyLocalCityHome />} />
+          <Route path="*" element={<LazyLocalCityHome />} />
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
+  );
 }
 
 export default function App({ localRouter = null, renderLocalRouter = null } = {}) {

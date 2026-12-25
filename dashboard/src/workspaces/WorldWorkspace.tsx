@@ -62,16 +62,17 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   // Snapshots describe the last committed day. Current clock state can change
   // before the next snapshot commits, so never use snapshot status for Live.
   const liveClock=tick==='live'&&!observerState.fork;
+  const backgroundPaused=Boolean(panel);
   const clock=useQuery({
     queryKey:['city-run-status',runId],
     queryFn:({signal})=>workspaceApi<{run_id:string;status:string;running:boolean;tick?:number}>('/api/run/status',{signal}),
-    enabled:liveClock,retry:false,refetchInterval:1000,
+    enabled:liveClock,staleTime:900,retry:false,refetchInterval:backgroundPaused?false:1000,
   });
   const city=useQuery({
     queryKey:['world-os',runId,observerState.fork,'world-city',tick,cityState.population],
     queryFn:({signal})=>loadCityProjection({...cityState,runId},path=>projectionApi(path,signal)),
     retry:false,
-    refetchInterval:query=>tick==='live'&&!TERMINAL.has(String(query.state.data?.overview.data.summary?.status||'').toLowerCase())?3000:false,
+    refetchInterval:query=>!backgroundPaused&&tick==='live'&&!TERMINAL.has(String(query.state.data?.overview.data.summary?.status||'').toLowerCase())?3000:false,
   });
   const frame=!city.error?city.data?.envelope:null;
   const liveFrameMatches=frameMatchesLiveRun({
@@ -143,7 +144,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
     if(diffTick&&diffTick!=='live')q.set('diffTick',diffTick);
     return '/runs/'+encodeURIComponent(runId)+'/multiverse?'+q;
   };
-  const pollRuntime=!hosted&&tick==='live'&&cityState.view!=='recorded'&&Boolean(frame)&&!TERMINAL.has(String(summary?.status));
+  const pollRuntime=!backgroundPaused&&!hosted&&tick==='live'&&cityState.view!=='recorded'&&Boolean(frame)&&!TERMINAL.has(String(summary?.status));
   const runtime=useQuery({
     queryKey:['llm-runtime',runId,observerState.fork],
     queryFn:({signal})=>workspaceApi<any>('/api/llm/runtime',{signal}),
@@ -217,8 +218,8 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
       <CityActivityPanel activity={activity} runId={runId} tick={tick} onSelect={projection.setObserverState}/>
     </div>
     {!hosted&&<details className="city-secondary"><summary>Construction & citizen actions</summary>
-      <UrbanDevelopment runId={runId} tick={tick} fork={observerState.fork} stale={stale} onPreview={setProposal}/>
-      {tick==='live'?<CityControls showClock={false} runId={runId} selectedAgentId={observerState.agent} stale={stale}/>:<p>Historical inspection is read-only. Return to Live to use citizen actions.</p>}
+      <UrbanDevelopment runId={runId} tick={tick} fork={observerState.fork} stale={stale} paused={backgroundPaused} onPreview={setProposal}/>
+      {tick==='live'?<CityControls showClock={false} runId={runId} selectedAgentId={observerState.agent} stale={stale} paused={backgroundPaused}/>:<p>Historical inspection is read-only. Return to Live to use citizen actions.</p>}
     </details>}
     {!hosted&&<details className="city-secondary"><summary>Provider diagnostics</summary>
       {tick!=='live'?<p>Current provider activity is unavailable in historical views.</p>:runtime.error?<p role="alert">Runtime telemetry is unavailable.</p>:currentRuntime?<>
