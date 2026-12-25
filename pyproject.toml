@@ -78,6 +78,7 @@ include = [
     "hosted/audit_chain.py",
     "hosted/auth.py",
     "hosted/catalog_auth.py",
+    "hosted/catalog_models.py",
     "hosted/security.py",
     "hosted/snapshot_retention.py",
     "hosted/supervisor_models.py",
