@@ -27,7 +27,6 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { cityObjectRows, cityObjectMatches } from "../lib/cityObjectList.js";
 import { DEFAULT_CITY_CAMERA, cityFollowState, normalizeCityCamera } from "../lib/cityCamera.js";
 import {
-  CITY_DISTRICTS,
   CITY_LAYERS,
   cityPersonHref,
   deriveCityModel,
@@ -36,69 +35,22 @@ import {
   resolveCityFilterPatch,
   semanticReceiptForEvent,
 } from "../lib/civicCity.js";
+import {
+  ACTIVE_RUN_STATUSES,
+  constructionMetrics,
+  constructionStage,
+  coordinateCopy,
+  payloadFacts,
+} from "./civicCityHelpers.js";
+import { CivicCityStage } from "./CivicCityStage.jsx";
+import { CivicCityActivityDock, CivicCityLensFooter, CivicCityToolbar } from "./CivicCityToolbar.jsx";
+import {
+  CivicCityAgentEvidence,
+  CivicCityFirmEvidence,
+  CivicCityPlaceEvidence,
+} from "./CivicCityInspector.jsx";
 
-const DISTRICT_PATHS = {
-  institutions: "M5 6H39V35L34 44H5Z",
-  communications: "M63 5H95V36H67L63 31Z",
-  markets: "M59 39H96V65H62L57 58Z",
-  health: "M60 68H93V94H58V76Z",
-  work: "M6 57H55L59 66L55 94H6Z",
-  commons: "M40 8H60V35L56 55H37L34 43L40 35Z",
-};
-
-const ACTIVE_RUN_STATUSES = new Set(["active", "running"]);
 const RecordedDayCity = lazy(() => import("./LiveCity").then(module => ({ default: module.RecordedDayCity })));
-
-function initials(name) {
-  return String(name || "Agent")
-    .split(/\s+/)
-    .filter(Boolean)
-    .map(part => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase();
-}
-
-function payloadFacts(payload) {
-  if (!payload || typeof payload !== "object") return [];
-  return Object.entries(payload)
-    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value))
-    .slice(0, 4);
-}
-
-function coordinateCopy(mode) {
-  if (mode === "observed") return "Projected coordinates";
-  if (mode === "mixed") return "Mixed projected + derived layout";
-  return "Derived civic layout";
-}
-
-function constructionMetrics(project) {
-  return {
-    funding: Number(project?.contributedFundingCents ?? project?.contributed?.funding_cents ?? 0),
-    requiredFunding: Number(project?.requiredFundingCents ?? project?.requirements?.funding_cents ?? 0),
-    work: Number(project?.contributedWorkUnits ?? project?.contributed?.work_units ?? 0),
-    requiredWork: Number(project?.requiredWorkUnits ?? project?.requirements?.work_units ?? 0),
-  };
-}
-
-function constructionStage(project) {
-  if (project?.stage) return String(project.stage);
-  if (project?.status === "completed") return "completed";
-  return "site";
-}
-
-function statusCopy(status, connected, tick, historical) {
-  if (historical) return `Historical tick ${tick}`;
-  if (!connected) return "Connection unavailable";
-  if (status === "unavailable") return "Run status unavailable";
-  if (["active", "running"].includes(status)) return "Run running";
-  if (["finished", "completed"].includes(status)) return "Run finished";
-  if (status === "halted") return "Run halted";
-  if (["failed", "error"].includes(status)) return "Run failed";
-  if (status === "stopped") return "Run stopped";
-  if (status === "paused") return "Run paused";
-  return tick === "live" ? "Live world feed" : `Live world feed · tick ${tick}`;
-}
 
 /** @param {any} props */
 export function CivicCity(props) {
@@ -517,111 +469,16 @@ export function CivicCity(props) {
     aria-labelledby={`civic-city-title-${variant}`}
     aria-busy={loading}
   >
-    <div className="civic-city__toolbar">
-    <header className="civic-city__mast">
-      <div className="civic-city__heading">
-        <p>Civic Weather Room <span>Map sheet 01</span></p>
-        <h2 id={`civic-city-title-${variant}`}>{cityView === "3d" ? "Explore the district" : "The living city"}</h2>
-        {compactCity && <span className="civic-city__scene-status">{statusCopy(status, connected, tick, historical)}</span>}
-        <p className="civic-city__lede">See who is working, what changed, and which committed record proves it.</p>
-      </div>
-      <details className="civic-city__statistics" open={!compactCity}>
-      <summary>City details</summary>
-      <dl className="civic-city__run-state" aria-label="City run state">
-        {!compactCity && <div><dt>Feed</dt><dd><i className={connected ? "is-live" : "is-offline"} />{statusCopy(status, connected, tick, historical)}</dd></div>}
-        <div><dt>Phase</dt><dd>{humanize(phase, "Between phases")}</dd></div>
-        <div><dt>AI live</dt><dd>{historical || !runtime || cityView === "recorded" ? "Unavailable in this view" : `${model.counts.thinking} thinking · ${model.counts.queued} queued`}</dd></div>
-        <div><dt>Recorded day</dt><dd>{props.activityDay ? `${props.activityDay.changed_agents} agents · ${props.activityDay.total} events` : `${model.counts.settled} completed · ${model.counts.rejected} rejected`}</dd></div>
-        <div><dt>Residents</dt><dd>{model.counts.residents} <small>{model.population.core} core</small></dd></div>
-        {model.population.knownLivingOutside != null && <div><dt>Known outside</dt><dd>{model.population.knownLivingOutside}</dd></div>}
-        <div><dt>Construction</dt><dd>{model.counts.construction} <small>stored projects</small></dd></div>
-        <div><dt>Permit queue</dt><dd>{model.civic?.enabled ? model.counts.queue : "—"}</dd></div>
-      </dl>
-      </details>
-    </header>
-
-    <div className="civic-city__controls">
-      <div className="civic-city__view-toggle" role="group" aria-label="City view">
-        <span>Projection</span>
-        <div>
-          <button type="button" aria-pressed={cityView === "atlas"} onClick={() => changeView("atlas")}>Atlas</button>
-          {onObserverStateChange && <button type="button" disabled={!props.recordedAvailable} aria-pressed={cityView === "recorded"} onClick={() => changeView("recorded")}>Recorded day</button>}
-          {props.render3d && <button type="button" aria-pressed={cityView === "3d"} onClick={() => changeView("3d")}>3D · experimental</button>}
-          {onObserverStateChange && <button type="button" aria-pressed={cityView === "list"} onClick={() => changeView("list")}>List</button>}
-        </div>
-      </div>
-      <details className="civic-city__filter-panel" open={filtersOpen} onToggle={event => setFiltersOpen(event.currentTarget.open)}>
-        <summary>Layers and agent filters</summary>
-        <div className="civic-city__filters">
-      <div className="civic-city__layers" role="group" aria-label="City evidence layer">
-        {CITY_LAYERS.map(layer => <button
-          key={layer.id}
-          type="button"
-          className={activeLayer === layer.id ? "is-active" : ""}
-          aria-pressed={activeLayer === layer.id}
-          onClick={() => changeLayer(layer.id)}
-        >
-          <span>{layer.shortLabel}</span><b>{layerCounts[layer.id]}</b>
-        </button>)}
-      </div>
-      {model.population.periphery > 0 && <div className="civic-city__population" role="group" aria-label="City population detail">
-        <span>Population detail</span>
-        <div>
-          <button type="button" aria-pressed={populationMode === "core"} onClick={() => changePopulation("core")}>Core <b>{model.population.core}</b></button>
-          <button type="button" aria-pressed={populationMode === "all"} onClick={() => changePopulation("all")}>Everyone <b>{model.population.total}</b></button>
-          <button type="button" aria-pressed={populationMode === "clusters"} onClick={() => changePopulation("clusters")}>Clusters <b>{model.population.periphery}</b></button>
-        </div>
-      </div>}
-      <label className="civic-city__search">
-        <span>Find an agent</span>
-        <input
-          type="search"
-          value={query}
-          onChange={event => changeQuery(event.target.value)}
-          placeholder="Name, role, event…"
-        />
-      </label>
-      <label className="civic-city__active-toggle">
-        <input type="checkbox" checked={activeOnly} onChange={event => changeActiveOnly(event.target.checked)} />
-        <span>Live or changed this tick</span>
-      </label>
-        </div>
-      </details>
-    </div>
-
-    <label className="civic-city__object-explorer">
-      <span>Keyboard explorer</span>
-      <select aria-label="Keyboard explorer" disabled={loading || Boolean(error)}
-        value={selectedHouseholdId != null ? `household:${selectedHouseholdId}` : selectedInstitutionId != null ? `institution:${selectedInstitutionId}`
-          : selectedProject ? `project:${selectedProject.id}` : selectedPlace ? `place:${selectedPlace.id}`
-          : selectedFirm ? `firm:${selectedFirm.id}` : selected ? `agent:${selected.id}` : ""}
-        onChange={event => {
-          const value = event.target.value;
-          const index = value.indexOf(":");
-          const kind = value.slice(0, index), id = value.slice(index + 1);
-          if (kind === "agent") changeSelection(id);
-          if (kind === "firm") changeFirmSelection(id);
-          if (kind === "place") changePlaceSelection(id);
-          if (kind === "project") changeProjectSelection(id);
-          if (kind === "household" || kind === "institution") changeSocietySelection(kind, id);
-        }}>
-        <option value="">Choose a public object</option>
-        {societySelected && !selectedHousehold && !selectedInstitution && <option
-          value={selectedHouseholdId != null ? `household:${selectedHouseholdId}` : `institution:${selectedInstitutionId}`}>
-          Selected identity unavailable at this tick
-        </option>}
-        <optgroup label="Households">{society.households.available && society.households.items.map(item =>
-          <option key={item.id} value={`household:${item.id}`}>{item.name} · {item.members.length} visible members</option>)}</optgroup>
-        <optgroup label="Institutions">{society.institutions.available && society.institutions.items.map(item =>
-          <option key={item.id} value={`institution:${item.id}`}>{item.name} · bank</option>)}</optgroup>
-        <optgroup label="Businesses">{model.firms.map(firm => <option key={firm.id} value={`firm:${firm.id}`}>{firm.name || `Firm ${firm.id}`}</option>)}</optgroup>
-        <optgroup label="Places">{model.places.map(place => <option key={place.id} value={`place:${place.id}`}>{place.name || `Place ${place.id}`}</option>)}</optgroup>
-        <optgroup label="Construction projects">{model.constructionProjects.map(project => <option key={project.id} value={`project:${project.id}`}>{project.name} · {humanize(constructionStage(project))}</option>)}</optgroup>
-        <optgroup label="Agents">{visibleAgents.map(agent => <option key={agent.id} value={`agent:${agent.id}`}>{agent.name}</option>)}</optgroup>
-      </select>
-      <span>One selection across city views</span>
-    </label>
-    </div>
+    <CivicCityToolbar {...{
+      variant, cityView, compactCity, status, connected, tick, historical, phase, runtime, model,
+      activityDay: props.activityDay, onObserverStateChange, recordedAvailable: props.recordedAvailable,
+      render3d: props.render3d, changeView, filtersOpen, setFiltersOpen, activeLayer, layerCounts,
+      changeLayer, populationMode, changePopulation, query, changeQuery, activeOnly, changeActiveOnly,
+      loading, error, selectedHouseholdId, selectedInstitutionId, selectedProject, selectedPlace,
+      selectedFirm, selected, societySelected, selectedHousehold, selectedInstitution, society,
+      visibleAgents, changeSelection, changeFirmSelection, changePlaceSelection, changeProjectSelection,
+      changeSocietySelection,
+    }} />
     <div className="civic-city__workfield">
       <div className={`civic-city__atlas civic-city__atlas--${cityView}`}>
         {cityView === "3d" && props.render3d?.({ visibleAgents, selected, onOpenEvidence: openMobileLens })}
@@ -655,141 +512,53 @@ export function CivicCity(props) {
               : `${visibleAgents.length} of ${model.population.total} residents visible`}</span>
           </div>
           <CityAtlasViewport camera={displayCamera} onCameraChange={changeCamera} disabled={loading || Boolean(error)}>
-          <svg className="civic-city__plot" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <pattern id={`civic-grid-${variant}`} width="5" height="5" patternUnits="userSpaceOnUse">
-                <path d="M5 0H0V5" fill="none" vectorEffect="non-scaling-stroke" />
-              </pattern>
-              <marker id={`civic-arrow-${variant}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
-                <path className="civic-city__arrowhead" d="M0 0L8 4L0 8Z" />
-              </marker>
-            </defs>
-          <rect width="100" height="100" className="civic-city__paper" />
-          <rect width="100" height="100" fill={`url(#civic-grid-${variant})`} className="civic-city__grid" />
-          {Object.entries(DISTRICT_PATHS).map(([id, path]) =>
-            <path key={id} d={path} className={`civic-city__district civic-city__district--${id}`} vectorEffect="non-scaling-stroke" />,
-          )}
-          <path className="civic-city__river" d="M44 -4C36 18 68 27 49 47S58 75 47 104" vectorEffect="non-scaling-stroke" />
-          <path className="civic-city__route" d="M1 51H99M48 1V99M17 42L87 69M37 12L66 89" vectorEffect="non-scaling-stroke" />
-          <path className="civic-city__contour" d="M44 24c13-10 29 1 26 14s-23 15-30 4 0-15 4-18Zm-17 41c11-8 25 0 24 11s-17 16-27 7-5-13 3-18Z" vectorEffect="non-scaling-stroke" />
-          {selected && <>
-            <path
-              className={selected.isActive ? "civic-city__transect is-active" : "civic-city__transect"}
-              d={`M${selected.x} ${selected.y} H92`}
-              markerEnd={selected.isActive ? `url(#civic-arrow-${variant})` : undefined}
-              vectorEffect="non-scaling-stroke"
+            <CivicCityStage
+              variant={variant}
+              model={model}
+              selected={selected}
+              selectedFirmId={selectedFirmId}
+              selectedPlace={selectedPlace}
+              visibleAgents={visibleAgents}
+              showClusters={showClusters}
+              animateLiveActivity={animateLiveActivity}
+              onSelectFirm={changeFirmSelection}
+              onSelectPlace={changePlaceSelection}
+              onSelectAgent={changeSelection}
+              onShowAllPopulation={() => changePopulation("all")}
+              constructionMarkers={model.constructionProjects
+                .filter(project => !(project.status === "completed" && project.place_id != null))
+                .map(project => {
+                  const metrics = constructionMetrics(project);
+                  const stage = constructionStage(project);
+                  const selectedHere = selectedProject
+                    && String(selectedProject.id) === String(project.id);
+                  const aggregateCount = Number(project.aggregateCount ?? project.aggregate_count ?? 1);
+                  const aggregate = project.privacy === "aggregated_private";
+                  const stageCopy = stage === "site" ? humanize(project.status) : humanize(stage);
+                  return <button
+                    type="button"
+                    key={`construction-${project.id}`}
+                    className={[
+                      "civic-city__construction",
+                      `is-${stage}`,
+                      project.status === "cancelled" ? "is-cancelled" : "",
+                      aggregate ? "is-aggregate" : "",
+                      selectedHere ? "is-selected" : "",
+                    ].filter(Boolean).join(" ")}
+                    style={{ left: `${project.x}%`, top: `${project.y}%` }}
+                    title={`${project.name} · ${stageCopy} · ${metrics.work}/${metrics.requiredWork} work units`}
+                    onClick={() => changeProjectSelection(project.id)}
+                    aria-pressed={selectedHere}
+                    aria-label={`Select ${project.name}, ${stageCopy}, ${metrics.work} of ${metrics.requiredWork} work units${aggregate ? `, ${aggregateCount} private homes aggregated` : ""}`}
+                  >
+                    <i aria-hidden="true" />
+                    <span>
+                      {aggregate && aggregateCount > 1 ? `${aggregateCount} homes · ` : ""}
+                      {stageCopy} · {metrics.work}/{metrics.requiredWork} work
+                    </span>
+                  </button>;
+                })}
             />
-            <circle className="civic-city__transect-origin" cx={selected.x} cy={selected.y} r="2.1" vectorEffect="non-scaling-stroke" />
-          </>}
-          {animateLiveActivity && <path className="civic-city__weather-sweep" d="M-8 10L30 100" vectorEffect="non-scaling-stroke" />}
-        </svg>
-
-        {Object.values(CITY_DISTRICTS).map(district => <div
-          className={`civic-city__district-label civic-city__district-label--${district.id}`}
-          key={district.id}
-          style={{ left: `${district.bounds.x + 2}%`, top: `${district.bounds.y + 2}%` }}
-        >
-          <strong>{district.name}</strong><span>{district.note}</span>
-        </div>)}
-
-        {model.firms.map(firm => <button type="button"
-          key={`firm-${firm.id}`}
-          className={`civic-city__firm civic-city__firm--${firm.layer}${String(firm.id) === String(selectedFirmId) ? " is-selected" : ""}`}
-          style={{ left: `${firm.x}%`, top: `${firm.y}%` }}
-          title={`${firm.name || "Firm"} · ${humanize(firm.sector || firm.status)}`}
-          onClick={() => changeFirmSelection(firm.id)}
-          aria-label={`Select business ${firm.name || firm.id}`}
-          aria-pressed={String(firm.id) === String(selectedFirmId)}
-        >
-          <span>{String(firm.name || "Firm").replace(/\s+(co|company|inc)\b.*$/i, "").slice(0, 16)}</span>
-        </button>)}
-
-        {model.constructionProjects
-          .filter(project => !(project.status === "completed" && project.place_id != null))
-          .map(project => {
-            const metrics = constructionMetrics(project);
-            const stage = constructionStage(project);
-            const selectedHere = selectedProject
-              && String(selectedProject.id) === String(project.id);
-            const aggregateCount = Number(project.aggregateCount ?? project.aggregate_count ?? 1);
-            const aggregate = project.privacy === "aggregated_private";
-            const stageCopy = stage === "site" ? humanize(project.status) : humanize(stage);
-            return <button
-              type="button"
-              key={`construction-${project.id}`}
-              className={[
-                "civic-city__construction",
-                `is-${stage}`,
-                project.status === "cancelled" ? "is-cancelled" : "",
-                aggregate ? "is-aggregate" : "",
-                selectedHere ? "is-selected" : "",
-              ].filter(Boolean).join(" ")}
-              style={{ left: `${project.x}%`, top: `${project.y}%` }}
-              title={`${project.name} · ${stageCopy} · ${metrics.work}/${metrics.requiredWork} work units`}
-              onClick={() => changeProjectSelection(project.id)}
-              aria-pressed={selectedHere}
-              aria-label={`Select ${project.name}, ${stageCopy}, ${metrics.work} of ${metrics.requiredWork} work units${aggregate ? `, ${aggregateCount} private homes aggregated` : ""}`}
-            >
-              <i aria-hidden="true" />
-              <span>
-                {aggregate && aggregateCount > 1 ? `${aggregateCount} homes · ` : ""}
-                {stageCopy} · {metrics.work}/{metrics.requiredWork} work
-              </span>
-            </button>;
-          })}
-
-        {model.places.map(place => <button
-          type="button"
-          key={`place-${place.id}`}
-          className={[
-            "civic-city__place",
-            place.kind === "licensing_office" ? "is-permit-office" : "",
-            selectedPlace && String(selectedPlace.id) === String(place.id) ? "is-selected" : "",
-          ].filter(Boolean).join(" ")}
-          style={{ left: `${place.x}%`, top: `${place.y}%` }}
-          title={`${place.name} · ${humanize(place.kind)} · ${place.businessOccupancy}/${place.capacity || "∞"} present${place.queueDepth ? ` · queue ${place.queueDepth}` : ""}`}
-          onClick={() => changePlaceSelection(place.id)}
-          aria-pressed={selectedPlace && String(selectedPlace.id) === String(place.id)}
-          aria-label={`Select ${place.name}, ${humanize(place.kind)}, ${place.businessOccupancy} of ${place.capacity || "unbounded"} present${place.queueDepth ? `, queue ${place.queueDepth}` : ""}`}
-        >
-          <i />
-          {place.kind === "licensing_office" && <span>
-            Permit office · {place.businessOccupancy}/{place.capacity} · q{place.queueDepth}
-          </span>}
-        </button>)}
-
-        <div className="civic-city__agent-layer">
-          {visibleAgents.map(agent => <button
-            key={agent.id}
-            type="button"
-            className={[
-              "civic-city__agent",
-              `civic-city__agent--${agent.layer}`,
-              `is-${agent.activityState.replaceAll(" ", "-")}`,
-              selected && String(selected.id) === String(agent.id) ? "is-selected" : "",
-            ].filter(Boolean).join(" ")}
-            style={{ left: `${agent.x}%`, top: `${agent.y}%` }}
-            onClick={() => changeSelection(agent.id)}
-            aria-pressed={selected && String(selected.id) === String(agent.id)}
-            aria-label={`${agent.name}, ${humanize(agent.role || agent.occupation || agent.kind)}, ${humanize(agent.activityState)}${agent.runtimeActivity?.active_calls > 1 ? `, ${agent.runtimeActivity.active_calls} active calls` : ""}`}
-          >
-            <span>{initials(agent.name)}</span>
-          </button>)}
-        </div>
-        {showClusters && <div className="civic-city__cluster-layer" aria-label="Peripheral resident clusters">
-          {model.clusters.map(cluster => <button
-            key={cluster.id}
-            type="button"
-            className="civic-city__cluster"
-            style={{ left: `${cluster.x}%`, top: `${cluster.y}%` }}
-            onClick={() => changePopulation("all")}
-            aria-label={`Show ${cluster.count} ${cluster.label} peripheral residents individually`}
-          >
-            <strong>{cluster.count}</strong>
-            <span>{cluster.label}</span>
-          </button>)}
-        </div>}
-
           </CityAtlasViewport>
         {error && <div className="civic-city__empty" role="alert">
           <strong>City evidence is temporarily unavailable.</strong>
@@ -875,34 +644,14 @@ export function CivicCity(props) {
           tick={model.selectedTick} onPerson={inspectHouseholdPerson}
           personHref={runId ? id => cityPersonHref(runId, id, commonSuffix) : null}
           reason={selectedHouseholdId != null ? society.households.reason : society.institutions.reason}
-        /> : selectedFirm ? <>
-          <div className="civic-city__identity">
-            <span className="civic-city__avatar civic-city__avatar--work" aria-hidden="true">{initials(selectedFirm.name)}</span>
-            <div><p>Business #{selectedFirm.id}</p><h3>{selectedFirm.name}</h3><span>{humanize(selectedFirm.sector)}</span></div>
-          </div>
-          <div className="civic-city__activity civic-city__activity--place">
-            <span>Committed business record</span><strong>{humanize(selectedFirm.status)}</strong>
-            <small>Observed at tick {model.selectedTick}</small>
-          </div>
-          <dl className="civic-city__facts">
-            <div><dt>Sector</dt><dd>{humanize(selectedFirm.sector)}</dd></div>
-            <div><dt>Status</dt><dd>{humanize(selectedFirm.status)}</dd></div>
-            <div><dt>Region</dt><dd>{selectedFirm.region_id == null ? "Not exposed" : `Region #${selectedFirm.region_id}`}</dd></div>
-            <div><dt>Workplace</dt><dd>{selectedFirm.place_name || (selectedFirm.place_id == null ? "Not exposed" : `Place #${selectedFirm.place_id}`)}</dd></div>
-            <div><dt>Employees</dt><dd>{selectedFirm.employees ?? "Not exposed by this map"}</dd></div>
-            <div><dt>Placement</dt><dd>{selectedFirm.coordinateSource === "derived" ? "Derived district layout"
-              : selectedFirm.place_id != null ? "Recorded workplace" : selectedFirm.region_id != null ? "Regional anchor" : "Projected map point"}</dd></div>
-          </dl>
-          <section className="civic-city__record">
-            <header><span>Price discovery</span><b>goods + equity</b></header>
-            <p>Inspect posted offers, actual sale prices, trading volume and execution age for this business at the same observation. Unlisted shares and periods without trades remain explicit.</p>
-          </section>
-          <div className="civic-city__lens-actions">
-            {pricesHref && <Link className="is-primary" to={pricesHref}>Inspect goods and equity prices <span>→</span></Link>}
-            {firmHref && <Link to={firmHref}>Open business dossier <span>↗</span></Link>}
-            {selectedFirm.place_id != null && model.places.some(place => String(place.id) === String(selectedFirm.place_id)) && <button type="button" onClick={() => changePlaceSelection(selectedFirm.place_id)}>Inspect workplace</button>}
-          </div>
-        </> : selectedProject ? <>
+        /> : selectedFirm ? <CivicCityFirmEvidence
+          selectedFirm={selectedFirm}
+          selectedTick={model.selectedTick}
+          places={model.places}
+          pricesHref={pricesHref}
+          firmHref={firmHref}
+          onSelectPlace={changePlaceSelection}
+        /> : selectedProject ? <>
           <div className="civic-city__identity">
             <span className="civic-city__avatar civic-city__avatar--construction" aria-hidden="true">▧</span>
             <div>
@@ -965,196 +714,49 @@ export function CivicCity(props) {
                 Inspect {selectedProject.ownership.operator.name}, guardian
               </button>}
           </div>
-        </> : selectedPlace ? <>
-          <div className="civic-city__identity">
-            <span className="civic-city__avatar civic-city__avatar--place" aria-hidden="true">⌂</span>
-            <div>
-              <p>Place #{selectedPlace.id}</p>
-              <h3>{selectedPlace.name}</h3>
-              <span>{humanize(selectedPlace.kind)}</span>
-            </div>
-          </div>
-          <div className="civic-city__activity civic-city__activity--place">
-            <span>Committed public place</span>
-            <strong>{selectedPlace.businessOccupancy} present · queue {selectedPlace.queueDepth}</strong>
-            <small>
-              {historical ? `Reconstructed at tick ${tick}` : `Observed at ${tick === "live" ? "the current tick" : `tick ${tick}`}`}
-            </small>
-          </div>
-          <dl className="civic-city__facts">
-            <div><dt>Kind</dt><dd>{humanize(selectedPlace.kind)}</dd></div>
-            <div><dt>Owner</dt><dd>{associatedFirm?.name || (
-              selectedPlace.owner_type && selectedPlace.owner_id != null
-                ? `${humanize(selectedPlace.owner_type)} #${selectedPlace.owner_id}`
-                : "Not exposed"
-            )}</dd></div>
-            <div><dt>Region</dt><dd>{selectedPlace.region_id == null ? "Not exposed" : `Region #${selectedPlace.region_id}`}</dd></div>
-            <div><dt>Capacity</dt><dd>{selectedPlace.capacity || "Unbounded"}</dd></div>
-            <div><dt>Business occupancy</dt><dd>{selectedPlace.businessOccupancy}</dd></div>
-            <div><dt>Queue depth</dt><dd>{selectedPlace.queueDepth}</dd></div>
-            <div><dt>Queue history</dt><dd>{humanize(selectedPlace.case_status_resolution, "Not applicable")}</dd></div>
-          </dl>
-          {selectedPlace.education && <section className="civic-city__record civic-city__record--education" aria-label="School evidence">
-            <header><span>Funded school</span><b>{humanize(selectedPlace.education.status)} · tick {selectedPlace.education.as_of_tick}</b></header>
-            <dl>
-              <div><dt>Curriculum</dt><dd>{selectedPlace.education.curriculum_key} v{selectedPlace.education.version}</dd></div>
-              <div><dt>Reserved seats</dt><dd>{selectedPlace.education.active_enrollments} / {selectedPlace.education.seats}</dd></div>
-              <div><dt>Applications</dt><dd>{selectedPlace.education.accepted_count} accepted · {selectedPlace.education.refused_count} refused</dd></div>
-              <div><dt>Teacher work today</dt><dd>{selectedPlace.education.teaching_minutes_today} min · {selectedPlace.education.supported_seats_today ?? "not scheduled"} supported seats</dd></div>
-              <div><dt>Attendance to date</dt><dd>{selectedPlace.education.attendance_count} delivered · {selectedPlace.education.missed_count} missed</dd></div>
-              <div><dt>Learning to date</dt><dd>{selectedPlace.education.learner_minutes} min · {selectedPlace.education.xp_awarded} XP · {selectedPlace.education.credentials_awarded} credentials</dd></div>
-              <div><dt>Tuition per session</dt><dd>{selectedPlace.education.fee_per_session_cents} {selectedPlace.education.currency_code} cents</dd></div>
-              <div><dt>Funding to date (cents)</dt><dd>{selectedPlace.education.prepaid_cents} prepaid · {selectedPlace.education.earned_cents} earned · {selectedPlace.education.refunded_cents} refunded · {selectedPlace.education.escrow_cents} in escrow</dd></div>
-            </dl>
-            <p>Aggregate journal evidence. No pupil or payer identities are exposed. Credentials do not guarantee jobs.</p>
-          </section>}
-          {selectedPlace.production_network && <section className="civic-city__record civic-city__record--production" aria-label="Production evidence">
-            <header><span>Physical production</span><b>tick {selectedPlace.production_network.as_of_tick}</b></header>
-            <dl>
-              <div><dt>Output product</dt><dd>{selectedPlace.production_network.product_key}</dd></div>
-              <div><dt>Finished stock</dt><dd>{selectedPlace.production_network.finished_stock_units} units</dd></div>
-              {selectedPlace.production_network.resource_remaining_units != null && <div><dt>Finite resource reserve</dt><dd>{selectedPlace.production_network.resource_remaining_units} units remaining</dd></div>}
-              {Object.entries(selectedPlace.production_network.recipe).map(([key, units]) =>
-                <div key={key}><dt>{key} input stock</dt><dd>{selectedPlace.production_network.material_stock[key]} units · {units} per output</dd></div>)}
-              {selectedPlace.production_network.capital && <div><dt>Installed capital</dt><dd>{selectedPlace.production_network.capital.usable_machines} usable / {selectedPlace.production_network.capital.installed_units} installed · {selectedPlace.production_network.capital.remaining_lifetime_units} lifetime output units left · {selectedPlace.production_network.capital.uninstalled_units} uninstalled</dd></div>}
-              {selectedPlace.production_network.batch ? <>
-                <div><dt>Production today</dt><dd>{selectedPlace.production_network.batch.produced_units} produced / {selectedPlace.production_network.batch.desired_units} labor-supported units</dd></div>
-                <div><dt>Input and capital-use cost today</dt><dd>{selectedPlace.production_network.batch.material_cost_cents} + {selectedPlace.production_network.batch.capital_use_cost_cents} {selectedPlace.production_network.currency_code} cents</dd></div>
-                <div><dt>Physical limits today</dt><dd>{[
-                  ["materials", selectedPlace.production_network.batch.material_capacity],
-                  ["reserve", selectedPlace.production_network.batch.resource_capacity],
-                  ["capital", selectedPlace.production_network.batch.capital_capacity],
-                ].filter(([,value]) => value != null).map(([name,value]) => name + ": " + value).join(" · ")}</dd></div>
-              </> : <div><dt>Production today</dt><dd>No recorded production batch</dd></div>}
-              <div><dt>Sales to date</dt><dd>{selectedPlace.production_network.supplier_sales_to_date} supplier · {selectedPlace.production_network.retail_sales_to_date} retail units</dd></div>
-              {selectedPlace.production_network.suppliers.map(supplier => <div key={supplier.supplier_firm_id + ":" + supplier.product_key + ":" + supplier.currency_code}>
-                <dt>Supplier firm #{supplier.supplier_firm_id} · {supplier.product_key}</dt><dd>{supplier.delivered_units} delivered · {supplier.paid_cents} {supplier.currency_code} cents paid</dd>
-              </div>)}
-            </dl>
-            <p>Recorded physical inputs, output and payments. Capital-use cost allocates paid equipment; it is not another cash charge.</p>
-          </section>}
-          <section className="civic-city__record">
-            <header><span>Presence evidence</span><b>tick {tick}</b></header>
-            {selectedPlace.occupants?.length ? <dl>
-              {selectedPlace.occupants.slice(0, 8).map(occupant => <div key={occupant.agent_id}>
-                <dt>Agent #{occupant.agent_id}</dt>
-                <dd>{occupant.name || humanize(occupant.role)}</dd>
-              </div>)}
-            </dl> : selectedPlace.privacyOccupancy > 0
-              ? <p>{selectedPlace.privacyOccupancy} occupants are exposed only as a privacy aggregate.</p>
-              : <p>No public occupant identities are projected at this tick.</p>}
-          </section>
-          <section className="civic-city__receipt">
-            <header><span>Visual encoding</span><b>derived</b></header>
-            <p>In 2.5D, building height derives from exposed capacity, occupancy, and queue magnitude. Shape and height are not canonical world geometry.</p>
-          </section>
-          <div className="civic-city__lens-actions">
-            {placeHref && <Link className="is-primary" to={placeHref}>Open in Live City <span>→</span></Link>}
-            {associatedFirm && <button type="button" onClick={() => changeFirmSelection(associatedFirm.id)}>Inspect owning business</button>}
-            {associatedInstitution && <button type="button" onClick={() => changeSocietySelection("institution", associatedInstitution.id)}>Inspect public bank status</button>}
-            <span className="civic-city__no-trace">Associations are labelled separately from direct event records.</span>
-          </div>
-        </> : selected ? <>
-          <div className="civic-city__identity">
-            <span className={`civic-city__avatar civic-city__avatar--${selected.layer}`}>{initials(selected.name)}</span>
-            <div><p>Agent #{selected.id}</p><h3>{selected.name}</h3><span>{humanize(selected.role || selected.occupation || selected.kind)}</span></div>
-          </div>
-          <div className={`civic-city__activity civic-city__activity--${
-            selected.runtimeActivity
-              ? selected.activityState
-              : selected.transitionEvent
-                ? selected.activityState
-                : selected.event ? "event" : "assigned"
-          }`}>
-            <span>{selected.runtimeActivity
-              ? "Live runtime telemetry"
-              : selected.transitionEvent
-                ? "Committed this tick"
-                : selected.event ? "Latest committed record" : "Current placement"}</span>
-            <strong>{selected.runtimeActivity || selected.transitionEvent
-              ? humanize(selected.activityState)
-              : selected.event ? humanize(selected.event.kind) : humanize(selected.activityState)}</strong>
-            <small>{selected.runtimeActivity
-              ? `Tick ${selected.runtimeActivity.tick} · ${selected.runtimeActivity.active_calls} active call${selected.runtimeActivity.active_calls === 1 ? "" : "s"} · ${selected.runtimeActivity.oldest_elapsed_ms}ms observed`
-              : selected.event
-                ? `Tick ${selected.event.tick} · ${humanize(selected.event.phase)}`
-                : `${selected.district} · no recent actor-linked event`}</small>
-          </div>
-          <dl className="civic-city__facts">
-            <div><dt>District</dt><dd>{selected.district}</dd></div>
-            <div><dt>Occupation</dt><dd>{humanize(selected.occupation || selected.role)}</dd></div>
-            <div><dt>Employer</dt><dd>{employer?.name || (selected.employer_id != null ? `Firm #${selected.employer_id}` : "No employer linked")}</dd></div>
-            <div><dt>Effective place</dt><dd>{selected.place_name || selected.district}</dd></div>
-            <div><dt>Health</dt><dd>{humanize(selected.health)}</dd></div>
-            <div><dt>Compute tier</dt><dd>{humanize(selected.model_tier, "Not exposed")}</dd></div>
-            <div><dt>Placement</dt><dd>{humanize(selected.coordinateSource)}</dd></div>
-          </dl>
-          {selected.event && <section className="civic-city__record">
-            <header><span>Event record</span><b>#{selected.event.id}</b></header>
-            {selected.event.title ? <><p>{selected.event.title}</p>{selected.event.detail && <p>{selected.event.detail}</p>}</> : eventFacts.length
-              ? <dl>{eventFacts.map(([key, value]) => <div key={key}><dt>{humanize(key)}</dt><dd>{String(value)}</dd></div>)}</dl>
-              : <p>The committed event exposes no scalar payload fields.</p>}
-          </section>}
-          {semanticReceipt && <section className="civic-city__receipt">
-            <header><span>Semantic receipt</span><b>{semanticReceipt.eventId ? `#${semanticReceipt.eventId}` : "committed"}</b></header>
-            <p>
-              <strong>{humanize(semanticReceipt.actor?.type)} #{semanticReceipt.actor?.id}</strong>
-              <i>→</i>
-              <strong>{humanize(semanticReceipt.verb)}</strong>
-              <i>→</i>
-              <strong>{humanize(semanticReceipt.object?.type)} #{semanticReceipt.object?.id}</strong>
-              <i>→</i>
-              <strong>{humanize(semanticReceipt.outcome)}</strong>
-            </p>
-          </section>}
-          <div className="civic-city__lens-actions">
-            {peopleHref && <Link to={peopleHref}>Open citizen dossier <span>↗</span></Link>}
-            {employer && <button type="button" onClick={() => changeFirmSelection(employer.id)}>Inspect employer</button>}
-            {personHousehold && <button type="button" onClick={() => changeSocietySelection("household", personHousehold.id)}>Inspect household</button>}
-          </div>
-        </> : <div className="civic-city__lens-empty">
+        </> : selectedPlace ? <CivicCityPlaceEvidence
+          selectedPlace={selectedPlace}
+          tick={tick}
+          historical={historical}
+          associatedFirm={associatedFirm}
+          associatedInstitution={associatedInstitution}
+          placeHref={placeHref}
+          onSelectFirm={changeFirmSelection}
+          onSelectInstitution={id => changeSocietySelection("institution", id)}
+        /> : selected ? <CivicCityAgentEvidence
+          selected={selected}
+          employer={employer}
+          eventFacts={eventFacts}
+          semanticReceipt={semanticReceipt}
+          peopleHref={peopleHref}
+          personHousehold={personHousehold}
+          onSelectFirm={changeFirmSelection}
+          onSelectHousehold={id => changeSocietySelection("household", id)}
+        /> : <div className="civic-city__lens-empty">
           <span aria-hidden="true">⌖</span>
           <h3>Select a city mark</h3>
           <p>The lens will show the agent, placement source, and latest committed event without changing simulation state.</p>
         </div>}
-        <footer>
-          <span><i className={`civic-city__provenance civic-city__provenance--${model.coordinateMode}`} />{coordinateCopy(model.coordinateMode)}</span>
-          {lineage && <small>Semantics {lineage.semantics} · projection {lineage.projection} · policy {lineage.policy}</small>}
-          {historical && <small>City evidence resolves at tick {tick}; live runtime overlays are disabled.</small>}
-          {!historical && selected?.runtimeActivity && <small>Live activity is ephemeral observer telemetry. It is not a thought trace or committed world state.</small>}
-          <small>City selection is observer-only. Atlas markers are separated for selection; use evidence for recorded locations. Ledger and replay truth remain immutable.</small>
-        </footer>
+        <CivicCityLensFooter
+          coordinateMode={model.coordinateMode}
+          lineage={lineage}
+          historical={historical}
+          tick={tick}
+          hasRuntimeActivity={Boolean(selected?.runtimeActivity)}
+        />
       </aside>
     </div>
 
     {compactCity && !props.hideObservations && <CityObservationBar frame={frame} runId={runId} state={observerState}
       event={selected?.event || null} disabled={loading || Boolean(error)} onRestore={onObserverStateChange} />}
 
-    {!props.hideActivityDock && <section className="civic-city__activity-dock" aria-label="Live agent activity dock">
-      <header>
-        <div><span>Agent activity</span><strong>{historical ? `Tick ${tick}` : "Live operations"}</strong></div>
-        <small>{historical
-          ? "Runtime overlays are disabled for historical views."
-          : `${liveAgents.length} live · ${changedAgents.length} changed this tick`}</small>
-      </header>
-      <div className="civic-city__activity-dock-items">
-        {[...liveAgents, ...changedAgents].slice(0, 12).map(agent => <button
-          key={`activity-${agent.id}`}
-          type="button"
-          className={`is-${agent.activityState}`}
-          onClick={() => changeSelection(agent.id)}
-          aria-label={`Select ${agent.name}, ${humanize(agent.activityState)}`}
-        >
-          <i aria-hidden="true" />
-          <span><strong>{agent.name}</strong><small>{humanize(agent.activityState)} · Agent #{agent.id}</small></span>
-          {agent.runtimeActivity?.active_calls > 1 && <b>{agent.runtimeActivity.active_calls}</b>}
-        </button>)}
-        {!liveAgents.length && !changedAgents.length && <p>
-          <strong>No agents are active at this observation.</strong>
-          <span>Queued and thinking calls appear here; committed outcomes remain in the evidence lens.</span>
-        </p>}
-      </div>
-    </section>}
+    {!props.hideActivityDock && <CivicCityActivityDock
+      historical={historical}
+      tick={tick}
+      liveAgents={liveAgents}
+      changedAgents={changedAgents}
+      onSelectAgent={changeSelection}
+    />}
 
     <details className="civic-city__instrument-details" open={!compactCity}>
     <summary>City instrumentation</summary>
