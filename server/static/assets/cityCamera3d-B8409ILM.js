@@ -1,1 +1,0 @@
-function e(e){if(typeof e!=`string`||e.length>160||!/^-?\d+(?:\.\d+)?(?:,-?\d+(?:\.\d+)?){6}$/.test(e))return null;let t=e.split(`,`).map(Number);return t.some(e=>!Number.isFinite(e))||t.slice(0,6).some(e=>Math.abs(e)>1e4)||t[6]<.35||t[6]>12||Math.hypot(...t.slice(0,3).map((e,n)=>e-t[n+3]))<.01?null:t.map(e=>String(Math.round(e*1e3)/1e3)).join(`,`)}export{e as t};

@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { BootShell } from "./components/BootShell";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useHostedMode } from "./hooks/useHostedMode";
@@ -41,6 +41,19 @@ export function LocalRoutes() {
 
 export default function App({ localRouter = null, renderLocalRouter = null } = {}) {
   const mode = useHostedMode();
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const { pathname, search } = window.location;
+    if (!pathname.startsWith("/runs/")) return;
+    void import("./app/WorldOSApp").catch(() => {});
+    if (/\/world(?:\/|$)/.test(pathname)) {
+      void import("./workspaces/WorldWorkspace").catch(() => {});
+    }
+    const qs = new URLSearchParams(search);
+    if (qs.get("view") === "3d" || qs.get("cityView") === "3d") {
+      void import("./city/CityViewport").catch(() => {});
+    }
+  }, []);
   // Hosted mode is only ever entered on a confirmed, valid hosted config, so its
   // shell and API routing can never be reached by presumption alone.
   if (mode.hosted) return <HostedShell config={mode.config} />;
