@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,6 +22,15 @@ from agents.numeric_grounding import (
     narrative_numbers_are_grounded,
 )
 from world.event_visibility import PUBLIC_REPORTABLE_EVENT_KINDS
+
+_SAFE_REPORT_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_report_run_id(raw_run_id: object) -> str:
+    run_id = str(raw_run_id or "")
+    if not _SAFE_REPORT_RUN_ID_RE.fullmatch(run_id) or ".." in run_id:
+        raise ValueError(f"unsafe run_id for report filename: {run_id!r}")
+    return run_id
 
 CHART_METRICS = [("gdp_proxy", "Final-goods sales / day ($)"),
                  ("gdp_proxy_30d", "Final-goods sales / 30 days ($)"),
@@ -435,7 +445,12 @@ vs naive-0.5 baseline {f"{naive_brier:.3f}" if naive_brier is not None else "—
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    html_path = out / f"run_{run_id}_t{tick}.html"
+    safe_run_id = _safe_report_run_id(run_id)
+    out_resolved = out.resolve()
+    html_path = (out / f"run_{safe_run_id}_t{tick}.html").resolve()
+    md_path = (out / f"run_{safe_run_id}_t{tick}.md").resolve()
+    if not html_path.is_relative_to(out_resolved) or not md_path.is_relative_to(out_resolved):
+        raise ValueError(f"report output path escapes out_dir for run_id={run_id!r}")
     html_path.write_text(html_doc, encoding="utf-8")
 
     md = [
@@ -481,7 +496,7 @@ vs naive-0.5 baseline {f"{naive_brier:.3f}" if naive_brier is not None else "—
         f"Seed: `{meta['seed']}`", "",
         "```json", json.dumps(config, indent=2)[:6000], "```",
     ]
-    (out / f"run_{run_id}_t{tick}.md").write_text("\n".join(md), encoding="utf-8")
+    md_path.write_text("\n".join(md), encoding="utf-8")
 
     store.log_event(tick, "report_generated", {
         "path": str(html_path), "narrative": narrative_provenance,

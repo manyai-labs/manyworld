@@ -937,13 +937,22 @@ def _manifest_evidence(
             safe = path.is_relative_to(root.resolve())
         except (OSError, RuntimeError, ValueError):
             safe = False
+        if not safe:
+            passed = False
+            observed.append({
+                "artifact": artifact,
+                "present": False,
+                "bytes": 0,
+                "sha256": None,
+                "valid": False,
+            })
+            continue
         expected_present = raw.get("present") is True
         actual_present = path.is_file()
         size = path.stat().st_size if actual_present else 0
         digest = _file_hash(path) if actual_present else None
         valid = bool(
-            safe
-            and isinstance(raw.get("present"), bool)
+            isinstance(raw.get("present"), bool)
             and expected_present == actual_present
             and raw.get("bytes") == size
             and raw.get("sha256") == digest
