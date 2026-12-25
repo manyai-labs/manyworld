@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cityRuntimeMatches, loadCityConversations, loadCityProjection } from "../src/app/cityProjection.js";
+import { cityRuntimeMatches, loadCityConversations, loadCityProjection } from "../src/app/cityProjectionApi.js";
 
 const scope = { runId: "run", fork: "fork-a", tick: "live", population: "all" };
 const frame = (projection, data = {}) => ({ run_id: "run", fork_id: "fork-a", tick: 4,

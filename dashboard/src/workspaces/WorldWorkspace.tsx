@@ -2,13 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNo
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { projectionApi, workspaceApi } from '../app/api';
-import { cityActivityMarkers, cityRuntimeMatches, loadCityConversations, loadCityProjection } from '../app/cityProjection.js';
+import { cityActivityMarkers, cityRuntimeMatches, loadCityConversations, loadCityProjection } from '../app/cityProjectionApi.js';
 import { cityEvidenceParams, cityWorkspaceHref } from '../app/cityNavigation.js';
 import { useHostedSession } from '../app/hostedContext';
 import { parseObserverViewState } from '../app/observerViewState';
+import { CityDetailPanel } from '../components/CityDetailPanel';
 import { CivicCity } from '../components/CivicCity';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { useModalFocus } from '../components/useModalFocus';
 import { CityActivityPanel, useCityActivity } from '../city/CityActivityPanel';
 import { UrbanDevelopment, type CityProposal } from '../city/UrbanDevelopment';
 import { CityControls } from '../city/CityControls';
@@ -29,16 +29,6 @@ const PANELS = [
   ['multiverse','Multiverse'],
   ['season','Season'],
 ];
-
-function CityDetailPanel({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}) {
-  const ref=useModalFocus({onEscape:onClose});
-  return <div className="city-panel-backdrop" onMouseDown={e=>{if(e.currentTarget===e.target)onClose();}}>
-    <section className="city-detail-panel" role="dialog" aria-modal="true" aria-label={title+' in City'} ref={ref} tabIndex={-1}>
-      <header className="city-panel-heading"><div><p className="world-os-kicker">City details</p><h2>{title}</h2></div><button onClick={onClose}>Back to City · Esc</button></header>
-      {children}
-    </section>
-  </div>;
-}
 
 export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNode}) {
   const hostedSession=useHostedSession();

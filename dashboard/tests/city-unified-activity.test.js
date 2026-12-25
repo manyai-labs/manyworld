@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectCity, activityForCity } from '../src/city/cityProjectionCore.js';
 import { deriveCityModel } from '../src/lib/civicCity.js';
-import { cityActivityMarkers, validateActivity } from '../src/app/cityProjection.js';
+import { cityActivityMarkers, validateActivity } from '../src/app/cityProjectionApi.js';
 import { parseObserverViewState, patchObserverViewState } from '../src/app/observerViewStateCore.js';
 import { cityEvidenceParams, cityWorkspaceHref } from '../src/app/cityNavigation.js';
 

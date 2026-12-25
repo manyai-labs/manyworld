@@ -1,5 +1,5 @@
 import { normalizeLiveCity, legPlan, dayClock, recordedPointAt } from '../lib/liveCity.js';
-import { createRoadLayout, roadPath, pointOnRoadPath, roadWaitingNodes } from './cityNavigation.js';
+import { createRoadLayout, roadPath, pointOnRoadPath, roadWaitingNodes } from './cityRoadNavigation.js';
 
 /** Only complete, authorized daily records may move an identified citizen. */
 export function createCityDay(city) {

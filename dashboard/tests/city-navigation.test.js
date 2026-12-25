@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRoadLayout, roadPath, pointOnRoadPath, NAV_CLEARANCE } from '../src/city/cityNavigation.js';
+import { createRoadLayout, roadPath, pointOnRoadPath, NAV_CLEARANCE } from '../src/city/cityRoadNavigation.js';
 const place=(id,x,z,regionId=1,kind='workplace')=>({key:`place:${id}`,renderKey:`place:${id}`,entityId:id,entityType:'place',provenance:'observed',regionId,kind,position:[x,0,z]});
 
 function checkPath(layout,path){
