@@ -3,7 +3,7 @@ export {
   AgentEconomyClient as ManyworldClient,
   AgentEconomyError,
 } from "./client.js";
-export type { ActionSubmission, JsonObject, TurnEnvelope } from "./client.js";
+export type { ActionSubmission, JsonObject, RequestOptions, TurnEnvelope } from "./client.js";
 
 export { DEFAULT_MCP_PROTOCOL_VERSION, McpAgentClient } from "./mcp.js";
 export type { McpClientOptions } from "./mcp.js";
@@ -18,5 +18,6 @@ export type {
   GatewayClient,
   RunOptions,
   RunnerSummary,
+  StepOptions,
   TurnResult,
 } from "./runner.js";
