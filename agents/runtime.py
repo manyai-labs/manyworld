@@ -353,29 +353,13 @@ class AgentRuntime:
             # The preceding gateway row is already durable, so a process stop
             # before this savepoint releases retries against the unchanged base
             # prompt and reuses that one logical call.
-            with self.store.savepoint(f"persona_enrich_{tick}_{agent_id}"):
-                self.store.update(
-                    "agents",
-                    agent_id,
-                    occupation=enrichment["occupation"],
-                    personality_json=json.dumps(
-                        enrichment["personality"], sort_keys=True),
-                    political_lean=enrichment["political_lean"],
-                    media_diet_json=json.dumps(enrichment["media_diet"]),
-                    risk_tolerance=enrichment["risk_tolerance"],
-                )
-                self.store.log_event(
-                    tick,
-                    "persona_enriched",
-                    {"agent_id": agent_id,
-                     "fields": ["occupation", "personality", "political_lean",
-                                "media_diet", "risk_tolerance"],
-                     "source": "governed_llm"},
-                    phase="MORNING",
-                    subject_type="agent",
-                    subject_id=agent_id,
-                    importance=1.0,
-                )
+            from engine.arrivals import apply_persona_enrichment
+            apply_persona_enrichment(
+                self.store,
+                tick=tick,
+                agent_id=agent_id,
+                enrichment=enrichment,
+            )
 
     async def _run_sync_writer(self, fn, *args, **kwargs):
         executor = getattr(self, "_writer_executor", None)

@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from engine.firm_finance import DISCLOSED_FIELDS
 from llm.decisions import canonical_json, decision_hash, validate_evaluation
-from .decision_candidates import DecisionMenu, _integer
+from .decision_menu import DecisionMenu, _integer
 from .decision_domains import ACTION_DOMAIN
 from .domain_options import options_for
 from .decision_references import normalize_references, BINDINGS_KEY

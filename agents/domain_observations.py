@@ -280,7 +280,7 @@ def enrich_decision_context(builder, actor, tick: int, context: dict) -> None:
 
 
 def _entrepreneurship_options(builder, actor, tick, context):
-    from .prompts import DEFAULT_ENTREPRENEURSHIP_SECTORS
+    from .prompt_constants import DEFAULT_ENTREPRENEURSHIP_SECTORS
     initial = context.get("entrepreneurship_opportunity")
     context["entrepreneurship_options"] = []
     if not initial:

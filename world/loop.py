@@ -1341,51 +1341,13 @@ class World:
                 ["health", "insurance"],
             )
         }
-        rows = self.store.query(
-            "SELECT j.id,j.firm_id,j.wage_cents,f.sector "
-            "FROM jobs j JOIN firms f ON f.id=j.firm_id "
-            "WHERE j.status='open' AND j.tick>=? AND j.wage_cents<? "
-            "AND f.status IN ('private','listed') ORDER BY j.id",
-            (int(operational_tick), minimum_wage),
+        self.economy.labor.enforce_wage_floor(
+            tick,
+            operational_tick=int(operational_tick),
+            minimum_wage=minimum_wage,
+            excluded_sectors=excluded,
+            phase="NIGHT_CLOSE",
         )
-        for job in rows:
-            if str(job["sector"] or "").strip().lower() in excluded:
-                continue
-            job_id = int(job["id"])
-            application_count = int(self.store.scalar(
-                "SELECT COUNT(*) FROM applications WHERE job_id=? "
-                "AND state IN ('pending','negotiating')",
-                (job_id,),
-                default=0,
-            ))
-            self.store.execute(
-                "UPDATE job_offers SET status='expired',decided_tick=? "
-                "WHERE status='pending' AND application_id IN "
-                "(SELECT id FROM applications WHERE job_id=?)",
-                (tick, job_id),
-            )
-            self.store.execute(
-                "UPDATE applications SET state='rejected' "
-                "WHERE job_id=? AND state IN ('pending','negotiating')",
-                (job_id,),
-            )
-            self.store.update("jobs", job_id, status="closed")
-            self.store.log_event(
-                tick,
-                "workforce_recovery_job_floor_enforced",
-                {
-                    "job_id": job_id,
-                    "firm_id": int(job["firm_id"]),
-                    "sector": str(job["sector"] or ""),
-                    "posted_wage_cents": int(job["wage_cents"]),
-                    "minimum_wage_cents": minimum_wage,
-                    "applications_rejected": application_count,
-                },
-                phase="NIGHT_CLOSE",
-                subject_type="job",
-                subject_id=job_id,
-                importance=2.0,
-            )
 
     def _phase_finalize(self, tick: int) -> None:
         self.economy.ballots.close_day(tick)
@@ -1583,9 +1545,7 @@ class World:
             terminalize_stale_applications=terminalize_stale_applications,
             phase="MARKET")
         # Expire stale pending loan applications (older than a week).
-        self.store.execute(
-            "UPDATE loan_applications SET status='expired' WHERE status='pending' AND tick < ?",
-            (tick - 7,))
+        self.economy.bank.expire_stale_applications(tick, max_age_ticks=7)
         self.economy.packs.run_phase_hook("on_market", self.economy, tick)
 
     # ── arrivals (R11: minted from population_inflow, visible + conserved) ────
@@ -1634,56 +1594,23 @@ class World:
                 and bool(self.config.get("population", {}).get(
                     "baseline_citizens_core", False))
                 and not self.economy.regions.enabled)
-            agent_id = self.store.insert(
-                "agents", name=arrival_name,
-                kind="citizen", occupation=arrival_occupation,
-                age=max(20, min(55, p.age)), health="healthy", dependents=p.dependents,
-                personality_json=json.dumps(p.personality), political_lean=p.political_lean,
-                media_diet_json=json.dumps(p.media_diet), risk_tolerance=p.risk_tolerance,
-                cadence_json=json.dumps({"act": 2, "portfolio": 7, "career": 30}),
-                model_tier="citizen",
-                population_tier="core" if baseline_core else "periphery",
-                pinned_core=1 if baseline_core else 0, region_id=region_id,
-                alive=1, retired=0, arrived_tick=tick)
-            if self.engine_semantics_version >= 7:
-                checking_cents = int(p.wealth_cents * 0.7)
-                savings_cents = p.wealth_cents - checking_cents
-            else:
-                checking_cents = int(p.wealth_cents * 0.6)
-                savings_cents = 0
-            chk = self.economy.ledger.create_account(
-                "agent", agent_id, "checking", bank_id=bank_id,
-                label=f"agent:{agent_id}:checking", opening_cents=checking_cents,
-                funding_label=SYS_INFLOW, tick=tick, currency_code=currency)
-            if self.engine_semantics_version >= 7:
-                sav = self.economy.ledger.create_account(
-                    "agent", agent_id, "savings", bank_id=bank_id,
-                    label=f"agent:{agent_id}:savings", opening_cents=savings_cents,
-                    funding_label=SYS_INFLOW, tick=tick, currency_code=currency)
-                self.store.update(
-                    "agents", agent_id, checking_account_id=chk,
-                    savings_account_id=sav)
-            else:
-                self.store.update("agents", agent_id, checking_account_id=chk)
-            if arrival_key:
-                self.economy.households.register_person(tick, agent_id, "arrival", random_key=arrival_key)
-            self.economy.cognition.seed_agent(agent_id, tick)
-            # A new adult immediately takes on a visible move-in/rent cost. The
-            # system housing account keeps the payment conserved and auditable.
+            from engine.arrivals import admit_arrival_citizen, seed_arrival_ties_and_beliefs
             housing_cost = max(0, int(self.config.get("lifecycle", {}).get(
                 "housing_cost_cents", 75_000)))
-            housing_paid = min(housing_cost, self.economy.ledger.balance(chk))
-            if housing_paid:
-                self.economy.ledger.transfer(
-                    tick, chk, self.economy.ledger.system_account(
-                        SYS_HOUSING, currency_code=currency),
-                    housing_paid, kind="housing_cost", memo="arrival move-in and rent")
-                self.store.log_event(
-                    tick, "housing_cost", {"agent_id": agent_id,
-                                           "amount_cents": housing_paid,
-                                           "reason": "arrival"},
-                    phase="NIGHT_CLOSE", subject_type="agent",
-                    subject_id=agent_id, importance=1.5)
+            agent_id, checking_cents, savings_cents = admit_arrival_citizen(
+                self.economy,
+                tick=tick,
+                arrival_name=arrival_name,
+                arrival_occupation=arrival_occupation,
+                persona=p,
+                bank_id=bank_id,
+                region_id=region_id,
+                currency=currency,
+                baseline_core=baseline_core,
+                arrival_key=arrival_key,
+                housing_cost_cents=housing_cost,
+                engine_semantics_version=self.engine_semantics_version,
+            )
             # Social ties to a few residents + starting beliefs.
             residents = [int(r["id"]) for r in self.store.query(
                 "SELECT id FROM agents WHERE alive=1 AND id<>? ORDER BY id", (agent_id,))]
@@ -1695,15 +1622,26 @@ class World:
                     resident_keys[other]))[:3]
             else:
                 contacts = self.engine_prng.sample(residents, min(3, len(residents)))
-            for other in contacts:
-                lo, hi = min(agent_id, other), max(agent_id, other)
-                weight = (0.2 + 0.5 * daily_draw(seed, "arrival.tie_weight", tick,
-                          arrival_key, resident_keys[other]) if arrival_key else self.engine_prng.uniform(0.2, 0.7))
-                self.store.insert("social_ties", agent_a=lo, agent_b=hi,
-                                  weight=round(weight, 3))
-            for bid in banks:
-                self.store.insert("beliefs", agent_id=agent_id, key=f"trust:bank:{bid}",
-                                  value=0.6, updated_tick=tick)
+            weighted_contacts = [
+                (
+                    other,
+                    (
+                        0.2 + 0.5 * daily_draw(
+                            seed, "arrival.tie_weight", tick, arrival_key, resident_keys[other]
+                        )
+                        if arrival_key
+                        else self.engine_prng.uniform(0.2, 0.7)
+                    ),
+                )
+                for other in contacts
+            ]
+            seed_arrival_ties_and_beliefs(
+                self.store,
+                tick=tick,
+                agent_id=agent_id,
+                weighted_contacts=weighted_contacts,
+                bank_ids=banks,
+            )
             self.runtime.mem.observe(agent_id, tick,
                                      "I just moved to town. I need to find work and settle in.",
                                      importance=3.0, entities=["self", "arrival"])

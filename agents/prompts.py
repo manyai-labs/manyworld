@@ -47,49 +47,15 @@ from .prompt_slices import (
     fence_untrusted_data,
     render_cognition_and_civic_user_slices,
 )
-
-# Operational/control-plane event kinds excluded from agent-facing recent
-# source events so live recovery or telemetry markers never enter prompts or
-# break strict recorded replay. Kept in sync with world.replay_verify.IGNORED_EVENT_KINDS
-# without creating an upward agents -> world import.
-_OPERATIONAL_EVENT_KINDS = frozenset({
-    "report_generated", "report_failed",
-    "provider_failure", "provider_pause",
-    "participant_control_acquired", "participant_control_released",
-    "participant_action_queued", "participant_action_replaced",
-    "participant_action_executed", "participant_action_rejected", "participant_idle",
-    "external_action_queued", "external_action_stale", "external_action_rejected",
-    "replay_compatibility_fallback",
-    "llm_retry_cleared",
-})
-_OPERATIONAL_EVENT_KINDS_SORTED = tuple(sorted(_OPERATIONAL_EVENT_KINDS))
-
-
-INSTITUTIONAL_DECISION_ROLES = {
-    "exchange", "gov_official", "legislator_house", "legislator_senate",
-    "regulator", "competition_regulator", "labor_regulator", "executive",
-    "lobbyist", "permit_clerk",
-}
-
-DEFAULT_ENTREPRENEURSHIP_SECTORS = (
-    "services", "technology", "manufacturing", "logistics", "healthcare",
-    "energy", "agriculture",
+from .prompt_constants import (
+    DEFAULT_ENTREPRENEURSHIP_SECTORS,
+    INSTITUTIONAL_DECISION_ROLES,
+    NON_GOODS_FIRM_SECTORS,
+    _OPERATIONAL_EVENT_KINDS,
+    _OPERATIONAL_EVENT_KINDS_SORTED,
+    _render_cents,
+    _seed,
 )
-
-NON_GOODS_FIRM_SECTORS = frozenset({"health", "insurance"})
-
-
-def _seed(agent_id: int, tick: int, salt: str = "") -> int:
-    # Deterministic simulation variation, never a credential or integrity proof.
-    return int(hashlib.sha1(f"{agent_id}:{tick}:{salt}".encode(), usedforsecurity=False).hexdigest()[:12], 16)
-
-
-def _render_cents(value: object, currency_code: object = "currency units") -> str:
-    """Render exact action units alongside an unambiguous human-scale equivalent."""
-    cents = int(value or 0)
-    sign = "-" if cents < 0 else ""
-    whole, fraction = divmod(abs(cents), 100)
-    return f"{cents} cents (= {sign}{whole}.{fraction:02d} {currency_code})"
 
 
 class ContextBuilder:

@@ -5,7 +5,7 @@ import json
 import os
 from urllib.parse import urlsplit
 
-from .adapters import Adapter, AdapterHTTPError, AdapterResult, AdapterTimeoutError, _retry_after_seconds
+from .adapter_base import Adapter, AdapterHTTPError, AdapterResult, AdapterTimeoutError, _retry_after_seconds
 from .decisions import MAX_RESPONSE_BYTES, canonical_json, finite_number, validate_evaluation
 
 

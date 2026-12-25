@@ -345,21 +345,9 @@ def test_backend_module_import_cycles_do_not_grow():
             tree, mod=mod, is_pkg=is_pkg, known_modules=known_modules, top_only=False
         )
 
-    # Known legacy SCCs at P1C baseline; update/prune immediately when P2 removes a cycle.
-    allowed_top_level_cycles = {
-        frozenset({"engine.migrations", "engine.migrations.registry"}),
-    }
-    allowed_full_cycles = {
-        frozenset({
-            "agents.decision_candidates",
-            "agents.domain_candidates",
-            "agents.domain_options",
-        }),
-        frozenset({"agents.domain_observations", "agents.prompts"}),
-        frozenset({"engine.actions", "engine.core", "engine.packs", "engine.packs.registry"}),
-        frozenset({"engine.migrations", "engine.migrations.registry"}),
-        frozenset({"llm.adapters", "llm.openrouter_decisions", "llm.typesafe_decisions"}),
-    }
+    # All legacy backend SCCs were eliminated in P2B; zero cycles permitted.
+    allowed_top_level_cycles: set[frozenset[str]] = set()
+    allowed_full_cycles: set[frozenset[str]] = set()
 
     actual_top_level = _tarjan_cycles(list(mod_to_file), top_level_graph)
     assert actual_top_level == allowed_top_level_cycles, (

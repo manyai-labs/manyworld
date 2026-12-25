@@ -240,7 +240,7 @@ class PackRegistry:
         """Wire every registered pack and index active actions & projections."""
         if self._wired:
             return
-        from ..actions import VALID_TYPES
+        from ..action_types import VALID_TYPES
 
         self._actions.clear()
         self._projections.clear()

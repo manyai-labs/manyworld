@@ -69,6 +69,13 @@ class Bank:
         self.store.execute("UPDATE loan_applications SET status='expired',decided_tick=? "
             "WHERE borrower_type='agent' AND borrower_id=? AND status='pending'", (tick, agent_id))
 
+    def expire_stale_applications(self, tick: int, *, max_age_ticks: int = 7) -> None:
+        """Expire stale pending loan applications older than ``max_age_ticks``."""
+        self.store.execute(
+            "UPDATE loan_applications SET status='expired' WHERE status='pending' AND tick < ?",
+            (tick - int(max_age_ticks),),
+        )
+
     @staticmethod
     def amortized_payment(principal: int, rate_bps: int, n_payments: int) -> int:
         """Level payment for a fully-amortising loan, integer cents (ceil)."""

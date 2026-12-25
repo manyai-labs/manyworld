@@ -1051,17 +1051,8 @@ class CommonsService:
             (community_id, agent_id)) is not None
 
     def _strengthen_social_tie(self, first: int, second: int) -> None:
-        if first == second:
-            return
-        lo, hi = min(first, second), max(first, second)
-        row = self.store.query_one(
-            "SELECT weight FROM social_ties WHERE agent_a=? AND agent_b=?", (lo, hi))
-        if row is None:
-            self.store.insert("social_ties", agent_a=lo, agent_b=hi, weight=0.05)
-        else:
-            self.store.execute(
-                "UPDATE social_ties SET weight=? WHERE agent_a=? AND agent_b=?",
-                (min(1.0, float(row["weight"]) + 0.01), lo, hi))
+        from engine.social_ties import strengthen_tie
+        strengthen_tie(self.store, first, second)
 
     @staticmethod
     def _entry_document(row) -> dict[str, Any]:
