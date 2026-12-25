@@ -6,10 +6,12 @@ identities. Names, personality, beliefs, and relationships remain fictional.
 from __future__ import annotations
 
 import bisect
+import hashlib
 import json
 import math
 import random
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Iterable
 
 from agents.personas.library import Persona, sample_persona, sample_population
@@ -490,8 +492,6 @@ def export_calibration_split(
     fitted: dict[str, Any],
 ) -> dict[str, str]:
     """Write separate ``model_constants.json`` and ``fitted_params.json`` with SHA-256 digests."""
-    import hashlib
-    from pathlib import Path
     target = Path(out_dir)
     target.mkdir(parents=True, exist_ok=True)
     digests: dict[str, str] = {}

@@ -1,6 +1,8 @@
 import ast
+from collections.abc import Iterator
 from importlib import import_module
 from inspect import Parameter, signature
+import os
 from pathlib import Path
 from typing import get_type_hints
 
@@ -107,16 +109,201 @@ def test_backend_package_layering_is_strictly_acyclic():
     )
 
 
+def _iter_package_python_files(repo_root: Path, pkg: str) -> Iterator[Path]:
+    pkg_root = repo_root / pkg
+    if not pkg_root.exists():
+        return
+    for dirpath, dirnames, filenames in os.walk(pkg_root):
+        dirnames.sort()
+        if pkg == "reports" and Path(dirpath) == pkg_root and "out" in dirnames:
+            dirnames.remove("out")
+        for filename in sorted(filenames):
+            if filename.endswith(".py"):
+                yield Path(dirpath) / filename
+
+
+def _is_type_checking_guard(test: ast.expr) -> bool:
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+
+def _resolve_relative_import(cur_mod: str, is_pkg: bool, level: int, module: str | None) -> str:
+    pkg_parts = cur_mod.split(".") if is_pkg else cur_mod.split(".")[:-1]
+    ascend = level - 1
+    if ascend > len(pkg_parts) or (ascend == len(pkg_parts) and not module):
+        return ""
+    base_parts = pkg_parts[: len(pkg_parts) - ascend] if ascend > 0 else pkg_parts
+    if not base_parts:
+        return ""
+    if module:
+        return ".".join(base_parts + module.split("."))
+    return ".".join(base_parts)
+
+
+def _record_import_edges(
+    node: ast.AST,
+    *,
+    mod: str,
+    is_pkg: bool,
+    known_modules: set[str],
+    edges: set[str],
+) -> None:
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            for candidate in (alias.name, alias.name.rsplit(".", 1)[0]):
+                if candidate in known_modules and candidate != mod:
+                    edges.add(candidate)
+                    break
+    elif isinstance(node, ast.ImportFrom):
+        base_mod = (
+            _resolve_relative_import(mod, is_pkg, node.level, node.module)
+            if node.level > 0
+            else (node.module or "")
+        )
+        if not base_mod:
+            return
+        candidates = [base_mod] + [
+            f"{base_mod}.{alias.name}"
+            for alias in node.names
+            if alias.name != "*"
+        ]
+        for candidate in candidates:
+            if candidate in known_modules and candidate != mod:
+                edges.add(candidate)
+
+
+def _collect_module_imports(
+    tree: ast.Module,
+    *,
+    mod: str,
+    is_pkg: bool,
+    known_modules: set[str],
+    top_only: bool,
+) -> set[str]:
+    edges: set[str] = set()
+    stack: list[ast.AST] = list(reversed(tree.body))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.If):
+            if _is_type_checking_guard(node.test):
+                # Skip typing-only `if TYPE_CHECKING:` body, but keep runtime `else:` branch.
+                stack.extend(reversed(node.orelse))
+                continue
+            stack.extend(reversed(node.orelse))
+            stack.extend(reversed(node.body))
+            continue
+        if top_only and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            _record_import_edges(
+                node,
+                mod=mod,
+                is_pkg=is_pkg,
+                known_modules=known_modules,
+                edges=edges,
+            )
+            continue
+        if top_only:
+            # Descend into module-level runtime blocks (`try`, `with`, `for`, `while`, `match`, `class`).
+            for child in reversed(list(ast.iter_child_nodes(node))):
+                if isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case)):
+                    stack.append(child)
+        else:
+            stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return edges
+
+
+def _tarjan_cycles(nodes: list[str], graph: dict[str, set[str]]) -> set[frozenset[str]]:
+    index = 0
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    cycles: set[frozenset[str]] = set()
+
+    def strongconnect(vertex: str) -> None:
+        nonlocal index
+        indices[vertex] = lowlink[vertex] = index
+        index += 1
+        stack.append(vertex)
+        on_stack.add(vertex)
+        for neighbor in sorted(graph.get(vertex, ())):
+            if neighbor not in indices:
+                strongconnect(neighbor)
+                lowlink[vertex] = min(lowlink[vertex], lowlink[neighbor])
+            elif neighbor in on_stack:
+                lowlink[vertex] = min(lowlink[vertex], indices[neighbor])
+        if lowlink[vertex] == indices[vertex]:
+            component: list[str] = []
+            while True:
+                member = stack.pop()
+                on_stack.remove(member)
+                component.append(member)
+                if member == vertex:
+                    break
+            if len(component) > 1:
+                cycles.add(frozenset(component))
+
+    for node in sorted(nodes):
+        if node not in indices:
+            strongconnect(node)
+    return cycles
+
+
+def test_import_graph_helpers_handle_relative_bounds_and_type_checking_else():
+    assert _resolve_relative_import("engine.core", False, 1, "store") == "engine.store"
+    assert _resolve_relative_import("engine.core", False, 2, "agents.foo") == ""
+    assert _resolve_relative_import("engine.packs", True, 1, "registry") == "engine.packs.registry"
+
+    sample = ast.parse(
+        "from typing import TYPE_CHECKING\n"
+        "if TYPE_CHECKING:\n"
+        "    import engine.store\n"
+        "else:\n"
+        "    import engine.ledger\n"
+        "try:\n"
+        "    import engine.types\n"
+        "except ImportError:\n"
+        "    import engine.schema\n"
+        "def deferred():\n"
+        "    import engine.core\n"
+    )
+    known = {"engine.core", "engine.ledger", "engine.schema", "engine.store", "engine.types"}
+    top_edges = _collect_module_imports(
+        sample, mod="engine.other", is_pkg=False, known_modules=known, top_only=True
+    )
+    assert top_edges == {"engine.ledger", "engine.types", "engine.schema"}
+    full_edges = _collect_module_imports(
+        sample, mod="engine.other", is_pkg=False, known_modules=known, top_only=False
+    )
+    assert full_edges == {"engine.ledger", "engine.types", "engine.schema", "engine.core"}
+
+
 def test_backend_and_research_never_import_cli_run():
-    """CLI ``run.py`` must never be imported by backend or research packages."""
+    """CLI ``run.py`` must never be imported by backend, domain, or research packages."""
     repo_root = Path(__file__).resolve().parents[1]
-    protected_packages = ("engine", "agents", "world", "server", "hosted", "llm", "research")
+    protected_packages = (
+        "engine",
+        "agents",
+        "world",
+        "server",
+        "hosted",
+        "llm",
+        "research",
+        "reports",
+        "arena",
+        "oracle",
+        "experiments",
+        "communications",
+        "city",
+        "causal",
+    )
     violations: list[str] = []
     for pkg in protected_packages:
-        pkg_root = repo_root / pkg
-        if not pkg_root.exists():
-            continue
-        for path in sorted(pkg_root.rglob("*.py")):
+        for path in _iter_package_python_files(repo_root, pkg):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             rel = path.relative_to(repo_root).as_posix()
             for node in ast.walk(tree):
@@ -130,6 +317,62 @@ def test_backend_and_research_never_import_cli_run():
     assert not violations, (
         "Non-CLI packages must import world.bootstrap instead of CLI run.py:\n"
         + "\n".join(violations)
+    )
+
+
+def test_backend_module_import_cycles_do_not_grow():
+    """Ratchet: backend import cycles are pinned to known legacy SCCs; prune when eliminated."""
+    repo_root = Path(__file__).resolve().parents[1]
+    core_packages = ("engine", "agents", "world", "server", "hosted", "llm")
+    mod_to_file: dict[str, Path] = {}
+    for pkg in core_packages:
+        for path in _iter_package_python_files(repo_root, pkg):
+            parts = list(path.relative_to(repo_root).with_suffix("").parts)
+            if parts[-1] == "__init__":
+                parts = parts[:-1]
+            mod_to_file[".".join(parts)] = path
+
+    known_modules = set(mod_to_file)
+    top_level_graph: dict[str, set[str]] = {}
+    full_graph: dict[str, set[str]] = {}
+    for mod, path in mod_to_file.items():
+        is_pkg = path.name == "__init__.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        top_level_graph[mod] = _collect_module_imports(
+            tree, mod=mod, is_pkg=is_pkg, known_modules=known_modules, top_only=True
+        )
+        full_graph[mod] = _collect_module_imports(
+            tree, mod=mod, is_pkg=is_pkg, known_modules=known_modules, top_only=False
+        )
+
+    # Known legacy SCCs at P1C baseline; update/prune immediately when P2 removes a cycle.
+    allowed_top_level_cycles = {
+        frozenset({"engine.migrations", "engine.migrations.registry"}),
+    }
+    allowed_full_cycles = {
+        frozenset({
+            "agents.decision_candidates",
+            "agents.domain_candidates",
+            "agents.domain_options",
+        }),
+        frozenset({"agents.domain_observations", "agents.prompts"}),
+        frozenset({"engine.actions", "engine.core", "engine.packs", "engine.packs.registry"}),
+        frozenset({"engine.migrations", "engine.migrations.registry"}),
+        frozenset({"llm.adapters", "llm.openrouter_decisions", "llm.typesafe_decisions"}),
+    }
+
+    actual_top_level = _tarjan_cycles(list(mod_to_file), top_level_graph)
+    assert actual_top_level == allowed_top_level_cycles, (
+        "Top-level backend import cycles changed.\n"
+        f"Unexpected: {sorted(sorted(c) for c in (actual_top_level - allowed_top_level_cycles))}\n"
+        f"Resolved (prune from allowlist): {sorted(sorted(c) for c in (allowed_top_level_cycles - actual_top_level))}"
+    )
+
+    actual_full = _tarjan_cycles(list(mod_to_file), full_graph)
+    assert actual_full == allowed_full_cycles, (
+        "Backend module import cycles changed.\n"
+        f"Unexpected: {sorted(sorted(c) for c in (actual_full - allowed_full_cycles))}\n"
+        f"Resolved (prune from allowlist): {sorted(sorted(c) for c in (allowed_full_cycles - actual_full))}"
     )
 
 

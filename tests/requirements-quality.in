@@ -1,0 +1,6 @@
+# Pinned lint and static type-check tooling for CI `quality-gate`.
+# Regenerate with:
+#   uv pip compile tests/requirements-quality.in --universal --python-version 3.11 --generate-hashes -o tests/requirements-quality.lock
+ruff==0.17.8
+pyright==1.1.414
+httpx==0.28.1
