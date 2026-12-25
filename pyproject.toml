@@ -80,6 +80,7 @@ include = [
     "hosted/catalog_auth.py",
     "hosted/security.py",
     "hosted/snapshot_retention.py",
+    "hosted/supervisor_models.py",
     "llm/budget.py",
     "llm/replay_store.py",
     "llm/router.py",
