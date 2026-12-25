@@ -931,24 +931,49 @@ class HostedRunSupervisor:
                         await worker.force_terminate()
                     if world is not None:
                         world.close()
-                    await asyncio.to_thread(
-                        self.catalog.release_writer_lease,
-                        tenant,
-                        public_id,
-                        token=lease_token,
-                    )
-                    self._pending_run_ids.discard(public_id)
+                    try:
+                        await asyncio.to_thread(
+                            self.catalog.release_writer_lease,
+                            tenant,
+                            public_id,
+                            token=lease_token,
+                        )
+                    except Exception as exc:
+                        operational_log(
+                            logger,
+                            logging.WARNING,
+                            "hosted.supervisor.duplicate_open_lease_release_failed",
+                            run_id=public_id,
+                            error_type=type(exc).__name__,
+                        )
                     return existing
                 self._handles[public_id] = handle
-                self._pending_run_ids.discard(public_id)
             self.bind_event_loop(handle)
             self._start_lease_heartbeat(handle)
             return handle
         except BaseException:
             if worker is not None:
-                await worker.force_terminate()
+                try:
+                    await worker.force_terminate()
+                except Exception as exc:
+                    operational_log(
+                        logger,
+                        logging.ERROR,
+                        "hosted.supervisor.open_cleanup_worker_failed",
+                        run_id=public_id,
+                        error_type=type(exc).__name__,
+                    )
             if world is not None:
-                world.close()
+                try:
+                    world.close()
+                except Exception as exc:
+                    operational_log(
+                        logger,
+                        logging.ERROR,
+                        "hosted.supervisor.open_cleanup_world_failed",
+                        run_id=public_id,
+                        error_type=type(exc).__name__,
+                    )
             try:
                 await asyncio.to_thread(
                     self.catalog.release_writer_lease,
@@ -956,11 +981,18 @@ class HostedRunSupervisor:
                     public_id,
                     token=lease_token,
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                operational_log(
+                    logger,
+                    logging.WARNING,
+                    "hosted.supervisor.open_cleanup_lease_release_failed",
+                    run_id=public_id,
+                    error_type=type(exc).__name__,
+                )
+            raise
+        finally:
             async with self._handles_lock:
                 self._pending_run_ids.discard(public_id)
-            raise
 
     def _restore_record_snapshot(
         self,
@@ -1264,7 +1296,22 @@ class HostedRunSupervisor:
             return
         task = asyncio.create_task(self.close_run(handle))
         _RETIRE_TASKS.add(task)
-        task.add_done_callback(_RETIRE_TASKS.discard)
+
+        def _on_retire_done(done_task: asyncio.Task[Any]) -> None:
+            _RETIRE_TASKS.discard(done_task)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                operational_log(
+                    logger,
+                    logging.ERROR,
+                    "hosted.supervisor.retire_handle_failed",
+                    run_id=handle.public_run_id,
+                    error_type=type(exc).__name__,
+                )
+
+        task.add_done_callback(_on_retire_done)
 
     async def _record_snapshot_failure(self, handle: RunHandle) -> None:
         if handle.snapshot_failed or handle.closed:
@@ -1476,18 +1523,47 @@ class HostedRunSupervisor:
                 elif not lease_task.done() and task_loop.is_running():
                     task_loop.call_soon_threadsafe(lease_task.cancel)
                 handle.lease_task = None
-            await asyncio.to_thread(
-                self.catalog.release_writer_lease,
-                handle.tenant_id,
-                handle.public_run_id,
-                token=handle.lease_token,
-            )
-            if handle.worker is not None:
-                await handle.worker.force_terminate()
-            if handle.world is not None:
-                handle.world.close()
-            async with self._handles_lock:
-                self._handles.pop(handle.public_run_id, None)
+            try:
+                try:
+                    await asyncio.to_thread(
+                        self.catalog.release_writer_lease,
+                        handle.tenant_id,
+                        handle.public_run_id,
+                        token=handle.lease_token,
+                    )
+                except Exception as exc:
+                    operational_log(
+                        logger,
+                        logging.ERROR,
+                        "hosted.supervisor.close_lease_release_failed",
+                        run_id=handle.public_run_id,
+                        error_type=type(exc).__name__,
+                    )
+                if handle.worker is not None:
+                    try:
+                        await handle.worker.force_terminate()
+                    except Exception as exc:
+                        operational_log(
+                            logger,
+                            logging.ERROR,
+                            "hosted.supervisor.close_worker_terminate_failed",
+                            run_id=handle.public_run_id,
+                            error_type=type(exc).__name__,
+                        )
+                if handle.world is not None:
+                    try:
+                        handle.world.close()
+                    except Exception as exc:
+                        operational_log(
+                            logger,
+                            logging.ERROR,
+                            "hosted.supervisor.close_world_failed",
+                            run_id=handle.public_run_id,
+                            error_type=type(exc).__name__,
+                        )
+            finally:
+                async with self._handles_lock:
+                    self._handles.pop(handle.public_run_id, None)
 
     async def export_season_archive(
         self,

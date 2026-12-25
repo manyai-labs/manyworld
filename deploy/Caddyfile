@@ -5,7 +5,7 @@
 {$AGENT_ECONOMY_PUBLIC_HOST:localhost} {
 	encode zstd gzip
 
-	@internal path /metrics
+	@internal path /metrics /metrics/*
 	respond @internal 404
 
 	header {

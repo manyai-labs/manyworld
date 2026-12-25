@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import logging
 import os
 import threading
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any, Iterable, Mapping
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from engine.schema import SCHEMA_VERSION
+from observability import get_logger, log_event as operational_log
 
 from .artifacts import (
     ArtifactMetadata,
@@ -30,6 +32,7 @@ from .security import hash_password, parse_display_name, parse_email, parse_pass
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$")
 _RUN_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,159}$")
+logger = get_logger("hosted.ops")
 
 
 class HostedOperationError(RuntimeError):
@@ -218,9 +221,24 @@ class HostedOperations:
                 try:
                     if not renew(tenant, run, owner=self.lease_owner, token=token,
                                  ttl_seconds=ttl):
+                        operational_log(
+                            logger,
+                            logging.WARNING,
+                            "hosted.ops.lease_heartbeat_lost",
+                            tenant_id=str(tenant),
+                            run_id=str(run),
+                        )
                         return
-                except Exception:
-                    return
+                except Exception as exc:
+                    operational_log(
+                        logger,
+                        logging.WARNING,
+                        "hosted.ops.lease_heartbeat_error",
+                        tenant_id=str(tenant),
+                        run_id=str(run),
+                        error_type=type(exc).__name__,
+                    )
+                    continue
 
         worker = threading.Thread(target=heartbeat, name="ops-lease-heartbeat", daemon=True)
         if callable(renew):
