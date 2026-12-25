@@ -191,7 +191,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     def require_csrf(value: str | None) -> None:
-        if not value or value != csrf_token:
+        if not value or not secrets.compare_digest(value, csrf_token):
             raise HTTPException(status_code=403, detail="valid CSRF token required")
 
     @router.get("/mode")

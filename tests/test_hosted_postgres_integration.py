@@ -293,3 +293,48 @@ def test_auth_trail_pruning_preserves_lockout_and_tenant_isolation(two_tenants):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         with catalog.tenant_transaction(tenant_a.id) as connection:
             connection.execute('DELETE FROM audit_log')
+
+
+def test_disabling_member_revokes_external_agents_and_credentials(two_tenants) -> None:
+    (tenant_a, admin_a, run_a), _ = two_tenants
+    catalog = HostedCatalog(RUNTIME_DSN)
+    now = datetime.now(timezone.utc)
+    member = catalog.create_user(
+        email=f"owner-{uuid4().hex}@example.test",
+        display_name="Agent Owner",
+        password_hash=hash_password("owner integration password"),
+    )
+    catalog.create_membership(tenant_a.id, member.id, role="agent_owner")
+
+    token_hash = hashlib.sha256(f"pat-{uuid4().hex}".encode("utf-8")).hexdigest()
+    agent_id = uuid4()
+    agent, _cred = catalog.create_external_agent_with_credential(
+        tenant_a.id,
+        owner_user_id=member.id,
+        run_id=run_a.id,
+        run_connection_id=agent_id,
+        external_agent_id=agent_id,
+        display_name="Owned Agent",
+        biography="Active before revocation",
+        preferred_occupation="merchant",
+        tier="actor",
+        scopes=["world.read", "world.act"],
+        token_hash=token_hash,
+        credential_expires_at=now + timedelta(days=7),
+        audience="https://manyworld.example/mcp",
+    )
+    assert catalog.has_active_external_personal_credential(
+        tenant_a.id, agent.id, token_hash=token_hash,
+    ) is True
+
+    updated = catalog.update_membership(
+        tenant_a.id, member.id, role="agent_owner", enabled=False,
+    )
+    assert updated is not None and updated.status == "revoked"
+
+    revoked_agent = catalog.get_external_agent(tenant_a.id, agent.id)
+    assert revoked_agent is not None and revoked_agent.status == "revoked"
+    assert catalog.has_active_external_personal_credential(
+        tenant_a.id, agent.id, token_hash=token_hash,
+    ) is False
+

@@ -741,6 +741,24 @@ class HostedCatalog:
                         str(user),
                     ),
                 )
+                if status != "active":
+                    # Disabling a member immediately revokes their owned external
+                    # agent connections and durable credentials in the same tx.
+                    connection.execute(
+                        "UPDATE external_agents SET status = 'revoked', "
+                        "updated_at = clock_timestamp() "
+                        "WHERE tenant_id = %s AND owner_user_id = %s "
+                        "AND status <> 'revoked'",
+                        (str(tenant), str(user)),
+                    )
+                    connection.execute(
+                        "UPDATE external_agent_credentials SET revoked_at = clock_timestamp() "
+                        "WHERE tenant_id = %s AND revoked_at IS NULL "
+                        "AND external_agent_id IN ("
+                        " SELECT id FROM external_agents "
+                        " WHERE tenant_id = %s AND owner_user_id = %s)",
+                        (str(tenant), str(tenant), str(user)),
+                    )
         if row is None:
             return None
         return MembershipRecord(
@@ -2166,7 +2184,8 @@ class HostedCatalog:
                     "AS can_transfer_run_owners, "
                     "EXISTS (SELECT 1 FROM unnest(%s::text[]) AS table_name "
                     " WHERE (has_table_privilege(current_user, table_name, 'DELETE') "
-                    " AND (table_name <> 'auth_attempts' OR %s::text <> 'web')) "
+                    " AND (table_name NOT IN ('auth_attempts', 'external_oauth_clients') "
+                    " OR %s::text <> 'web')) "
                     " OR has_table_privilege(current_user, table_name, 'TRUNCATE') "
                     " OR has_table_privilege(current_user, table_name, 'REFERENCES') "
                     " OR has_table_privilege(current_user, table_name, 'TRIGGER')) "
@@ -2177,6 +2196,10 @@ class HostedCatalog:
                     " has_table_privilege(current_user, 'sessions', 'SELECT') AND "
                     " has_table_privilege(current_user, 'invitations', 'SELECT') AND "
                     " has_table_privilege(current_user, 'runs', 'SELECT') AND "
+                    " has_table_privilege(current_user, 'external_agents', 'SELECT') AND "
+                    " has_table_privilege(current_user, 'external_agent_credentials', 'SELECT') AND "
+                    " has_table_privilege(current_user, 'external_actor_bindings', 'SELECT') AND "
+                    " has_table_privilege(current_user, 'external_oauth_clients', 'SELECT') AND "
                     " has_table_privilege(current_user, 'users', 'INSERT') AND "
                     " has_table_privilege(current_user, 'memberships', 'INSERT') AND "
                     " has_table_privilege(current_user, 'memberships', 'UPDATE') AND "
@@ -2184,6 +2207,15 @@ class HostedCatalog:
                     " has_table_privilege(current_user, 'sessions', 'UPDATE') AND "
                     " has_table_privilege(current_user, 'invitations', 'INSERT') AND "
                     " has_table_privilege(current_user, 'invitations', 'UPDATE') AND "
+                    " has_table_privilege(current_user, 'external_agents', 'INSERT') AND "
+                    " has_table_privilege(current_user, 'external_agents', 'UPDATE') AND "
+                    " has_table_privilege(current_user, 'external_agent_credentials', 'INSERT') AND "
+                    " has_table_privilege(current_user, 'external_agent_credentials', 'UPDATE') AND "
+                    " has_table_privilege(current_user, 'external_actor_bindings', 'INSERT') AND "
+                    " has_table_privilege(current_user, 'external_actor_bindings', 'UPDATE') AND "
+                    " has_table_privilege(current_user, 'external_security_audit_events', 'INSERT') AND "
+                    " has_table_privilege(current_user, 'external_oauth_clients', 'INSERT') AND "
+                    " has_table_privilege(current_user, 'external_oauth_clients', 'DELETE') AND "
                     " has_table_privilege(current_user, 'auth_attempts', 'SELECT') AND "
                     " has_table_privilege(current_user, 'auth_attempts', 'INSERT') AND "
                     " has_table_privilege(current_user, 'auth_attempts', 'DELETE') AND "
@@ -2203,11 +2235,15 @@ class HostedCatalog:
                     (
                         [
                             "tenants", "memberships", "sessions", "invitations", "runs",
-                            "external_agents", "audit_log", "auth_attempts",
+                            "external_agents", "external_agent_credentials",
+                            "external_actor_bindings", "external_security_audit_events",
+                            "audit_log", "auth_attempts",
                         ],
                         [
                             "tenants", "users", "memberships", "sessions", "invitations",
-                            "runs", "external_agents", "audit_log", "auth_attempts",
+                            "runs", "external_agents", "external_agent_credentials",
+                            "external_actor_bindings", "external_security_audit_events",
+                            "external_oauth_clients", "audit_log", "auth_attempts",
                         ],
                         self.capability,
                         self.forbidden_role,

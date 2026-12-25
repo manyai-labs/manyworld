@@ -13,9 +13,11 @@ PostgreSQL server, object store, provider, or live simulation.
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from html import escape
 import inspect
 import json
+import logging
 from pathlib import Path
 import re
 import secrets
@@ -23,7 +25,7 @@ import time
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Awaitable, Callable, Literal, Mapping, Protocol
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal, Mapping, Protocol
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
@@ -42,7 +44,10 @@ from engine.storage_policy import StorageBudgetExceeded
 from hosted.auth import AuthFailure
 from hosted.catalog import CatalogConflict
 from hosted.worker_client import WorkerResponseTooLarge
+from observability import get_logger, log_event as operational_log
 from server.request_limits import (
+    AuthRegisterLimitMiddleware,
+    ExternalProtocolLimitMiddleware,
     LoginRateLimitMiddleware,
     OAuthRegistrationLimitMiddleware,
     RequestBodyLimitMiddleware,
@@ -83,8 +88,22 @@ MAX_PROXY_QUERY_BYTES = 4096
 MAX_PROXY_QUERY_FIELDS = 50
 MAX_REQUEST_BODY_BYTES = 64 * 1024
 MAX_CONCURRENT_WORLD_READS = 32
+MAX_CONCURRENT_EXTERNAL_REQUESTS = 32
 EXTERNAL_MUTATION_LOCK_COUNT = 64
 DEFAULT_READINESS_TIMEOUT_SECONDS = 2.0
+
+logger = get_logger("hosted.app")
+
+_PKCE_CHALLENGE_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+_SAFE_CSP_ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-:\[\]]+$")
+_OAUTH_SUPPORTED_SCOPES = frozenset({
+    "world.read",
+    "world.act",
+    "commons.read",
+    "commons.write",
+    "moderation.act",
+})
+_OAUTH_ELIGIBLE_STATUSES = frozenset({"active", "pending_actor"})
 
 _EXTERNAL_AGENT_STATIC_ROUTES = {
     ("GET", "me"),
@@ -275,6 +294,7 @@ class HostedOAuthAuthorizeBody(_StrictBody):
     code_challenge_method: Literal["S256"] = "S256"
     scope: str = ""
     state: str | None = Field(default=None, max_length=500)
+    resource: str | None = Field(default=None, max_length=1000)
 
 
 class HostedOAuthClientRegistrationBody(_StrictBody):
@@ -403,7 +423,7 @@ _SAFE_WORLD_PATHS = tuple(
         r"/api/v2/communications/(?:summary|threads|unsealing|messages/[0-9]{1,18})\Z",
         r"/api/v2/civilization/(?:overview|pulse|citizen/[0-9]{1,18})\Z",
         r"/api/v2/season/(?:broadcast|dossier)\Z",
-        r"/api/v2/causal/(?:[0-9]{1,18}|[a-z_]+/[0-9]{1,18})\Z",
+        r"/api/v2/causal/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/entities/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/agents/[0-9]{1,18}/(?:journey|attention)\Z",
         r"/api/v2/construction-projects(?:/[0-9]{1,18})?\Z",
@@ -412,14 +432,13 @@ _SAFE_WORLD_PATHS = tuple(
 )
 
 # Narrower allowlist for unauthenticated public spectator mode: never exposes
-# per-agent memory endpoints, participant routes, or non-unsealed thread/message routes.
+# per-agent memory endpoints, raw bank/firm balance sheets, participant routes,
+# or non-unsealed thread/message routes.
 _SAFE_SPECTATOR_PATHS = tuple(
     re.compile(pattern)
     for pattern in (
         r"/api/run/status\Z",
         r"/api/metrics\Z",
-        r"/api/banks\Z",
-        r"/api/firms\Z",
         r"/api/news\Z",
         r"/api/v2/(?:world-map|snapshot)\Z",
         r"/api/v2/city/(?:activity|news)\Z",
@@ -532,8 +551,9 @@ _RELATIVE_ARTIFACT_PATH = re.compile(
 def _json_scalar(value: Any) -> Any:
     if isinstance(value, (str, int, float, bool)) or value is None:
         if isinstance(value, str) and (
-            _ABSOLUTE_LOCAL_PATH.match(value)
-            or _RELATIVE_ARTIFACT_PATH.match(value)
+            (not value.startswith(("http://", "https://"))
+             and _ABSOLUTE_LOCAL_PATH.search(value) is not None)
+            or _RELATIVE_ARTIFACT_PATH.match(value) is not None
         ):
             return "[REDACTED]"
         return value
@@ -821,6 +841,7 @@ def create_hosted_app(
     app.state.supervisor = supervisor
     app.state.metrics_registry = registry
     app.state.world_proxy_slots = asyncio.Semaphore(MAX_CONCURRENT_WORLD_READS)
+    app.state.external_proxy_slots = asyncio.Semaphore(MAX_CONCURRENT_EXTERNAL_REQUESTS)
     app.state.external_mutation_locks = tuple(
         asyncio.Lock() for _ in range(EXTERNAL_MUTATION_LOCK_COUNT)
     )
@@ -842,13 +863,39 @@ def create_hosted_app(
             trusted_proxies=trusted_proxy_networks,
         )
     app.add_middleware(
+        ExternalProtocolLimitMiddleware,
+        trusted_proxies=trusted_proxy_networks,
+    )
+    app.add_middleware(
         OAuthRegistrationLimitMiddleware,
+        trusted_proxies=trusted_proxy_networks,
+    )
+    app.add_middleware(
+        AuthRegisterLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,
     )
     app.add_middleware(
         LoginRateLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,
     )
+
+    def _log_hosted_error(
+        event: str,
+        *,
+        request: Request | None = None,
+        exc: BaseException | None = None,
+        level: int = logging.ERROR,
+        **fields: Any,
+    ) -> None:
+        payload: dict[str, Any] = dict(fields)
+        if request is not None:
+            route = request.scope.get("route")
+            route_label = getattr(route, "path", "unmatched")
+            payload["route"] = route_label if isinstance(route_label, str) else "unmatched"
+            payload["method"] = request.method
+        if exc is not None:
+            payload["error_type"] = type(exc).__name__
+        operational_log(logger, level, event, **payload)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request: Request, _exc: RequestValidationError) -> JSONResponse:
@@ -861,8 +908,9 @@ def create_hosted_app(
 
     @app.exception_handler(Exception)
     async def unhandled_error(_request: Request, _exc: Exception) -> JSONResponse:
-        # Hosted errors are intentionally opaque; operational logging belongs at
-        # the injected service boundaries where credential redaction is applied.
+        # Keep the HTTP response opaque to callers while recording redacted
+        # operational context so production failures are never silent.
+        _log_hosted_error("hosted.app.unhandled_error", request=_request, exc=_exc)
         return JSONResponse(status_code=503, content={"detail": {"code": "service_unavailable"}})
 
     @app.middleware("http")
@@ -891,7 +939,14 @@ def create_hosted_app(
             and "cache-control" in response.headers
             and response.headers["cache-control"].startswith("public,")
         )
-        if not is_public_spectator_ok:
+        is_immutable_static_asset = (
+            request.method in {"GET", "HEAD"}
+            and request.url.path.startswith("/static/assets/")
+            and response.status_code == 200
+        )
+        if is_immutable_static_asset:
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif not is_public_spectator_ok:
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -1017,6 +1072,22 @@ def create_hosted_app(
     def external_mutation_lock(connection_id: UUID) -> asyncio.Lock:
         locks: tuple[asyncio.Lock, ...] = app.state.external_mutation_locks
         return locks[connection_id.int % len(locks)]
+
+    @asynccontextmanager
+    async def external_mutation_locks(*identifiers: UUID) -> AsyncIterator[None]:
+        """Acquire striped external-mutation locks in canonical sorted order."""
+        locks: tuple[asyncio.Lock, ...] = app.state.external_mutation_locks
+        indices = sorted({identifier.int % len(locks) for identifier in identifiers})
+        acquired: list[asyncio.Lock] = []
+        try:
+            for index in indices:
+                lock = locks[index]
+                await lock.acquire()
+                acquired.append(lock)
+            yield
+        finally:
+            for lock in reversed(acquired):
+                lock.release()
 
     async def admit_run_write(handle: Any) -> None:
         check = getattr(supervisor, "check_write_admission", None)
@@ -1235,10 +1306,17 @@ def create_hosted_app(
         except (SecurityValidationError, ValueError, TypeError):
             metrics.auth_rejections.labels("login").inc()
             raise _generic_error(401, "invalid_credentials") from None
-        except Exception:
+        except Exception as exc:
             # Login is a pre-authentication surface.  Persistence failures
             # (including a tenant UUID with no durable row) must not create a
-            # tenant-existence oracle through a distinct 503 response.
+            # tenant-existence oracle through a distinct 503 response, but we
+            # must still emit redacted operational telemetry for DB outages.
+            _log_hosted_error(
+                "hosted.auth.login_unexpected_error",
+                request=request,
+                exc=exc,
+                tenant_id=str(body.tenant_id),
+            )
             metrics.auth_rejections.labels("login").inc()
             raise _generic_error(401, "invalid_credentials") from None
         response = JSONResponse(
@@ -1309,14 +1387,26 @@ def create_hosted_app(
             )
             if invitation is None or _uuid_attribute(invitation, "tenant_id") != tenant_id:
                 raise RuntimeError("tenant invitation was not durably recorded")
-        except Exception:
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.invite.create_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+            )
             if token is not None:
                 revoke = getattr(auth, "revoke_invite", None)
                 if revoke is not None:
                     try:
                         await _invoke(revoke, token, now=clock())
-                    except Exception:
-                        pass
+                    except Exception as rollback_exc:
+                        _log_hosted_error(
+                            "hosted.invite.rollback_failed",
+                            request=request,
+                            exc=rollback_exc,
+                            level=logging.CRITICAL,
+                            tenant_id=str(tenant_id),
+                        )
             raise _generic_error(503, "service_unavailable") from None
         return {
             "invitation_id": str(_uuid_attribute(invitation, "id", "invitation_id")),
@@ -1373,9 +1463,59 @@ def create_hosted_app(
                 revoke_sessions = getattr(catalog, "revoke_user_sessions", None)
                 if revoke_sessions is not None:
                     await _invoke(revoke_sessions, tenant_id, user_id)
+                list_ext = getattr(catalog, "list_external_agents", None)
+                if callable(list_ext):
+                    try:
+                        owned_agents = await _invoke(
+                            list_ext, tenant_id, owner_user_id=user_id, limit=500,
+                        )
+                    except Exception as ext_exc:
+                        _log_hosted_error(
+                            "hosted.member.external_list_failed",
+                            request=request,
+                            exc=ext_exc,
+                            level=logging.WARNING,
+                            tenant_id=str(tenant_id),
+                            target_user_id=str(user_id),
+                        )
+                        owned_agents = ()
+                    for ext_record in owned_agents:
+                        ext_run_id = _uuid_attribute(ext_record, "run_id")
+                        local_conn_id = str(_uuid_attribute(ext_record, "run_connection_id", "id"))
+                        try:
+                            loaded_handle = await _invoke(
+                                supervisor.get_handle, tenant_id, ext_run_id, load=False,
+                            )
+                            if loaded_handle is not None:
+                                await call_external(
+                                    loaded_handle,
+                                    "update_connection",
+                                    local_conn_id,
+                                    owner_id=str(principal.user_id),
+                                    tenant_id=str(tenant_id),
+                                    status="revoked",
+                                    admin=True,
+                                )
+                        except Exception as ext_exc:
+                            _log_hosted_error(
+                                "hosted.member.external_run_revoke_failed",
+                                request=request,
+                                exc=ext_exc,
+                                level=logging.WARNING,
+                                tenant_id=str(tenant_id),
+                                run_id=str(ext_run_id),
+                                connection_id=local_conn_id,
+                            )
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.member.update_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+                target_user_id=str(user_id),
+            )
             raise _generic_error(503, "service_unavailable") from None
         return _public_membership(membership)
 
@@ -1523,25 +1663,48 @@ def create_hosted_app(
                             handle, "update_connection", created["connection"]["id"],
                             owner_id=str(principal.user_id), tenant_id=str(tenant_id),
                             status="revoked", admin=True)
-                    except Exception:
-                        pass
+                    except Exception as rollback_exc:
+                        _log_hosted_error(
+                            "hosted.external.create_conflict_rollback_failed",
+                            request=request,
+                            exc=rollback_exc,
+                            level=logging.CRITICAL,
+                            tenant_id=str(tenant_id),
+                            run_id=str(body.run_id),
+                            connection_id=str(created["connection"]["id"]),
+                        )
                 raise _generic_error(409, "external_agent_conflict") from None
-            except Exception:
+            except Exception as exc:
+                _log_hosted_error(
+                    "hosted.external.create_failed",
+                    request=request,
+                    exc=exc,
+                    tenant_id=str(tenant_id),
+                    run_id=str(body.run_id),
+                )
                 if created is not None:
                     try:
                         await call_external(
                             handle, "update_connection", created["connection"]["id"],
                             owner_id=str(principal.user_id), tenant_id=str(tenant_id),
                             status="revoked", admin=True)
-                    except Exception:
-                        pass
+                    except Exception as rollback_exc:
+                        _log_hosted_error(
+                            "hosted.external.create_rollback_failed",
+                            request=request,
+                            exc=rollback_exc,
+                            level=logging.CRITICAL,
+                            tenant_id=str(tenant_id),
+                            run_id=str(body.run_id),
+                            connection_id=str(created["connection"]["id"]),
+                        )
                 raise _generic_error(503, "service_unavailable") from None
             return {"connection": _public_external_agent(record),
                     # The secret is intentionally disclosed exactly once.
                     "credential": credential}
 
         if enforce_season_quota:
-            async with external_mutation_lock(body.run_id):
+            async with external_mutation_locks(body.run_id):
                 return await _create_agent_inner()
         return await _create_agent_inner()
 
@@ -1554,7 +1717,26 @@ def create_hosted_app(
         if principal.role not in {ROLE_AGENT_OWNER, ROLE_ADMIN}:
             raise _generic_error(403, "forbidden")
         owner_filter = None if principal.role == ROLE_ADMIN else principal.user_id
-        async with external_mutation_lock(connection_id):
+        try:
+            initial_record = await _invoke(
+                catalog.get_external_agent, tenant_id, connection_id,
+                owner_user_id=owner_filter)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.external.update_lookup_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+                connection_id=str(connection_id),
+            )
+            raise _generic_error(503, "service_unavailable") from None
+        if initial_record is None:
+            raise _generic_error(404, "not_found")
+        initial_run_id = _uuid_attribute(initial_record, "run_id")
+        lock_targets = (connection_id, initial_run_id)
+        async with external_mutation_locks(*lock_targets):
             try:
                 record = await _invoke(
                     catalog.get_external_agent, tenant_id, connection_id,
@@ -1575,45 +1757,40 @@ def create_hosted_app(
                 if body.status not in {"revoked", "suspended"}:
                     await admit_run_write(handle)
 
-                async def _apply_update() -> Any:
-                    if enforce_reactivation_quota:
-                        assert spectator_max_agents is not None
-                        existing_agents = await _invoke(
-                            catalog.list_external_agents_for_run, tenant_id, record_run_id
-                        )
-                        active_count = sum(
-                            1
-                            for rec in existing_agents
-                            if str(_attribute(rec, "status", default="")) != "revoked"
-                        )
-                        if active_count >= int(spectator_max_agents):
-                            raise _generic_error(409, "season_agent_quota_reached")
-                    await call_external(
-                        handle,
-                        "update_connection",
-                        str(_uuid_attribute(record, "run_connection_id", "id")),
-                        owner_id=str(principal.user_id), tenant_id=str(tenant_id),
-                        status=body.status, admin=principal.role == ROLE_ADMIN)
-                    result = await _invoke(
-                        catalog.set_external_agent_status, tenant_id, connection_id,
-                        owner_user_id=principal.user_id, status=body.status,
-                        admin=principal.role == ROLE_ADMIN)
-                    if result is None:
-                        raise _generic_error(404, "not_found")
-                    return result
-
                 if enforce_reactivation_quota:
-                    run_lock = external_mutation_lock(record_run_id)
-                    if run_lock is external_mutation_lock(connection_id):
-                        updated = await _apply_update()
-                    else:
-                        async with run_lock:
-                            updated = await _apply_update()
-                else:
-                    updated = await _apply_update()
+                    assert spectator_max_agents is not None
+                    existing_agents = await _invoke(
+                        catalog.list_external_agents_for_run, tenant_id, record_run_id
+                    )
+                    active_count = sum(
+                        1
+                        for rec in existing_agents
+                        if str(_attribute(rec, "status", default="")) != "revoked"
+                    )
+                    if active_count >= int(spectator_max_agents):
+                        raise _generic_error(409, "season_agent_quota_reached")
+                await call_external(
+                    handle,
+                    "update_connection",
+                    str(_uuid_attribute(record, "run_connection_id", "id")),
+                    owner_id=str(principal.user_id), tenant_id=str(tenant_id),
+                    status=body.status, admin=principal.role == ROLE_ADMIN)
+                updated = await _invoke(
+                    catalog.set_external_agent_status, tenant_id, connection_id,
+                    owner_user_id=principal.user_id, status=body.status,
+                    admin=principal.role == ROLE_ADMIN)
+                if updated is None:
+                    raise _generic_error(404, "not_found")
             except HTTPException:
                 raise
-            except Exception:
+            except Exception as exc:
+                _log_hosted_error(
+                    "hosted.external.update_failed",
+                    request=request,
+                    exc=exc,
+                    tenant_id=str(tenant_id),
+                    connection_id=str(connection_id),
+                )
                 raise _generic_error(503, "service_unavailable") from None
         return _public_external_agent(updated)
 
@@ -1626,7 +1803,10 @@ def create_hosted_app(
         if principal.role not in {ROLE_AGENT_OWNER, ROLE_ADMIN}:
             raise _generic_error(403, "forbidden")
         owner_filter = None if principal.role == ROLE_ADMIN else principal.user_id
-        async with external_mutation_lock(connection_id):
+        async with external_mutation_locks(connection_id):
+            handle: Any = None
+            local_id: str | None = None
+            rotated_credential_issued = False
             try:
                 record = await _invoke(
                     catalog.get_external_agent, tenant_id, connection_id,
@@ -1649,6 +1829,7 @@ def create_hosted_app(
                     handle, "rotate_personal_credential", local_id,
                     owner_id=str(principal.user_id), tenant_id=str(tenant_id),
                     admin=principal.role == ROLE_ADMIN)
+                rotated_credential_issued = True
                 expires_at = datetime.fromisoformat(
                     str(credential["expires_at"]).replace("Z", "+00:00"))
                 await _invoke(
@@ -1660,16 +1841,33 @@ def create_hosted_app(
                     expires_at=expires_at, admin=principal.role == ROLE_ADMIN)
             except HTTPException:
                 raise
-            except Exception:
-                # The run-local service is authoritative. If catalog rotation fails,
-                # revoke the just-issued material so no half-created credential lives.
-                try:
-                    if 'handle' in locals() and 'local_id' in locals():
+            except Exception as exc:
+                _log_hosted_error(
+                    "hosted.external.credentials_failed",
+                    request=request,
+                    exc=exc,
+                    tenant_id=str(tenant_id),
+                    connection_id=str(connection_id),
+                    action=body.action,
+                    rotated_issued=rotated_credential_issued,
+                )
+                # Only revoke run-local material if a new credential was actually
+                # issued during rotation and catalog persistence failed; failures
+                # before rotation must never wipe existing active tokens.
+                if rotated_credential_issued and handle is not None and local_id is not None:
+                    try:
                         await call_external(
                             handle, "revoke_credentials", local_id,
                             owner_id=str(principal.user_id), tenant_id=str(tenant_id), admin=True)
-                except Exception:
-                    pass
+                    except Exception as rollback_exc:
+                        _log_hosted_error(
+                            "hosted.external.credentials_rollback_failed",
+                            request=request,
+                            exc=rollback_exc,
+                            level=logging.CRITICAL,
+                            tenant_id=str(tenant_id),
+                            connection_id=str(connection_id),
+                        )
                 raise _generic_error(503, "service_unavailable") from None
         return credential
 
@@ -1747,7 +1945,14 @@ def create_hosted_app(
                 result = snapshot(handle, "pause", manual=True)
                 if inspect.isawaitable(result):
                     result = await result
-            except Exception:
+            except Exception as exc:
+                _log_hosted_error(
+                    "hosted.run.snapshot_failed",
+                    request=request,
+                    exc=exc,
+                    tenant_id=str(tenant_id),
+                    run_id=str(run_id),
+                )
                 raise _generic_error(409, "run_control_rejected") from None
             return sanitize_public_payload(result)
         controller = getattr(handle, "controller", None)
@@ -1781,7 +1986,15 @@ def create_hosted_app(
                     await observed
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.run.control_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+                run_id=str(run_id),
+                action=body.action,
+            )
             raise _generic_error(409, "run_control_rejected") from None
         return sanitize_public_payload(result)
 
@@ -2123,15 +2336,23 @@ def create_hosted_app(
         record_run = _uuid_attribute(record, "run_id")
         authorization = request.headers.get("authorization", "")
         scheme, _, raw_token = authorization.partition(" ")
-        if scheme.lower() == "bearer" and raw_token.startswith("ae_pat_"):
+        normalized_token = raw_token.strip()
+        if scheme.lower() == "bearer" and normalized_token.startswith("ae_pat_"):
             verify_pat = getattr(catalog, "has_active_external_personal_credential", None)
             if callable(verify_pat):
                 try:
                     pat_valid = await _invoke(
                         verify_pat, record_tenant, connection_id,
-                        token_hash=hash_external_credential(raw_token),
+                        token_hash=hash_external_credential(normalized_token),
                     )
-                except Exception:
+                except Exception as exc:
+                    _log_hosted_error(
+                        "hosted.external.pat_verify_failed",
+                        request=request,
+                        exc=exc,
+                        tenant_id=str(record_tenant),
+                        connection_id=str(connection_id),
+                    )
                     raise _generic_error(503, "service_unavailable") from None
                 if not pat_valid:
                     base = _public_base_url(request)
@@ -2158,8 +2379,15 @@ def create_hosted_app(
             name: value for name, value in request.headers.items()
             if name.lower() in {"authorization", "accept", "content-type", "mcp-session-id"}
         }
+        ext_slots: asyncio.Semaphore = app.state.external_proxy_slots
         try:
-            async with app.state.world_proxy_slots:
+            try:
+                await asyncio.wait_for(ext_slots.acquire(), timeout=0.5)
+            except asyncio.TimeoutError:
+                raise _generic_error(
+                    429, "external_agent_capacity", headers={"Retry-After": "1"},
+                ) from None
+            try:
                 if worker is not None:
                     upstream_status, upstream_content, upstream_headers = await worker.request_bounded(
                         request.method,
@@ -2183,9 +2411,21 @@ def create_hosted_app(
                     upstream_status = upstream.status_code
                     upstream_content = upstream.content
                     upstream_headers = {k.lower(): v for k, v in upstream.headers.items()}
+            finally:
+                ext_slots.release()
         except (_ProxyResponseLimitExceeded, WorkerResponseTooLarge):
             raise _generic_error(502, "upstream_response_too_large") from None
-        except Exception:
+        except HTTPException:
+            raise
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.external.proxy_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(record_tenant),
+                run_id=str(record_run),
+                connection_id=str(connection_id),
+            )
             raise _generic_error(503, "service_unavailable") from None
         if len(upstream_content) > MAX_PROXY_RESPONSE_BYTES:
             raise _generic_error(502, "upstream_response_too_large")
@@ -2348,10 +2588,18 @@ def create_hosted_app(
         if principal.role not in {ROLE_AGENT_OWNER, ROLE_ADMIN}:
             raise _generic_error(403, "forbidden")
         base = _public_base_url(request)
+        code_challenge = str(fields.get("code_challenge", ""))
+        requested_scope_list = list(dict.fromkeys(
+            item for item in str(fields.get("scope", "")).split() if item
+        ))
+        requested_scopes = set(requested_scope_list)
         if (fields.get("response_type") != "code"
                 or fields.get("code_challenge_method") != "S256"
+                or _PKCE_CHALLENGE_RE.fullmatch(code_challenge) is None
                 or fields.get("resource") != f"{base}/mcp"):
             raise _generic_error(400, "invalid_oauth_request")
+        if not requested_scopes.issubset(_OAUTH_SUPPORTED_SCOPES):
+            raise _generic_error(400, "invalid_scope")
         client_id = str(fields.get("client_id", ""))
         redirect_uri = str(fields.get("redirect_uri", ""))
         try:
@@ -2366,6 +2614,11 @@ def create_hosted_app(
                 owner_user_id=owner)
             if record is None:
                 raise _generic_error(404, "not_found")
+            if str(_attribute(record, "status", default="")) not in _OAUTH_ELIGIBLE_STATUSES:
+                raise _generic_error(409, "connection_inactive")
+            granted_scopes = set(_attribute(record, "scopes", default=()) or ())
+            if not requested_scopes.issubset(granted_scopes):
+                raise _generic_error(403, "invalid_scope")
             handle = await run_handle(tenant_id, _uuid_attribute(record, "run_id"))
             await admit_run_write(handle)
             result, _ = await call_external(
@@ -2374,14 +2627,25 @@ def create_hosted_app(
                 str(_uuid_attribute(record, "run_connection_id", "id")),
                 tenant_id=str(tenant_id), owner_id=str(principal.user_id),
                 client_id=client_id, redirect_uri=redirect_uri,
-                code_challenge=str(fields.get("code_challenge", "")),
-                scopes=str(fields.get("scope", "")).split(),
+                code_challenge=code_challenge,
+                scopes=requested_scope_list,
                 admin=principal.role == ROLE_ADMIN)
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.oauth.authorize_complete_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+            )
             raise _generic_error(503, "service_unavailable") from None
         parsed = urlsplit(redirect_uri)
+        redirect_origin = f"{parsed.scheme}://{parsed.netloc}"
+        if (parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or _SAFE_CSP_ORIGIN_RE.fullmatch(redirect_origin) is None):
+            raise _generic_error(400, "invalid_client")
         query = parse_qs(parsed.query, keep_blank_values=True)
         query.update({"code": [str(result["code"])], "iss": [base]})
         if fields.get("state"):
@@ -2391,7 +2655,6 @@ def create_hosted_app(
         # Chromium enforces ``form-action`` on the redirect that follows a form
         # submission, so the consent form's 302 to the registered client must
         # name that client's origin or the browser refuses to complete it.
-        redirect_origin = f"{parsed.scheme}://{parsed.netloc}"
         return RedirectResponse(location, status_code=302, headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": POLICY_CONTENT_SECURITY.replace(
@@ -2405,6 +2668,17 @@ def create_hosted_app(
         principal = await authorize_mutation(request, body.tenant_id)
         if principal.role not in {ROLE_AGENT_OWNER, ROLE_ADMIN}:
             raise _generic_error(403, "forbidden")
+        base = _public_base_url(request)
+        if _PKCE_CHALLENGE_RE.fullmatch(body.code_challenge) is None:
+            raise _generic_error(400, "invalid_oauth_request")
+        if body.resource is not None and body.resource != f"{base}/mcp":
+            raise _generic_error(400, "invalid_oauth_request")
+        requested_scope_list = list(dict.fromkeys(
+            item for item in body.scope.split() if item
+        ))
+        requested_scopes = set(requested_scope_list)
+        if not requested_scopes.issubset(_OAUTH_SUPPORTED_SCOPES):
+            raise _generic_error(400, "invalid_scope")
         owner_filter = None if principal.role == ROLE_ADMIN else principal.user_id
         try:
             registered = await _invoke(catalog.get_external_oauth_client, body.client_id)
@@ -2416,6 +2690,11 @@ def create_hosted_app(
                 owner_user_id=owner_filter)
             if record is None:
                 raise _generic_error(404, "not_found")
+            if str(_attribute(record, "status", default="")) not in _OAUTH_ELIGIBLE_STATUSES:
+                raise _generic_error(409, "connection_inactive")
+            granted_scopes = set(_attribute(record, "scopes", default=()) or ())
+            if not requested_scopes.issubset(granted_scopes):
+                raise _generic_error(403, "invalid_scope")
             handle = await run_handle(body.tenant_id, _uuid_attribute(record, "run_id"))
             await admit_run_write(handle)
             result, _ = await call_external(
@@ -2424,11 +2703,18 @@ def create_hosted_app(
                 str(_uuid_attribute(record, "run_connection_id", "id")),
                 tenant_id=str(body.tenant_id), owner_id=str(principal.user_id),
                 client_id=body.client_id, redirect_uri=body.redirect_uri,
-                code_challenge=body.code_challenge, scopes=body.scope.split(),
+                code_challenge=body.code_challenge, scopes=requested_scope_list,
                 admin=principal.role == ROLE_ADMIN)
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
+            _log_hosted_error(
+                "hosted.oauth.authorize_failed",
+                request=request,
+                exc=exc,
+                tenant_id=str(body.tenant_id),
+                connection_id=str(body.connection_id),
+            )
             raise _generic_error(503, "service_unavailable") from None
         if body.state is not None:
             result["state"] = body.state

@@ -187,6 +187,15 @@ class OAuthRegistrationLimitMiddleware:
             blocked = (len(self._requests) >= self.global_limit
                        or self._clients[client] >= self.client_limit)
             retry_after = max(1, math.ceil(self.window_seconds))
+            if blocked and self._requests:
+                if self._clients[client] >= self.client_limit:
+                    oldest_client = next(
+                        (ts for ts, req_client in self._requests if req_client == client),
+                        self._requests[0][0],
+                    )
+                    retry_after = max(1, math.ceil((oldest_client + self.window_seconds) - now))
+                else:
+                    retry_after = max(1, math.ceil((self._requests[0][0] + self.window_seconds) - now))
             if not blocked:
                 self._requests.append((now, client))
                 self._clients[client] += 1
@@ -236,6 +245,40 @@ class SpectatorRateLimitMiddleware(OAuthRegistrationLimitMiddleware):
     def _protected(self, scope) -> bool:
         path = str(scope.get("path", ""))
         return path.startswith(self.protected_prefix) or path == self.protected_prefix.rstrip("/")
+
+
+class AuthRegisterLimitMiddleware(OAuthRegistrationLimitMiddleware):
+    """Per-IP and global sliding-window rate limiter for POST /auth/register."""
+
+    protected_path = "/auth/register"
+
+    def __init__(self, app, *, global_limit=300, client_limit=30,
+                 window_seconds=3600, clock=time.monotonic,
+                 trusted_proxies: Sequence[str] | Iterable[str] | str | None = ()):
+        super().__init__(
+            app, global_limit=global_limit, client_limit=client_limit,
+            window_seconds=window_seconds, clock=clock,
+            trusted_proxies=trusted_proxies)
+
+
+class ExternalProtocolLimitMiddleware(OAuthRegistrationLimitMiddleware):
+    """Per-IP and global sliding-window rate limiter for external agent/OAuth protocol routes."""
+
+    protected_paths = ("/oauth/token", "/oauth/revoke", "/mcp")
+    protected_prefix = "/api/v2/agent/"
+
+    def __init__(self, app, *, global_limit=3600, client_limit=600,
+                 window_seconds=60, clock=time.monotonic,
+                 trusted_proxies: Sequence[str] | Iterable[str] | str | None = ()):
+        super().__init__(
+            app, global_limit=global_limit, client_limit=client_limit,
+            window_seconds=window_seconds, clock=clock,
+            trusted_proxies=trusted_proxies)
+
+    def _protected(self, scope) -> bool:
+        path = str(scope.get("path", ""))
+        normalized = path.rstrip("/")
+        return normalized in self.protected_paths or path.startswith(self.protected_prefix)
 
 
 def same_origin(origin: str, url: Any) -> bool:
