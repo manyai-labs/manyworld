@@ -13,11 +13,18 @@ Contract:
 from __future__ import annotations
 
 from collections import defaultdict
+import logging
+import sqlite3
 from typing import Any, Iterable, Optional
 
 from .store import Store, load_json
 from .firm_finance import public_listings
 from .semantics import FIRM_FINANCE_SEMANTICS_VERSION
+
+_log = logging.getLogger("agent_economy.engine.world_state")
+_ALLOWED_BUSINESS_CONTROL_TABLES = frozenset({"firms", "firm_operations"})
+_ALLOWED_BUSINESS_CONTROL_COLUMNS = frozenset({"founder_agent_id", "operator_agent_id"})
+_METRIC_TICK_ID_MULTIPLIER = 1_000_000_000
 
 
 class WorldState:
@@ -185,7 +192,8 @@ class WorldState:
             self.latest_metrics = {
                 str(name): float(value)
                 for name, value, _ in s.query_tuples(
-                    "SELECT name, value, MAX(tick * 1000000000 + id) FROM metrics GROUP BY name"
+                    f"SELECT name, value, MAX(tick * {_METRIC_TICK_ID_MULTIPLIER} + id) "
+                    "FROM metrics GROUP BY name"
                 )
             }
 
@@ -280,6 +288,10 @@ class WorldState:
             self.active_firms_by_founder = dict(active_by_founder)
             self.all_founder_ids = all_founders
 
+            if business_control_table not in _ALLOWED_BUSINESS_CONTROL_TABLES:
+                raise ValueError(f"unsupported business_control_table: {business_control_table!r}")
+            if business_control_column not in _ALLOWED_BUSINESS_CONTROL_COLUMNS:
+                raise ValueError(f"unsupported business_control_column: {business_control_column!r}")
             if business_control_table == "firms" and business_control_column == "founder_agent_id":
                 self.active_firms_by_controller = self.active_firms_by_founder
             else:
@@ -730,14 +742,22 @@ class WorldState:
         rb_gen = int(getattr(s, "_rollback_generation", 0))
         write_gen = int(getattr(s, "_memories_write_gen", 0))
         fts_dirty_row: list[tuple] = []
+        fts_dirty = 0
         if getattr(self, "_has_fts_state", True):
             try:
                 fts_dirty_row = s.query_tuples(
                     "SELECT dirty FROM memories_fts_state WHERE id=1"
                 )
-            except Exception:
-                self._has_fts_state = False
-        fts_dirty = int(fts_dirty_row[0][0]) if fts_dirty_row else 0
+                fts_dirty = int(fts_dirty_row[0][0]) if fts_dirty_row else 0
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc).lower():
+                    self._has_fts_state = False
+                else:
+                    _log.warning("world_state.fts_state_read_failed error=%s", exc)
+                    fts_dirty = 1
+            except sqlite3.Error as exc:
+                _log.warning("world_state.fts_state_error error=%s", exc)
+                fts_dirty = 1
         need_full = (
             self._mem_demoted_count != demoted_count
             or self._mem_demoted_sum_id != demoted_sum_id

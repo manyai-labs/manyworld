@@ -629,7 +629,10 @@ class AgentRuntime:
         decisions = []
         errors = 0
         for a, res in zip(agents, results):
-            if isinstance(res, (BudgetExceeded, GatewayInterrupted, ProviderUnavailable)):
+            if isinstance(
+                res,
+                (BudgetExceeded, GatewayInterrupted, ProviderUnavailable, ProviderConfigurationError),
+            ):
                 raise res
             if isinstance(res, Exception):
                 errors += 1

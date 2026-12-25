@@ -372,8 +372,6 @@ class Ledger:
             )
 
             now = datetime.now(timezone.utc).isoformat()
-            base_txn_id = int(self.store.scalar(
-                "SELECT COALESCE(MAX(id), 0) FROM transactions", default=0))
             txn_rows: list[tuple] = []
             entry_rows: list[tuple] = []
             acct_deltas: dict[int, int] = {}
@@ -384,78 +382,80 @@ class Ledger:
             entry_append = entry_rows.append
             id_append = txn_ids.append
 
-            for offset, (kind, legs, memo) in enumerate(entries, start=1):
-                n_legs = len(legs)
-                if n_legs == 2 and not enforce_nn:
-                    l0, l1 = legs[0], legs[1]
-                    a0 = int(l0.account_id)
-                    a1 = int(l1.account_id)
-                    d0 = int(l0.delta_cents)
-                    d1 = int(l1.delta_cents)
-                    c0 = cget(a0)
-                    c1 = cget(a1)
-                    if c0 is not None and c0 == c1 and d0 + d1 == 0:
-                        txn_id = base_txn_id + offset
-                        id_append(txn_id)
-                        txn_append((txn_id, tick, kind, memo, now, c0))
-                        acct_deltas[a0] = dget(a0, 0) + d0
-                        acct_deltas[a1] = dget(a1, 0) + d1
-                        entry_append((tick, txn_id, a0, d0, a1, l0.memo or memo))
-                        entry_append((tick, txn_id, a1, d1, a0, l1.memo or memo))
-                        continue
-                if not n_legs:
-                    raise LedgerError(f"empty transaction '{kind}'")
-                totals: dict[str, int] = {}
-                txn_net: dict[int, int] = {}
-                for leg in legs:
-                    aid = int(leg.account_id)
-                    currency = cget(aid)
-                    if currency is None:
-                        raise LedgerError(f"account {aid} does not exist (txn '{kind}')")
-                    delta = int(leg.delta_cents)
-                    totals[currency] = totals.get(currency, 0) + delta
-                    if enforce_nn:
-                        txn_net[aid] = txn_net.get(aid, 0) + delta
-                unbalanced = {c: t for c, t in totals.items() if t != 0}
-                if unbalanced:
-                    raise LedgerError(
-                        f"unbalanced transaction '{kind}' by currency: {unbalanced}; legs={legs}"
-                    )
-                if enforce_nn and running_meta is not None and running_bal is not None:
-                    for aid, delta in txn_net.items():
-                        _, is_ext, acct_kind, owner_type = running_meta[aid]
-                        cur_bal = running_bal[aid]
-                        if self._is_non_negative_guarded(is_ext, acct_kind, owner_type) and cur_bal + delta < 0:
-                            raise LedgerError(
-                                f"negative balance rejected for non-external account {aid} "
-                                f"(kind={acct_kind}, balance={cur_bal}, delta={delta}, txn='{kind}')"
-                            )
-                    for aid, delta in txn_net.items():
-                        running_bal[aid] += delta
-                txn_id = base_txn_id + offset
-                id_append(txn_id)
-                txn_currency = next(iter(totals)) if len(totals) == 1 else "MULTI"
-                txn_append((txn_id, tick, kind, memo, now, txn_currency))
-                counter = None
-                if n_legs == 2:
-                    counter = {
-                        int(legs[0].account_id): int(legs[1].account_id),
-                        int(legs[1].account_id): int(legs[0].account_id),
-                    }
-                for leg in legs:
-                    aid = int(leg.account_id)
-                    delta = int(leg.delta_cents)
-                    acct_deltas[aid] = dget(aid, 0) + delta
-                    entry_append((
-                        tick, txn_id, aid, delta,
-                        counter.get(aid) if counter else None,
-                        leg.memo or memo,
-                    ))
-
-            # Multi-row INSERTs (<=120 rows = 720 bind params < SQLite's 999 legacy cap)
-            # cut CPython-to-SQLite per-row binding overhead roughly in half vs executemany.
-            conn = self.store.conn
             with self.store._op_lock():
+                base_txn_id = int(self.store.scalar(
+                    "SELECT COALESCE(MAX(id), 0) FROM transactions", default=0))
+                for offset, (kind, legs, memo) in enumerate(entries, start=1):
+                    n_legs = len(legs)
+                    if n_legs == 2 and not enforce_nn:
+                        l0, l1 = legs[0], legs[1]
+                        a0 = int(l0.account_id)
+                        a1 = int(l1.account_id)
+                        d0 = int(l0.delta_cents)
+                        d1 = int(l1.delta_cents)
+                        c0 = cget(a0)
+                        c1 = cget(a1)
+                        if c0 is not None and c0 == c1 and d0 + d1 == 0:
+                            txn_id = base_txn_id + offset
+                            id_append(txn_id)
+                            txn_append((txn_id, tick, kind, memo, now, c0))
+                            acct_deltas[a0] = dget(a0, 0) + d0
+                            acct_deltas[a1] = dget(a1, 0) + d1
+                            entry_append((tick, txn_id, a0, d0, a1, l0.memo or memo))
+                            entry_append((tick, txn_id, a1, d1, a0, l1.memo or memo))
+                            continue
+                    if not n_legs:
+                        raise LedgerError(f"empty transaction '{kind}'")
+                    totals: dict[str, int] = {}
+                    txn_net: dict[int, int] = {}
+                    for leg in legs:
+                        aid = int(leg.account_id)
+                        currency = cget(aid)
+                        if currency is None:
+                            raise LedgerError(f"account {aid} does not exist (txn '{kind}')")
+                        delta = int(leg.delta_cents)
+                        totals[currency] = totals.get(currency, 0) + delta
+                        if enforce_nn:
+                            txn_net[aid] = txn_net.get(aid, 0) + delta
+                    unbalanced = {c: t for c, t in totals.items() if t != 0}
+                    if unbalanced:
+                        raise LedgerError(
+                            f"unbalanced transaction '{kind}' by currency: {unbalanced}; legs={legs}"
+                        )
+                    if enforce_nn and running_meta is not None and running_bal is not None:
+                        for aid, delta in txn_net.items():
+                            _, is_ext, acct_kind, owner_type = running_meta[aid]
+                            cur_bal = running_bal[aid]
+                            if self._is_non_negative_guarded(is_ext, acct_kind, owner_type) and cur_bal + delta < 0:
+                                raise LedgerError(
+                                    f"negative balance rejected for non-external account {aid} "
+                                    f"(kind={acct_kind}, balance={cur_bal}, delta={delta}, txn='{kind}')"
+                                )
+                        for aid, delta in txn_net.items():
+                            running_bal[aid] += delta
+                    txn_id = base_txn_id + offset
+                    id_append(txn_id)
+                    txn_currency = next(iter(totals)) if len(totals) == 1 else "MULTI"
+                    txn_append((txn_id, tick, kind, memo, now, txn_currency))
+                    counter = None
+                    if n_legs == 2:
+                        counter = {
+                            int(legs[0].account_id): int(legs[1].account_id),
+                            int(legs[1].account_id): int(legs[0].account_id),
+                        }
+                    for leg in legs:
+                        aid = int(leg.account_id)
+                        delta = int(leg.delta_cents)
+                        acct_deltas[aid] = dget(aid, 0) + delta
+                        entry_append((
+                            tick, txn_id, aid, delta,
+                            counter.get(aid) if counter else None,
+                            leg.memo or memo,
+                        ))
+
+                # Multi-row INSERTs (<=120 rows = 720 bind params < SQLite's 999 legacy cap)
+                # cut CPython-to-SQLite per-row binding overhead roughly in half vs executemany.
+                conn = self.store.conn
                 n_txns = len(txn_rows)
                 for start in range(0, n_txns, _POST_BATCH_CHUNK):
                     part = txn_rows[start:start + _POST_BATCH_CHUNK]
@@ -540,8 +540,6 @@ class Ledger:
             )
 
             now = datetime.now(timezone.utc).isoformat()
-            base_txn_id = int(self.store.scalar(
-                "SELECT COALESCE(MAX(id), 0) FROM transactions", default=0))
             txn_params: list = []
             entry_params: list = []
             acct_deltas: dict[int, int] = {}
@@ -554,45 +552,47 @@ class Ledger:
             cmemo = credit_memo or memo
             dmemo = debit_memo or memo
 
-            for offset, (to_id, from_id, amt) in enumerate(normalized_transfers, start=1):
-                c0 = cget(to_id)
-                if c0 is None:
-                    raise LedgerError(f"account {to_id} does not exist (txn '{kind}')")
-                c1 = cget(from_id)
-                if c1 is None:
-                    raise LedgerError(f"account {from_id} does not exist (txn '{kind}')")
-                if c0 != c1:
-                    raise LedgerError(
-                        f"unbalanced transaction '{kind}' by currency: {{{c0!r}: {amt}, {c1!r}: {-amt}}}"
-                    )
-                if enforce_nn and running_meta is not None and running_bal is not None and to_id != from_id:
-                    _, to_ext, to_kind, to_owner = running_meta[to_id]
-                    _, from_ext, from_kind, from_owner = running_meta[from_id]
-                    if self._is_non_negative_guarded(to_ext, to_kind, to_owner) and running_bal[to_id] + amt < 0:
-                        raise LedgerError(
-                            f"negative balance rejected for non-external account {to_id} "
-                            f"(kind={to_kind}, balance={running_bal[to_id]}, delta={amt}, txn='{kind}')"
-                        )
-                    if self._is_non_negative_guarded(from_ext, from_kind, from_owner) and running_bal[from_id] - amt < 0:
-                        raise LedgerError(
-                            f"negative balance rejected for non-external account {from_id} "
-                            f"(kind={from_kind}, balance={running_bal[from_id]}, delta={-amt}, txn='{kind}')"
-                        )
-                    running_bal[to_id] += amt
-                    running_bal[from_id] -= amt
-                txn_id = base_txn_id + offset
-                id_append(txn_id)
-                txn_extend((txn_id, tick, kind, memo, now, c0))
-                acct_deltas[to_id] = dget(to_id, 0) + amt
-                acct_deltas[from_id] = dget(from_id, 0) - amt
-                entry_extend((
-                    tick, txn_id, to_id, amt, from_id, cmemo,
-                    tick, txn_id, from_id, -amt, to_id, dmemo,
-                ))
-
             conn = self.store.conn
             step = _POST_BATCH_CHUNK * 6
             with self.store._op_lock():
+                base_txn_id = int(self.store.scalar(
+                    "SELECT COALESCE(MAX(id), 0) FROM transactions", default=0))
+                for offset, (to_id, from_id, amt) in enumerate(normalized_transfers, start=1):
+                    c0 = cget(to_id)
+                    if c0 is None:
+                        raise LedgerError(f"account {to_id} does not exist (txn '{kind}')")
+                    c1 = cget(from_id)
+                    if c1 is None:
+                        raise LedgerError(f"account {from_id} does not exist (txn '{kind}')")
+                    if c0 != c1:
+                        raise LedgerError(
+                            f"unbalanced transaction '{kind}' by currency: {{{c0!r}: {amt}, {c1!r}: {-amt}}}"
+                        )
+                    if enforce_nn and running_meta is not None and running_bal is not None and to_id != from_id:
+                        _, to_ext, to_kind, to_owner = running_meta[to_id]
+                        _, from_ext, from_kind, from_owner = running_meta[from_id]
+                        if self._is_non_negative_guarded(to_ext, to_kind, to_owner) and running_bal[to_id] + amt < 0:
+                            raise LedgerError(
+                                f"negative balance rejected for non-external account {to_id} "
+                                f"(kind={to_kind}, balance={running_bal[to_id]}, delta={amt}, txn='{kind}')"
+                            )
+                        if self._is_non_negative_guarded(from_ext, from_kind, from_owner) and running_bal[from_id] - amt < 0:
+                            raise LedgerError(
+                                f"negative balance rejected for non-external account {from_id} "
+                                f"(kind={from_kind}, balance={running_bal[from_id]}, delta={-amt}, txn='{kind}')"
+                            )
+                        running_bal[to_id] += amt
+                        running_bal[from_id] -= amt
+                    txn_id = base_txn_id + offset
+                    id_append(txn_id)
+                    txn_extend((txn_id, tick, kind, memo, now, c0))
+                    acct_deltas[to_id] = dget(to_id, 0) + amt
+                    acct_deltas[from_id] = dget(from_id, 0) - amt
+                    entry_extend((
+                        tick, txn_id, to_id, amt, from_id, cmemo,
+                        tick, txn_id, from_id, -amt, to_id, dmemo,
+                    ))
+
                 n_txn_p = len(txn_params)
                 for start in range(0, n_txn_p, step):
                     part = txn_params[start:start + step]

@@ -208,7 +208,7 @@ def _scheduled_call_evidence(
                 {"role": "system", "content": system},
                 {"role": "user", "content": user_text},
             ],
-        }, sort_keys=True).encode()).hexdigest()
+        }, sort_keys=True).encode(), usedforsecurity=False).hexdigest()
         if cache_key != expected_key:
             return [], "governed Oracle call request key does not match its prompt"
         if any(call["request_key"] == cache_key for call in matched):

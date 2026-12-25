@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
+import sqlite3
 from typing import Any
 
 from .ledger import (Leg, Ledger, SYS_COMMODITY, SYS_CONSTRUCTION, SYS_EXTERNAL,
@@ -12,6 +14,8 @@ from .semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
 from .store import Store
 from .business_control import operating_surface
 from .local_participation import is_local
+
+_log = logging.getLogger("agent_economy.engine.regions")
 
 
 DEFAULT_REGIONS = [
@@ -1062,8 +1066,15 @@ class RegionalEconomy:
             )
             if row is not None and row["value_json"] is not None:
                 return max(0, int(json.loads(str(row["value_json"]))))
-        except Exception:
-            pass
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc).lower():
+                raise
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            _log.warning(
+                "regions.policy_cost_invalid rule_key=%s error=%s",
+                rule_key,
+                type(exc).__name__,
+            )
         return max(0, int(default_cents))
 
     def charter_city(self, tick: int, actor_id: int, data: dict[str, Any]) -> dict[str, Any]:

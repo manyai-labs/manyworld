@@ -14,13 +14,14 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, TypeVar
 
 from engine.semantics import semantics_version
 from engine.store import ReadOnlyReplaySnapshot, load_json, open_read_only_connection
@@ -87,6 +88,164 @@ from observability import get_logger, log_event as operational_log, safe_fields
 
 
 logger = get_logger("llm")
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+_T = TypeVar("_T")
+
+
+class _UndoDict(dict[_K, _V]):
+    """dict subclass recording reversible mutation deltas onto a shared undo stack."""
+
+    __slots__ = ("_undo_stack",)
+
+    def __init__(self, undo_stack: list[list[Callable[[], None]]]):
+        super().__init__()
+        self._undo_stack = undo_stack
+
+    def _record(self, fn: Callable[[], None]) -> None:
+        if self._undo_stack:
+            self._undo_stack[-1].append(fn)
+
+    def __setitem__(self, key: _K, value: _V) -> None:
+        if self._undo_stack:
+            if key in self:
+                prev = super().__getitem__(key)
+                self._record(lambda k=key, v=prev: super(_UndoDict, self).__setitem__(k, v))
+            else:
+                self._record(lambda k=key: super(_UndoDict, self).pop(k, None))
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key: _K) -> None:
+        prev = super().__getitem__(key)
+        super().__delitem__(key)
+        self._record(lambda k=key, v=prev: super(_UndoDict, self).__setitem__(k, v))
+
+    def pop(self, key: _K, *default: Any) -> Any:
+        if key in self:
+            prev = super().pop(key)
+            self._record(lambda k=key, v=prev: super(_UndoDict, self).__setitem__(k, v))
+            return prev
+        return super().pop(key, *default)
+
+    def popitem(self) -> tuple[_K, _V]:
+        k, v = super().popitem()
+        self._record(lambda key=k, val=v: super(_UndoDict, self).__setitem__(key, val))
+        return k, v
+
+    def setdefault(self, key: _K, default: Any = None) -> Any:
+        if key in self:
+            return super().__getitem__(key)
+        self[key] = default
+        return default
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        if not self._undo_stack:
+            super().update(*args, **kwargs)
+            return
+        for k, v in dict(*args, **kwargs).items():
+            self[k] = v
+
+    def __ior__(self, other: Any) -> _UndoDict[_K, _V]:
+        self.update(other)
+        return self
+
+    def clear(self) -> None:
+        if self and self._undo_stack:
+            prev = list(self.items())
+            self._record(lambda items=prev: super(_UndoDict, self).update(items))
+        super().clear()
+
+
+class _UndoSet(set[_T]):
+    """set subclass recording reversible mutation deltas onto a shared undo stack."""
+
+    __slots__ = ("_undo_stack",)
+
+    def __init__(self, undo_stack: list[list[Callable[[], None]]]):
+        super().__init__()
+        self._undo_stack = undo_stack
+
+    def _record(self, fn: Callable[[], None]) -> None:
+        if self._undo_stack:
+            self._undo_stack[-1].append(fn)
+
+    def add(self, element: _T) -> None:
+        if self._undo_stack and element not in self:
+            self._record(lambda e=element: super(_UndoSet, self).discard(e))
+        super().add(element)
+
+    def discard(self, element: _T) -> None:
+        if self._undo_stack and element in self:
+            self._record(lambda e=element: super(_UndoSet, self).add(e))
+        super().discard(element)
+
+    def remove(self, element: _T) -> None:
+        super().remove(element)
+        self._record(lambda e=element: super(_UndoSet, self).add(e))
+
+    def pop(self) -> _T:
+        element = super().pop()
+        self._record(lambda e=element: super(_UndoSet, self).add(e))
+        return element
+
+    def clear(self) -> None:
+        if self and self._undo_stack:
+            prev = tuple(self)
+            self._record(lambda items=prev: super(_UndoSet, self).update(items))
+        super().clear()
+
+    def update(self, *others: Any) -> None:
+        if not self._undo_stack:
+            super().update(*others)
+            return
+        for other in others:
+            for item in other:
+                self.add(item)
+
+    def difference_update(self, *others: Any) -> None:
+        if not self._undo_stack:
+            super().difference_update(*others)
+            return
+        for other in others:
+            for item in other:
+                self.discard(item)
+
+    def __ior__(self, other: Any) -> _UndoSet[_T]:
+        self.update(other)
+        return self
+
+    def __isub__(self, other: Any) -> _UndoSet[_T]:
+        self.difference_update(other)
+        return self
+
+    def intersection_update(self, *others: Any) -> None:
+        if not self._undo_stack:
+            super().intersection_update(*others)
+            return
+        keep = set(self)
+        keep.intersection_update(*others)
+        for item in list(self):
+            if item not in keep:
+                self.discard(item)
+
+    def __iand__(self, other: Any) -> _UndoSet[_T]:
+        self.intersection_update(other)
+        return self
+
+    def symmetric_difference_update(self, other: Any) -> None:
+        if not self._undo_stack:
+            super().symmetric_difference_update(other)
+            return
+        for item in set(other):
+            if item in self:
+                self.discard(item)
+            else:
+                self.add(item)
+
+    def __ixor__(self, other: Any) -> _UndoSet[_T]:
+        self.symmetric_difference_update(other)
+        return self
 
 
 class Gateway:
@@ -181,6 +340,7 @@ class Gateway:
         self._peak_live_in_flight = 0
         # Observer telemetry only: these records never enter the store,
         # replay inputs, or canonical world state.
+        self._agent_activity_lock = threading.Lock()
         self._agent_activity_sequence = 0
         self._agent_activity_revision = 0
         self._agent_activity_tokens: dict[int, dict[str, Any]] = {}
@@ -195,9 +355,10 @@ class Gateway:
         self.run_id = str(meta["run_id"]) if meta else "uninitialized"
         self.replay_conn: Optional[sqlite3.Connection] = None
         self._replay_snapshot: ReadOnlyReplaySnapshot | None = None
-        self._replay_positions: dict[str, int] = {}
-        self._replay_used_call_ids: set[int] = set()
-        self._replay_event_id_map: dict[int, int] = {}
+        self._replay_undo_stack: list[list[Callable[[], None]]] = []
+        self._replay_positions: dict[str, int] = _UndoDict(self._replay_undo_stack)
+        self._replay_used_call_ids: set[int] = _UndoSet(self._replay_undo_stack)
+        self._replay_event_id_map: dict[int, int] = _UndoDict(self._replay_undo_stack)
         self._replay_exact_key_count = 0
         self._replay_compatibility_fallback_count = 0
         replay_path = getattr(store, "path", None) if self.replay else None
@@ -215,8 +376,8 @@ class Gateway:
         self._key_json_cache: dict[str, str] = {}
         self._replay_invalidated_max_id_by_tick: Optional[dict[tuple[int, int], int]] = None
         self._replay_boundary_synced_id: int = 0
-        self._replay_accounted_call_ids: set[int] = set()
-        self._replay_prelogged_call_ids: dict[int, int] = {}
+        self._replay_accounted_call_ids: set[int] = _UndoSet(self._replay_undo_stack)
+        self._replay_prelogged_call_ids: dict[int, int] = _UndoDict(self._replay_undo_stack)
         if self.replay:
             source = str(config.get("replay_source_path", "")).strip()
             if not source:
@@ -257,20 +418,17 @@ class Gateway:
 
     @contextmanager
     def replay_admission(self, name: str):
-        """Roll back one replay operation when downstream validation pauses."""
+        """Roll back one replay operation in O(changes) when downstream validation pauses."""
         if not self.replay:
             yield
             return
+        undo_frame: list[Callable[[], None]] = []
+        self._replay_undo_stack.append(undo_frame)
         snapshot = {
-            "positions": dict(self._replay_positions),
-            "used": set(self._replay_used_call_ids),
-            "event_map": dict(self._replay_event_id_map),
             "exact": self._replay_exact_key_count,
             "fallback": self._replay_compatibility_fallback_count,
             "consumed": len(self._replay_consumed_calls),
             "boundary_synced_id": self._replay_boundary_synced_id,
-            "accounted": set(self._replay_accounted_call_ids),
-            "prelogged": dict(self._replay_prelogged_call_ids),
             "governor": (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -285,20 +443,13 @@ class Gateway:
             with self.store.savepoint(name):
                 yield
         except BaseException:
-            self._replay_positions.clear()
-            self._replay_positions.update(snapshot["positions"])
-            self._replay_used_call_ids.clear()
-            self._replay_used_call_ids.update(snapshot["used"])
-            self._replay_event_id_map.clear()
-            self._replay_event_id_map.update(snapshot["event_map"])
+            self._replay_undo_stack.pop()
+            for undo_fn in reversed(undo_frame):
+                undo_fn()
             self._replay_exact_key_count = snapshot["exact"]
             self._replay_compatibility_fallback_count = snapshot["fallback"]
             self._replay_consumed_calls.truncate(snapshot["consumed"])
             self._replay_boundary_synced_id = snapshot["boundary_synced_id"]
-            self._replay_accounted_call_ids.clear()
-            self._replay_accounted_call_ids.update(snapshot["accounted"])
-            self._replay_prelogged_call_ids.clear()
-            self._replay_prelogged_call_ids.update(snapshot["prelogged"])
             (
                 self.governor._last_call_id,
                 self.governor._total_spend_usd,
@@ -309,6 +460,10 @@ class Gateway:
                 self.governor._level,
             ) = snapshot["governor"]
             raise
+        else:
+            self._replay_undo_stack.pop()
+            if self._replay_undo_stack and undo_frame:
+                self._replay_undo_stack[-1].extend(undo_frame)
 
     def replay_execution_stats(self) -> dict[str, Any]:
         """Attest what this replay execution consumed without retaining its payloads in RAM."""
@@ -1732,38 +1887,46 @@ class Gateway:
         """Start one non-canonical, public-safe agent activity observation."""
         if req.agent_id is None:
             return None
-        self._agent_activity_sequence += 1
-        token = self._agent_activity_sequence
-        self._agent_activity_tokens[token] = {
-            "agent_id": int(req.agent_id),
-            "state": state,
-            "tick": int(req.tick),
-            "started_monotonic": time.perf_counter(),
-        }
-        self._agent_activity_revision += 1
-        return token
+        with self._agent_activity_lock:
+            self._agent_activity_sequence += 1
+            token = self._agent_activity_sequence
+            self._agent_activity_tokens[token] = {
+                "agent_id": int(req.agent_id),
+                "state": state,
+                "tick": int(req.tick),
+                "started_monotonic": time.perf_counter(),
+            }
+            self._agent_activity_revision += 1
+            return token
 
     def _set_agent_activity(self, token: int | None, state: str) -> None:
-        if token is None or token not in self._agent_activity_tokens:
+        if token is None:
             return
-        activity = self._agent_activity_tokens[token]
-        if activity["state"] == state:
-            return
-        activity["state"] = state
-        self._agent_activity_revision += 1
+        with self._agent_activity_lock:
+            activity = self._agent_activity_tokens.get(token)
+            if activity is None or activity["state"] == state:
+                return
+            activity["state"] = state
+            self._agent_activity_revision += 1
 
     def _end_agent_activity(self, token: int | None) -> None:
-        if token is None or token not in self._agent_activity_tokens:
+        if token is None:
             return
-        del self._agent_activity_tokens[token]
-        self._agent_activity_revision += 1
+        with self._agent_activity_lock:
+            if token not in self._agent_activity_tokens:
+                return
+            del self._agent_activity_tokens[token]
+            self._agent_activity_revision += 1
 
-    def active_agent_status(self) -> list[dict[str, Any]]:
-        """Aggregate active calls without exposing prompts, models, or errors."""
+    def _snapshot_agent_activity(self) -> tuple[int, list[dict[str, Any]]]:
+        """Atomically snapshot active agent activity revision and records."""
         now = time.perf_counter()
         precedence = {"queued": 0, "thinking": 1}
+        with self._agent_activity_lock:
+            revision = self._agent_activity_revision
+            activities = [dict(a) for a in self._agent_activity_tokens.values()]
         grouped: dict[int, dict[str, Any]] = {}
-        for activity in self._agent_activity_tokens.values():
+        for activity in activities:
             agent_id = int(activity["agent_id"])
             current = grouped.get(agent_id)
             if current is None:
@@ -1782,7 +1945,7 @@ class Gateway:
             if precedence.get(str(activity["state"]), -1) > precedence.get(
                     str(current["state"]), -1):
                 current["state"] = str(activity["state"])
-        return [{
+        return revision, [{
             "agent_id": agent_id,
             "state": item["state"],
             "active_calls": item["active_calls"],
@@ -1790,6 +1953,11 @@ class Gateway:
             "oldest_elapsed_ms": max(
                 0, int(round((now - item["oldest_started"]) * 1000.0))),
         } for agent_id, item in sorted(grouped.items())]
+
+    def active_agent_status(self) -> list[dict[str, Any]]:
+        """Aggregate active calls without exposing prompts, models, or errors."""
+        _, active_agents = self._snapshot_agent_activity()
+        return active_agents
 
     def runtime_status(self) -> dict[str, Any]:
         now = time.time()
@@ -1833,10 +2001,11 @@ class Gateway:
         persisted_queue_peak = int(self.store.scalar(
             "SELECT COALESCE(MAX(peak_queue_depth),0) FROM runtime_tick_stats",
             default=0))
+        activity_revision, active_agents = self._snapshot_agent_activity()
         return {
             "live_only": bool(self.config.get("llm", {}).get("live_only", False)),
-            "activity_revision": self._agent_activity_revision,
-            "active_agents": self.active_agent_status(),
+            "activity_revision": activity_revision,
+            "active_agents": active_agents,
             "global": {
                 "capacity": self.max_in_flight,
                 "in_flight": self._live_in_flight,
@@ -2147,7 +2316,7 @@ class Gateway:
             # Bind that seed so durable reuse cannot collapse their evidence.
             identity["daily_random_seed"] = (req.context or {}).get("rng_seed")
         blob = json.dumps(identity, sort_keys=True)
-        return hashlib.sha1(blob.encode()).hexdigest()
+        return hashlib.sha1(blob.encode(), usedforsecurity=False).hexdigest()
 
     @staticmethod
     def _event_payload_identity(payload_json: str | None) -> str:
@@ -2332,24 +2501,33 @@ class Gateway:
         self._log_governor_transitions(req.tick, level_before)
         return call_id
 
+    def _request_envelope_dict(
+        self, req: LLMRequest, *, system: Any = None, user: Any = None
+    ) -> dict[str, Any]:
+        request: dict[str, Any] = {
+            "system": req.system if system is None else system,
+            "user": req.user if user is None else user,
+            "context": req.context,
+        }
+        if req.evaluation is not None:
+            request.update({
+                "contract": DECISIONS_CONTRACT, "evaluation": req.evaluation,
+                "evaluation_route": req.evaluation_route,
+                "decision_policy": self.decision_policy,
+            })
+        return request
+
     def _encode_request_json(self, req: LLMRequest) -> str:
         """Byte-identical ``json.dumps(request)`` reusing cached pinned context sections."""
         ws = self._world_state
         if req.evaluation is not None or ws is None or not ws.valid or not isinstance(req.context, dict):
-            request = {"system": req.system, "user": req.user, "context": req.context}
-            if req.evaluation is not None:
-                request.update({
-                    "contract": DECISIONS_CONTRACT, "evaluation": req.evaluation,
-                    "evaluation_route": req.evaluation_route,
-                    "decision_policy": self.decision_policy,
-                })
-            return json.dumps(request)
+            return json.dumps(self._request_envelope_dict(req))
         sys_str = req.system
         sys_json = self._system_json_cache.get(sys_str)
         if sys_json is None:
             sys_json = json.dumps(sys_str)
             if len(self._system_json_cache) >= 32:
-                self._system_json_cache.clear()
+                del self._system_json_cache[next(iter(self._system_json_cache))]
             self._system_json_cache[sys_str] = sys_json
         pinned = ws.numeric_claims_cache
         dj_cache = ws.default_json_cache
@@ -2363,7 +2541,7 @@ class Gateway:
             if kj is None:
                 kj = dumps(k)
                 if len(key_cache) >= 256:
-                    key_cache.clear()
+                    del key_cache[next(iter(key_cache))]
                 key_cache[k] = kj
             if v is None:
                 vj = "null"
@@ -2416,31 +2594,31 @@ class Gateway:
                   *, reservation: Optional[BudgetReservation] = None,
                   reservations: list[BudgetReservation] | tuple[BudgetReservation, ...] = ()) -> int:
         level_before = self.governor.level() if cost > 0.0 else 0
-        request_json = self._encode_request_json(req)
         blob_refs: list[tuple[str, str]] = []
         # Keep governed Oracle call envelopes inline so replay evidence, acceptance,
         # and campaign verifiers always inspect canonical string system/user prompts.
         is_oracle = req.role == "oracle" or req.purpose in ("oracle", "oracle_plan")
+        request_json: str | None = None
         if self.prompt_dedup_enabled and not is_oracle and self._has_prompt_dedup_tables():
-            try:
-                doc = json.loads(request_json)
-            except (TypeError, ValueError, json.JSONDecodeError):
-                doc = None
-            if isinstance(doc, dict):
-                modified = False
-                for field_name in ("system", "user"):
-                    val = doc.get(field_name)
-                    if isinstance(val, str):
-                        stored = store_prompt_blob(
-                            self.store.conn, val,
-                            min_chunk_length=self.prompt_dedup_min_chunk_length,
-                        )
-                        if isinstance(stored, dict) and PROMPT_REF_SENTINEL in stored:
-                            doc[field_name] = stored
-                            blob_refs.append((field_name, stored[PROMPT_REF_SENTINEL]))
-                            modified = True
-                if modified:
-                    request_json = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+            dedup_fields: dict[str, Any] = {}
+            for field_name, val in (("system", req.system), ("user", req.user)):
+                if isinstance(val, str):
+                    stored = store_prompt_blob(
+                        self.store.conn, val,
+                        min_chunk_length=self.prompt_dedup_min_chunk_length,
+                    )
+                    if isinstance(stored, dict) and PROMPT_REF_SENTINEL in stored:
+                        dedup_fields[field_name] = stored
+                        blob_refs.append((field_name, stored[PROMPT_REF_SENTINEL]))
+            if dedup_fields:
+                doc = self._request_envelope_dict(
+                    req,
+                    system=dedup_fields.get("system"),
+                    user=dedup_fields.get("user"),
+                )
+                request_json = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+        if request_json is None:
+            request_json = self._encode_request_json(req)
         safe_raw = (
             result.raw
             if provider == "scripted" and result.raw == {"scripted": True}

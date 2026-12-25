@@ -18,10 +18,14 @@ targetable by conditional shocks.
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 
 from .ledger import Ledger, Leg, SYS_GOV
 from .store import Store
 from .business_control import operating_surface
+
+_log = logging.getLogger("agent_economy.engine.government")
 
 DEFAULT_PARAMS = {
     "tax_rate_bps": 1500,                 # 15% flat tax on wages
@@ -67,7 +71,12 @@ class Government:
                 default=0,
             )
             return max(0, int(row or 0))
-        except Exception:
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                return 0
+            raise
+        except (TypeError, ValueError) as exc:
+            _log.warning("government.rebate_tick_invalid error=%s", type(exc).__name__)
             return 0
 
     # ── fiscal state (metrics-backed, like policy_rate) ──────────────────────

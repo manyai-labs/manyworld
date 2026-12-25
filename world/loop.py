@@ -28,6 +28,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from datetime import datetime, timezone
 import functools
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -611,13 +612,29 @@ class World:
                         tick_commit_batch = None
                         try:
                             self.store.end_write_batch(name, rollback=True)
-                        except BaseException:
-                            pass
-                    if self.store.conn.in_transaction:
-                        try:
-                            self.store.conn.execute("ROLLBACK")
-                        except BaseException:
-                            pass
+                        except Exception as rb_exc:
+                            operational_log(
+                                logger,
+                                logging.ERROR,
+                                "world.loop.batch_rollback_failed",
+                                tick=tick,
+                                phase=phase,
+                                batch=name,
+                                error_type=type(rb_exc).__name__,
+                                error=str(rb_exc),
+                            )
+                    try:
+                        self.store.force_rollback_transaction()
+                    except Exception as rb_exc:
+                        operational_log(
+                            logger,
+                            logging.ERROR,
+                            "world.loop.sql_rollback_failed",
+                            tick=tick,
+                            phase=phase,
+                            error_type=type(rb_exc).__name__,
+                            error=str(rb_exc),
+                        )
                     raise
 
         async def _persist_if_changed(t: int, p: str, st: dict) -> None:
@@ -1873,8 +1890,7 @@ class World:
     def _checkpoint_record(self, tick: int, dest: Path, run_id: str,
                            reason: str, *, verified: dict | None = None) -> Optional[str]:
         try:
-            created_at = __import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc).isoformat()
+            created_at = datetime.now(timezone.utc).isoformat()
             existing = self.store.query_one(
                 "SELECT id FROM checkpoints WHERE tick=? AND path=? ORDER BY id LIMIT 1",
                 (tick, str(dest)),
