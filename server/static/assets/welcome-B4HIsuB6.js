@@ -1,0 +1,1 @@
+import{d as e,ft as t,ht as n,lt as r,t as i,ut as a}from"./Welcome-k00OvBdG.js";var o=n(t(),1),s=a(),c=r();(0,s.createRoot)(document.getElementById(`root`)).render((0,c.jsx)(o.StrictMode,{children:(0,c.jsx)(e,{label:`Manyworld introduction`,children:(0,c.jsx)(i,{})})}));

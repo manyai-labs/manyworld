@@ -7,6 +7,7 @@ import { cityEvidenceParams, cityWorkspaceHref } from '../app/cityNavigation.js'
 import { useHostedSession } from '../app/hostedContext';
 import { parseObserverViewState } from '../app/observerViewState';
 import { CivicCity } from '../components/CivicCity';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useModalFocus } from '../components/useModalFocus';
 import { CityActivityPanel, useCityActivity } from '../city/CityActivityPanel';
 import { UrbanDevelopment, type CityProposal } from '../city/UrbanDevelopment';
@@ -204,14 +205,14 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
         conversations={!conversations.error&&conversations.data?.mapSnapshot===frame?.snapshot_version?conversations.data?.data:null}
         conversationsLoading={conversations.isLoading} conversationsError={conversations.error instanceof Error?conversations.error.message:''}
         lineage={frame?{semantics:frame.semantics_version,projection:frame.projection_version,policy:frame.policy_version}:null}
-        render3d={({visibleAgents,selected,onOpenEvidence}:any)=><Suspense fallback={<p role="status">Loading 3D city…</p>}>
+        render3d={({visibleAgents,selected,onOpenEvidence}:any)=><ErrorBoundary label="3D city viewport" compact resetKey={`${runId}:${tick}`}><Suspense fallback={<p role="status">Loading 3D city…</p>}>
           <CityViewport embedded envelope={frame} snapshot={activity.data} runId={runId} tick={tick}
             status={status||''} stale={stale} loading={city.isLoading}
             error={city.error instanceof Error?city.error.message:''} visibleAgentIds={visibleAgents.map((a:any)=>Number(a.id))}
             selectedAgentId={selected?.id??null} onSelect={updateCity} onOpenEvidence={onOpenEvidence} followId={cityState.follow} proposal={proposal} observerState={cityState}
             deltaOverlay={frameMatchesDelta?activeDelta?.map||null:null}
             onFallback={()=>updateCity({view:'atlas'})}/>
-        </Suspense>}
+        </Suspense></ErrorBoundary>}
       />
       <CityActivityPanel activity={activity} runId={runId} tick={tick} onSelect={projection.setObserverState}/>
     </div>

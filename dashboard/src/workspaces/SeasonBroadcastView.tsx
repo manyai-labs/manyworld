@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { projectionApi } from "../app/api";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { projectionScopeParams, useObserverViewState } from "../app/observerViewState";
 import { apiRouting } from "../hostedRouting.js";
 import {
@@ -298,14 +299,16 @@ export function SeasonBroadcastView({
       </header>
 
       {publicSpectator?.worldProxyPrefix && (
-        <Suspense fallback={<p role="status" className="season-broadcast__notice">Loading live city map…</p>}>
-          <PublicLiveCity
-            worldProxyPrefix={publicSpectator.worldProxyPrefix}
-            seasonTitle={publicSpectator.seasonTitle || season?.title}
-            variant="broadcast"
-            theme="dark"
-          />
-        </Suspense>
+        <ErrorBoundary label="Live AI city map" compact resetKey={publicSpectator.worldProxyPrefix}>
+          <Suspense fallback={<p role="status" className="season-broadcast__notice">Loading live city map…</p>}>
+            <PublicLiveCity
+              worldProxyPrefix={publicSpectator.worldProxyPrefix}
+              seasonTitle={publicSpectator.seasonTitle || season?.title}
+              variant="broadcast"
+              theme="dark"
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {query.isPending && (

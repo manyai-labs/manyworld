@@ -25,25 +25,39 @@ export function AgentConnectionsPanel({ session, run }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const mountedRef = useRef(true);
+  const refreshRequestIdRef = useRef(0);
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      refreshRequestIdRef.current += 1;
+    };
   }, []);
   const engineSemanticsVersion = Number(run.engine_semantics_version || 0);
   const connectionsEnabled = externalConnectionsAvailable(run);
 
   const refresh = useCallback(async () => {
+    const requestId = ++refreshRequestIdRef.current;
     setBusy(true); setError("");
     try {
       const result = await hostedApi(tenantApiPath("/agent-connections", session.tenant_id));
+      if (!mountedRef.current || refreshRequestIdRef.current !== requestId) return;
       setConnections((result.connections || []).filter(item => item.run_id === run.run_id));
       if (session.role === "admin") {
         const policy = await hostedApi(tenantApiPath("/agent-policy", session.tenant_id));
+        if (!mountedRef.current || refreshRequestIdRef.current !== requestId) return;
         setQuota(Number(policy.max_external_agents_per_run));
       }
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
-  }, [run.run_id, session.tenant_id]);
+    } catch (reason) {
+      if (mountedRef.current && refreshRequestIdRef.current === requestId) {
+        setError(message(reason));
+      }
+    } finally {
+      if (mountedRef.current && refreshRequestIdRef.current === requestId) {
+        setBusy(false);
+      }
+    }
+  }, [run.run_id, session.role, session.tenant_id]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
@@ -94,9 +108,10 @@ export function AgentConnectionsPanel({ session, run }) {
           method: "PATCH", headers: { "Content-Type": "application/json" },
           routingBody: { status: nextStatus }, body: JSON.stringify({ status: nextStatus }),
         });
+      if (!mountedRef.current) return;
       setNotice(`Connection ${nextStatus}.`); await refresh();
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function saveQuota(event) {
@@ -107,10 +122,11 @@ export function AgentConnectionsPanel({ session, run }) {
         routingBody: { max_external_agents_per_run: Number(quota) },
         body: JSON.stringify({ max_external_agents_per_run: Number(quota) }),
       });
+      if (!mountedRef.current) return;
       setQuota(Number(policy.max_external_agents_per_run));
       setNotice("Tenant external-agent quota updated.");
-    } catch (reason) { setError(message(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) { if (mountedRef.current) setError(message(reason)); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
 
   async function copyCredential() {

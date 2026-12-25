@@ -23,6 +23,7 @@ import { citySociety, householdForPerson } from "../lib/citySociety.js";
 import "./city-workspace.css";
 import { CityObservationBar, CitySelectionBreadcrumb } from "./CityObservationBar.jsx";
 import { CityObjectList } from "./CityObjectList.jsx";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { cityObjectRows, cityObjectMatches } from "../lib/cityObjectList.js";
 import { DEFAULT_CITY_CAMERA, cityFollowState, normalizeCityCamera } from "../lib/cityCamera.js";
 import {
@@ -632,18 +633,20 @@ export function CivicCity(props) {
           housingSupply={Array.isArray(map?.housing_supply) ? map.housing_supply : undefined}
           regions={model.regions}
           onOpenEvidence={openMobileLens} disabled={loading || Boolean(error)} />}
-        {cityView === "recorded" && <Suspense fallback={<p role="status">Loading recorded-day renderer…</p>}>
-          <RecordedDayCity
-            key={`${frame?.snapshot_version}:${populationMode}:${activeLayer}:${query}:${activeOnly}`}
-            frame={frame} visibleAgentIds={visibleAgents.map(agent => Number(agent.id))}
-            selectedAgentId={selected?.id ?? null} onSelectAgent={changeSelection}
-            camera={savedCamera} followId={followId} cameraPositionRef={cameraPositionRef} onCameraChange={changeCamera}
-            onOpenEvidence={openMobileLens}
-            onPinDay={() => frame && onObserverStateChange({ tick: String(frame.tick) })}
-            historical={historical} loading={loading} error={error}
-            conversations={conversations} conversationsLoading={conversationsLoading} conversationsError={conversationsError}
-          />
-        </Suspense>}
+        {cityView === "recorded" && <ErrorBoundary label="Recorded-day city view" compact resetKey={`${runId}:${tick}`}>
+          <Suspense fallback={<p role="status">Loading recorded-day renderer…</p>}>
+            <RecordedDayCity
+              key={`${frame?.snapshot_version}:${populationMode}:${activeLayer}:${query}:${activeOnly}`}
+              frame={frame} visibleAgentIds={visibleAgents.map(agent => Number(agent.id))}
+              selectedAgentId={selected?.id ?? null} onSelectAgent={changeSelection}
+              camera={savedCamera} followId={followId} cameraPositionRef={cameraPositionRef} onCameraChange={changeCamera}
+              onOpenEvidence={openMobileLens}
+              onPinDay={() => frame && onObserverStateChange({ tick: String(frame.tick) })}
+              historical={historical} loading={loading} error={error}
+              conversations={conversations} conversationsLoading={conversationsLoading} conversationsError={conversationsError}
+            />
+          </Suspense>
+        </ErrorBoundary>}
         <div className="civic-city__map-field" hidden={cityView !== "atlas"}>
           <div className="civic-city__atlas-meta">
             <span className={`civic-city__source civic-city__source--${model.coordinateMode}`}>{coordinateCopy(model.coordinateMode)}</span>

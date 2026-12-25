@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiRouting, observatoryWebSocketUrl } from "../hostedRouting.js";
+import { clientLog } from "../logging.js";
 import { announcedCursor, initialCursorState, reduceCursorState } from "./cursorReducer";
 import { shouldInvalidateOnHello } from "./projectionSocketCursor.js";
 
@@ -139,8 +140,16 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
             if (invalidatedCursor !== null) cursor.current = invalidatedCursor;
             queryClient.invalidateQueries({ queryKey: ["world-os"] });
           }
-        } catch {
-          // Malformed transport data is ignored and never enters query state.
+        } catch (reason) {
+          // Malformed transport data never enters query state, but still logs for diagnosis.
+          clientLog(
+            "dashboard.ws.message_failed",
+            {
+              error_type: reason instanceof Error ? reason.name : typeof reason,
+              error: reason instanceof Error ? reason.message : String(reason),
+            },
+            "warn",
+          );
         }
       });
       socket.addEventListener("close", () => {

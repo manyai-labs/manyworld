@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createMemoryRouter, Route, Routes } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { hostedApi, hostedPost } from "../api.js";
@@ -11,6 +11,7 @@ import {
 import { WorldOSApp } from "../app/WorldOSApp";
 import { SeasonBroadcastView } from "../workspaces/SeasonBroadcastView";
 import { AgentConnectionsPanel } from "./AgentConnectionsPanel";
+import { ErrorBoundary, RouteErrorFallback } from "./ErrorBoundary";
 import { Welcome } from "../intro/Welcome";
 import { Badge, Empty, Panel } from "./ui";
 
@@ -48,12 +49,13 @@ function HostedSpectatorLanding({ spectator }) {
             </main>
           </div>
         ),
+        errorElement: <RouteErrorFallback label="Public spectator view" />,
       }],
       { initialEntries: ["/season"] },
     ),
     [spectator.broadcast_path, spectator.dossier_html_path, spectator.world_proxy_prefix, spectator.season_title],
   );
-  return <RouterProvider router={router} />;
+  return <ErrorBoundary label="Public spectator view"><RouterProvider router={router} /></ErrorBoundary>;
 }
 
 function HostedCityWorkspace({ session, run }) {
@@ -69,12 +71,13 @@ function HostedCityWorkspace({ session, run }) {
         element: <Routes>
           <Route path="/runs/:runId/*" element={<WorldOSApp hostedSession={hostedSession} />} />
         </Routes>,
+        errorElement: <RouteErrorFallback label="Hosted city workspace" />,
       }],
       { initialEntries: [`/runs/${runSlug}/world?population=all`] },
     ),
     [hostedSession, runSlug],
   );
-  return <RouterProvider router={router} />;
+  return <ErrorBoundary label="Hosted city workspace" resetKey={run.run_id}><RouterProvider router={router} /></ErrorBoundary>;
 }
 
 function errorMessage(reason) {
@@ -315,6 +318,16 @@ export function HostedShell({ config }) {
   const [broadcast, setBroadcast] = useState(() => window.location.hash === "#broadcast");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const directoryRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      directoryRequestIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     const update = () => setBroadcast(window.location.hash === "#broadcast");
@@ -337,20 +350,29 @@ export function HostedShell({ config }) {
 
   const refreshDirectory = useCallback(async (current = session) => {
     if (!current) return;
+    const requestId = ++directoryRequestIdRef.current;
     setBusy(true); setError("");
     try {
       const runResult = await hostedApi(tenantApiPath("/runs", current.tenant_id));
+      if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
       const safeRuns = (runResult.runs || []).filter(run => run.tenant_id === current.tenant_id && isUuid(run.run_id));
       setRuns(safeRuns);
       if (current.role === "admin") {
         const memberResult = await hostedApi(tenantApiPath("/members", current.tenant_id));
+        if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
         setMembers((memberResult.members || []).filter(member => member.tenant_id === current.tenant_id));
       } else {
         setMembers([]);
       }
     } catch (reason) {
-      setError(errorMessage(reason));
-    } finally { setBusy(false); }
+      if (mountedRef.current && directoryRequestIdRef.current === requestId) {
+        setError(errorMessage(reason));
+      }
+    } finally {
+      if (mountedRef.current && directoryRequestIdRef.current === requestId) {
+        setBusy(false);
+      }
+    }
   }, [session]);
 
   async function authenticated(value) {
@@ -360,21 +382,29 @@ export function HostedShell({ config }) {
   }
 
   async function logout() {
+    directoryRequestIdRef.current += 1;
     setBusy(true); setError("");
     try { await hostedPost("/auth/logout"); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { if (mountedRef.current) setError(errorMessage(reason)); }
     finally {
       syncRouting(null, null);
-      setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);
-      setBusy(false);
+      if (mountedRef.current) {
+        setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);
+        setBusy(false);
+      }
     }
   }
 
   async function created(runId) {
-    await refreshDirectory();
-    const result = await hostedApi(tenantApiPath(`/runs/${runId}`));
-    if (result.tenant_id === session.tenant_id) {
-      syncRouting(session, result);
+    const activeSession = session;
+    if (!activeSession) return;
+    const requestId = directoryRequestIdRef.current + 1;
+    await refreshDirectory(activeSession);
+    if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
+    const result = await hostedApi(tenantApiPath(`/runs/${runId}`, activeSession.tenant_id));
+    if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
+    if (result.tenant_id === activeSession.tenant_id) {
+      syncRouting(activeSession, result);
       setSelectedRun(result); setDirectoryOpen(false);
     }
   }
