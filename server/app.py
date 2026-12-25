@@ -474,7 +474,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return {"turns": turns, "receipts": receipts}
 
     @app.get("/api/commons")
-    async def commons_public_projection(
+    def commons_public_projection(
         kind: str = Query(default="chronological"),
         limit: int = Query(default=50, ge=1, le=100),
     ):
@@ -573,7 +573,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return controller.set_speed(body.delay_s)
 
     @app.get("/api/run/status")
-    async def run_status():
+    def run_status():
         payload = controller.status()
         payload["semantics_version"] = int(world.economy.engine_semantics_version)
         citizenship = getattr(app.state, "citizenship_service", None)
@@ -660,14 +660,15 @@ def create_app(world: World, *, served_ticks: int | None = None,
                                     for result in item["result"]]}
 
     @app.get("/api/participant")
-    async def participant_status():
-        status = controller.participant.status(running=controller.is_running())
+    def participant_status():
+        with store.transaction_lock():
+            status = controller.participant.status(running=controller.is_running())
         if status.get("last_result"):
             status = {**status, "last_result": participant_public_receipt(status["last_result"])}
         return status
 
     @app.get("/api/participant/history")
-    async def participant_history(
+    def participant_history(
         agent_id: int,
         limit: int = Query(default=50, ge=1, le=100),
         before_id: Optional[int] = Query(default=None, ge=1),
@@ -715,14 +716,16 @@ def create_app(world: World, *, served_ticks: int | None = None,
 
     # ── world queries (dashboard panels, PRD R8) ─────────────────────────────
     @app.get("/api/metrics")
-    async def metrics(names: str = Query(
+    def metrics(names: str = Query(
         default="gdp_proxy,gdp_proxy_30d,labor_income,cpi,inflation_30d,cpi_yoy,unemployment,index,policy_rate,money_supply,gini,sentiment",
         max_length=1000,
     )):
-        return metric_series_for_display(store.conn, [name.strip() for name in names.split(',')[:50] if name.strip()])
+        requested = [name.strip() for name in names.split(',')[:50] if name.strip()]
+        with store.transaction_lock():
+            return metric_series_for_display(store.conn, requested)
 
     @app.get("/api/agents")
-    async def agents(
+    def agents(
         limit: Optional[int] = Query(default=None, ge=1, le=200),
         after_id: Optional[int] = Query(default=None, ge=0),
         q: str = Query(default="", max_length=120),
@@ -923,7 +926,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return {key: int(row[key] or 0) for key in row.keys()}
 
     @app.get("/api/agents/{agent_id}")
-    async def agent_detail(agent_id: int):
+    def agent_detail(agent_id: int):
         a = store.query_one("SELECT * FROM agents WHERE id=?", (agent_id,))
         if not a:
             return JSONResponse({"error": "not found"}, status_code=404)
@@ -1026,7 +1029,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
                 "external_activity": external_activity(connection_ids.get(agent_id))}
 
     @app.get("/api/agents/{agent_id}/outputs")
-    async def agent_outputs(
+    def agent_outputs(
         agent_id: int,
         kind: Literal["model", "action"] = "model",
         limit: int = Query(default=20, ge=1, le=100),
@@ -1037,7 +1040,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return agent_output_page(agent_id, kind, limit, before_id)
 
     @app.get("/api/banks")
-    async def banks():
+    def banks():
         out = []
         for b in store.query("SELECT * FROM banks"):
             bid = int(b["id"])
@@ -1052,7 +1055,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return out
 
     @app.get("/api/firms")
-    async def firms():
+    def firms():
         rows = store.query("SELECT * FROM firms ORDER BY id")
         out = []
         for f in rows:
@@ -1071,7 +1074,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return out
 
     @app.get("/api/news")
-    async def news(limit: int = Query(default=30, ge=1, le=200)):
+    def news(limit: int = Query(default=30, ge=1, le=200)):
         rows = store.query("SELECT * FROM news_articles ORDER BY id DESC LIMIT ?", (limit,))
         meta = store.get_meta()
         enforcement_tick = (
@@ -1085,7 +1088,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         ]
 
     @app.get("/api/conversations")
-    async def conversations(
+    def conversations(
         limit: int = Query(default=20, ge=1, le=200),
         q: Optional[str] = Query(default=None, max_length=200),
         agent_id: Optional[int] = Query(default=None, ge=1),
@@ -1146,7 +1149,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return out
 
     @app.get("/api/events")
-    async def events(
+    def events(
         limit: int = Query(default=80, ge=1, le=500),
         min_importance: float = Query(default=0.0, ge=0.0, le=1.0),
     ):
@@ -1174,12 +1177,12 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return out
 
     @app.get("/api/trades")
-    async def trades(limit: int = Query(default=50, ge=1, le=500)):
+    def trades(limit: int = Query(default=50, ge=1, le=500)):
         rows = store.query("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]
 
     @app.get("/api/cost")
-    async def cost():
+    def cost():
         by_provider = [dict(r) for r in store.query(
             "SELECT provider, COUNT(*) AS calls, SUM(in_tokens) AS in_tokens, "
             "SUM(out_tokens) AS out_tokens, SUM(cost_usd) AS cost_usd "
@@ -1204,7 +1207,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
                 "by_purpose": by_purpose, "by_agent": by_agent}
 
     @app.get("/api/llm/runtime")
-    async def llm_runtime():
+    def llm_runtime():
         from server.projections.envelope import lineage as runtime_lineage
         context = runtime_lineage(store)
         return JSONResponse({**world.gateway.runtime_status(), "context": {
@@ -1219,7 +1222,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
         return answer
 
     @app.get("/api/oracle/predictions")
-    async def oracle_predictions():
+    def oracle_predictions():
         rows = store.query("SELECT * FROM predictions ORDER BY id DESC")
         preds = []
         for r in rows:
@@ -1242,11 +1245,16 @@ def create_app(world: World, *, served_ticks: int | None = None,
             # Pooled calibration opens and scans every run database. Keep that
             # read-only filesystem/SQLite work off the serving event loop.
             return await asyncio.to_thread(aggregate_calibration)
-        return run_calibration(store)
+
+        def _locked_run_calibration():
+            with store.transaction_lock():
+                return run_calibration(store)
+
+        return await asyncio.to_thread(_locked_run_calibration)
 
     # ── government / health / VC status strip (P1 R12/R13/R17) ─────────────
     @app.get("/api/institutions")
-    async def institutions():
+    def institutions():
         e = world.economy
         gov = {"enabled": e.gov.enabled}
         if e.gov.enabled:
@@ -1283,27 +1291,27 @@ def create_app(world: World, *, served_ticks: int | None = None,
         app.state.replay_reader = reader
 
         @app.get("/api/replay/runs")
-        async def replay_runs():
+        def replay_runs():
             return reader.list_runs()
 
         @app.get("/api/replay/{run_id}/summary")
-        async def replay_summary(run_id: str):
+        def replay_summary(run_id: str):
             s = reader.summary(run_id)
             return s if s else JSONResponse({"error": "run not found"}, status_code=404)
 
         @app.get("/api/replay/{run_id}/metrics")
-        async def replay_metrics(run_id: str, names: Optional[str] = None):
+        def replay_metrics(run_id: str, names: Optional[str] = None):
             m = reader.metrics(run_id, names)
             return m if m is not None else JSONResponse({"error": "run not found"}, status_code=404)
 
         @app.get("/api/replay/{run_id}/tick/{tick}")
-        async def replay_tick(run_id: str, tick: int):
+        def replay_tick(run_id: str, tick: int):
             v = reader.tick_view(run_id, tick)
             return v if v else JSONResponse({"error": "run not found"}, status_code=404)
 
     # ── shocks (PRD R9) ──────────────────────────────────────────────────────
     @app.get("/api/shocks")
-    async def list_shocks():
+    def list_shocks():
         return {"library": {"kinds": SHOCK_KINDS, "trigger_types": TRIGGER_TYPES},
                 "scheduled": [dict(r) for r in store.query("SELECT * FROM shocks ORDER BY id")]}
 
@@ -1428,7 +1436,7 @@ def create_app(world: World, *, served_ticks: int | None = None,
             @app.get("/runs/{run_id}/{workspace_path:path}", include_in_schema=False)
             @app.get("/commons", include_in_schema=False)
             @app.get("/commons/{workspace_path:path}", include_in_schema=False)
-            async def index(
+            def index(
                 request: Request,
                 run_id: Optional[str] = None,
                 workspace_path: Optional[str] = None,

@@ -195,7 +195,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             raise HTTPException(status_code=403, detail="valid CSRF token required")
 
     @router.get("/mode")
-    async def local_mode():
+    def local_mode():
         hosted = bool(controller.hosted_safe)
         citizenship = getattr(app.state, "citizenship_service", None)
         navigation = None
@@ -213,7 +213,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         }
 
     @router.get("/snapshot")
-    async def world_snapshot(
+    def world_snapshot(
         tick: str = Query("live"), fork_id: str | None = None,
         domains: str = Query("summary,alerts,communications,events"),
         agent_id: int | None = Query(default=None, gt=0),
@@ -227,7 +227,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "world.snapshot", data, as_of_tick=as_of_tick)
 
     @router.get("/events")
-    async def event_projection(
+    def event_projection(
         tick: str = Query("live"), fork_id: str | None = None,
         after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
         filters: str = Query(""), agent_id: int | None = Query(default=None, gt=0),
@@ -243,7 +243,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return build_envelope(store, principal, "events.page", data, as_of_tick=as_of_tick)
 
     @router.get("/city/activity")
-    async def city_activity(
+    def city_activity(
         tick: str = Query("live"), fork_id: str | None = None,
         offset: int = Query(0, ge=0), limit: int = Query(40, ge=1, le=200),
         actor_id: int | None = Query(default=None, gt=0),
@@ -260,7 +260,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
                               as_of_tick=as_of_tick)
 
     @router.get("/city/news")
-    async def city_news(
+    def city_news(
         tick: str = Query("live"), fork_id: str | None = None,
         limit: int = Query(30, ge=1, le=100), before_id: int | None = Query(None, ge=1),
     ):
@@ -270,7 +270,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return build_envelope(store, principal, "city.news", data, as_of_tick=as_of_tick)
 
     @router.get("/search")
-    async def search_projection(
+    def search_projection(
         q: str = Query(),
         tick: str = Query("live"), fork_id: str | None = None,
         kinds: str = Query(",".join(SEARCH_KINDS)),
@@ -299,7 +299,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "search.results", data, as_of_tick=as_of_tick)
 
     @router.get("/communications/summary")
-    async def communication_summary(
+    def communication_summary(
         tick: str = Query("live"), fork_id: str | None = None,
     ):
         as_of_tick = projection_tick(tick, fork_id)
@@ -318,7 +318,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
     unsealing_cache_lock = RLock()
 
     @router.get("/communications/unsealing")
-    async def communication_unsealing(
+    def communication_unsealing(
         tick: str = Query("live"), fork_id: str | None = None,
         limit: int = Query(50, ge=1, le=100),
         before_id: int | None = Query(default=None, ge=1),
@@ -485,7 +485,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return result
 
     @router.get("/communications/threads")
-    async def communication_threads(
+    def communication_threads(
         tick: str = Query("live"), fork_id: str | None = None,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
@@ -504,7 +504,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "communications.threads", data, as_of_tick=as_of_tick)
 
     @router.get("/communications/messages/{message_id}")
-    async def communication_message(
+    def communication_message(
         message_id: int, tick: str = Query("live"), fork_id: str | None = None,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
@@ -523,7 +523,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "communications.message", data, as_of_tick=as_of_tick)
 
     @router.get("/causal/{kind}/{object_id}")
-    async def causal_projection_v1(
+    def causal_projection_v1(
         kind: str, object_id: int, tick: str = Query("live"),
         fork_id: str | None = None, depth: int = Query(3, ge=0, le=6),
         relations: str = Query(""), authority: str = Query(""),
@@ -547,7 +547,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "causal.neighborhood", data, as_of_tick=as_of_tick)
 
     @router.get("/backfill")
-    async def projection_backfill(
+    def projection_backfill(
         after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500),
         fork_id: str | None = None, agent_id: int | None = Query(default=None, gt=0),
     ):
@@ -558,7 +558,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "projection.backfill", data, as_of_tick=as_of_tick)
 
     @router.get("/entities/{kind}/{object_id}")
-    async def entity_projection(
+    def entity_projection(
         kind: str, object_id: int, tick: str = Query("live"),
         fork_id: str | None = None,
     ):
@@ -626,7 +626,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick=as_of_tick)
 
     @router.get("/world-map")
-    async def world_map_projection(
+    def world_map_projection(
         tick: str = Query("live"), fork_id: str | None = None,
         layers: str = Query(
             "regions,agents,organizations,banks,places,presence,construction_projects"),
@@ -811,7 +811,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick=as_of_tick)
 
     @router.get("/workspaces/world")
-    async def world_workspace(tick: str = Query("live"), fork_id: str | None = None):
+    def world_workspace(tick: str = Query("live"), fork_id: str | None = None):
         as_of_tick = projection_tick(tick, fork_id)
         return workspace_envelope(
             "world", build_world_workspace(store, as_of_tick=as_of_tick), as_of_tick)
@@ -825,7 +825,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return list(gateway.active_agent_status())
 
     @router.get("/workspaces/living-agents")
-    async def living_agents_workspace(
+    def living_agents_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
         agent_id: int | None = Query(default=None, gt=0),
         project_kind: str = Query("all"), status: str = Query("all"),
@@ -848,7 +848,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return workspace_envelope("living_agents", data, as_of_tick)
 
     @router.get("/agents/{agent_id}/journey")
-    async def agent_journey(
+    def agent_journey(
         agent_id: int, tick: str = Query("live"),
         fork_id: str | None = None, after: int = Query(0, ge=0),
         limit: int = Query(100, ge=1, le=200),
@@ -872,7 +872,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return workspace_envelope("agent_journey", data, as_of_tick)
 
     @router.get("/construction-projects")
-    async def construction_projects(
+    def construction_projects(
         tick: str = Query("live"), fork_id: str | None = None,
         project_kind: str = Query("all"), status: str = Query("all"),
         after: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200),
@@ -890,7 +890,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return workspace_envelope("construction_projects", data, as_of_tick)
 
     @router.get("/construction-projects/{project_id}")
-    async def construction_project_detail(
+    def construction_project_detail(
         project_id: str, tick: str = Query("live"),
         fork_id: str | None = None,
     ):
@@ -905,7 +905,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             "construction_project_detail", data, as_of_tick)
 
     @router.get("/workspaces/commons")
-    async def commons_workspace(
+    def commons_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
         kind: str = Query("chronological"), limit: int = Query(50, ge=1, le=100),
     ):
@@ -919,7 +919,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return workspace_envelope("commons", data, as_of_tick)
 
     @router.get("/workspaces/organizations")
-    async def organizations_workspace(
+    def organizations_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
     ):
         as_of_tick = projection_tick(tick, fork_id)
@@ -928,13 +928,13 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick)
 
     @router.get("/workspaces/markets")
-    async def markets_workspace(tick: str = Query("live"), fork_id: str | None = None):
+    def markets_workspace(tick: str = Query("live"), fork_id: str | None = None):
         as_of_tick = projection_tick(tick, fork_id)
         return workspace_envelope(
             "markets", build_markets_workspace(store, as_of_tick=as_of_tick), as_of_tick)
 
     @router.get("/workspaces/price-lab")
-    async def price_lab_workspace(
+    def price_lab_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
         firm_id: int | None = Query(default=None, gt=0),
         window: int = Query(default=30, ge=1, le=90),
@@ -949,7 +949,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return workspace_envelope("price_lab", data, as_of_tick)
 
     @router.get("/workspaces/politics-law")
-    async def politics_law_workspace(
+    def politics_law_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
     ):
         as_of_tick = projection_tick(tick, fork_id)
@@ -958,7 +958,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick)
 
     @router.get("/workspaces/experiments")
-    async def experiments_workspace(
+    def experiments_workspace(
         tick: str = Query("live"), fork_id: str | None = None,
     ):
         as_of_tick = projection_tick(tick, fork_id)
@@ -967,7 +967,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick)
 
     @router.get("/city/conversations")
-    async def city_conversations(
+    def city_conversations(
         tick: str = Query("live"), fork_id: str | None = None,
         limit: int = Query(60, ge=1, le=200),
         before_id: int | None = Query(None, ge=1),
@@ -980,7 +980,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             as_of_tick=as_of_tick,
         )
     @router.get("/urban-development")
-    async def urban_development(tick: str = Query("live"), fork_id: str | None = None):
+    def urban_development(tick: str = Query("live"), fork_id: str | None = None):
         as_of_tick = projection_tick(tick, fork_id)
         principal, _ = projection_principal()
         return build_envelope(store, principal, "urban.development",
@@ -988,7 +988,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
 
 
     @router.get("/civic/summary")
-    async def civic_summary(
+    def civic_summary(
         tick: str = Query("live"), fork_id: str | None = None,
     ):
         as_of_tick = projection_tick(tick, fork_id)
@@ -1002,7 +1002,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         )
 
     @router.get("/civic/cases")
-    async def civic_cases(
+    def civic_cases(
         tick: str = Query("live"), fork_id: str | None = None,
         agent_id: int | None = Query(default=None, gt=0),
     ):
@@ -1014,7 +1014,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "civic.cases", data, as_of_tick=as_of_tick)
 
     @router.get("/agents/{agent_id}/attention")
-    async def agent_attention(
+    def agent_attention(
         agent_id: int,
         viewer_agent_id: int = Query(gt=0),
         tick: str = Query("live"),
@@ -1033,11 +1033,11 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             store, principal, "agent.attention", data, as_of_tick=as_of_tick)
 
     @router.get("/operator/session")
-    async def operator_session(x_operator_id: str = Header("local-operator")):
+    def operator_session(x_operator_id: str = Header("local-operator")):
         return {"owner_id": x_operator_id, "csrf_token": csrf_token}
 
     @router.get("/operator/investigations")
-    async def investigations(x_operator_id: str = Header("local-operator")):
+    def investigations(x_operator_id: str = Header("local-operator")):
         return {"items": operator_workspace.list_investigations(
             owner_id=x_operator_id, run_id=lineage(store)["run_id"])}
 
@@ -1054,7 +1054,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             query=body.query, layout=body.layout)
 
     @router.get("/operator/investigations/{investigation_id}")
-    async def investigation_detail(
+    def investigation_detail(
         investigation_id: str, x_operator_id: str = Header("local-operator"),
     ):
         try:
@@ -1110,7 +1110,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
             raise HTTPException(status_code=404, detail="investigation not found") from exc
 
     @router.get("/operator/investigations/{investigation_id}/export")
-    async def export_investigation(
+    def export_investigation(
         investigation_id: str, x_operator_id: str = Header("local-operator"),
     ):
         try:
@@ -1121,7 +1121,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return {"json": payload, "markdown": markdown}
 
     @router.get("/map")
-    async def economic_map():
+    def economic_map():
         regions = world.economy.regions.region_state()
         hidden_homes = hidden_home_place_ids(store, store.tick)
         core_agents = [dict(row) for row in store.query(
@@ -1173,7 +1173,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         }
 
     @router.get("/network")
-    async def interaction_network(limit: int = Query(150, ge=1, le=500)):
+    def interaction_network(limit: int = Query(150, ge=1, le=500)):
         nodes = [dict(row) for row in store.query(
             "SELECT id,name,role,occupation,region_id,population_tier FROM agents "
             "WHERE alive=1 AND population_tier='core' ORDER BY id")]
@@ -1188,28 +1188,41 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return {"nodes": nodes, "edges": edges}
 
     @router.get("/legal")
-    async def legal_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
-        matters = store.query(
-            "SELECT m.*,c.ruleset_key FROM legal_matters m "
-            "LEFT JOIN contracts c ON c.id=m.contract_id "
-            "WHERE m.id>? ORDER BY m.id LIMIT ?", (after_id, limit))
-        page = _page(matters, limit)
-        for item in page["items"]:
-            item["requested_remedy"] = load_json(item.pop("requested_remedy_json", None), {})
-            item["settlement"] = load_json(item.pop("settlement_json", None), None)
-            relief = monetary_relief_as_of(store, item["id"], int(store.tick))
-            if relief is not None:
-                item["monetary_relief"] = relief
-        page["contracts"] = [dict(row) for row in store.query(
-            "SELECT id,contract_type,title,status,ruleset_key,jurisdiction,offered_tick,executed_tick FROM contracts "
-            "ORDER BY id DESC LIMIT 100")]
-        page["obligations"] = [dict(row) for row in store.query(
-            "SELECT * FROM obligations WHERE status NOT IN ('performed','expired') ORDER BY due_tick,id LIMIT 100")]
+    def legal_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+        with store.transaction_lock():
+            as_of_tick = int(store.committed_tick)
+            matters = store.query(
+                "SELECT m.*,c.ruleset_key FROM legal_matters m "
+                "LEFT JOIN contracts c ON c.id=m.contract_id "
+                "WHERE m.id>? ORDER BY m.id LIMIT ?", (after_id, limit))
+            page = _page(matters, limit)
+            for item in page["items"]:
+                item["requested_remedy"] = load_json(item.pop("requested_remedy_json", None), {})
+                item["settlement"] = load_json(item.pop("settlement_json", None), None)
+                item["metadata"] = load_json(item.pop("metadata_json", None), {})
+                relief = monetary_relief_as_of(store, item["id"], as_of_tick)
+                if relief is not None:
+                    item["monetary_relief"] = relief
+                    if relief.get("visibility") == "withheld":
+                        item["requested_remedy"] = None
+                        item["settlement"] = None
+                        item["metadata"] = {}
+                        item["contract_id"] = None
+                        item["ruleset_key"] = None
+                        item["claim_type"] = None
+                        item["claimant_id"] = None
+                        item["respondent_id"] = None
+                        item["counsel_agent_id"] = None
+            page["contracts"] = [dict(row) for row in store.query(
+                "SELECT id,contract_type,title,status,ruleset_key,jurisdiction,offered_tick,executed_tick FROM contracts "
+                "ORDER BY id DESC LIMIT 100")]
+            page["obligations"] = [dict(row) for row in store.query(
+                "SELECT * FROM obligations WHERE status NOT IN ('performed','expired') ORDER BY due_tick,id LIMIT 100")]
         page["enabled"] = bool(world.economy.legal.enabled)
         return page
 
     @router.get("/politics")
-    async def political_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+    def political_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
         from server.projections.workspaces import filter_public_bill_metadata
 
         state = world.economy.politics.state()
@@ -1234,7 +1247,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return state
 
     @router.get("/constitutional/revisions")
-    async def constitutional_revisions_projection(
+    def constitutional_revisions_projection(
         tick: str = Query("live"),
         fork_id: str | None = None,
     ):
@@ -1275,7 +1288,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         )
 
     @router.get("/information")
-    async def information_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+    def information_projection(after_id: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
         items = store.query(
             "SELECT i.*,a.name AS author_name FROM information_items i LEFT JOIN agents a ON a.id=i.author_agent_id "
             "WHERE i.id>? ORDER BY i.id LIMIT ?", (after_id, limit))
@@ -1286,7 +1299,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         return page
 
     @router.get("/startups")
-    async def startup_projection():
+    def startup_projection():
         return {
             "term_sheets": [dict(row) for row in store.query("SELECT * FROM term_sheets ORDER BY id DESC LIMIT 100")],
             "funding_rounds": [dict(row) for row in store.query("SELECT * FROM funding_rounds ORDER BY id DESC LIMIT 100")],
@@ -1296,7 +1309,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         }
 
     @router.get("/markets")
-    async def market_projection():
+    def market_projection():
         return {
             "orders": [dict(row) for row in store.query("SELECT * FROM orders ORDER BY id DESC LIMIT 100")],
             "trades": [dict(row) for row in store.query("SELECT * FROM trades ORDER BY id DESC LIMIT 100")],
@@ -1307,7 +1320,7 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
         }
 
     @router.get("/datasets")
-    async def dataset_provenance():
+    def dataset_provenance():
         manifests = [dict(row) for row in store.query(
             "SELECT * FROM dataset_manifests ORDER BY dataset_key")]
         for item in manifests:
@@ -1352,37 +1365,53 @@ def install_v2_routes(app, world, controller, *, operator_workspace=None) -> Non
                                     if calibration else None)}
 
     @router.get("/causal/{event_id}")
-    async def causal_trace(event_id: int):
+    def causal_trace(event_id: int):
         from .projections.decisions import VISIBLE_FIRM_FINANCE_EVENT
         with store.transaction_lock():
+            committed = store.committed_tick
             source = store.query_one(
                 f"SELECT * FROM events WHERE id=? AND {VISIBLE_FIRM_FINANCE_EVENT}",
-                (event_id, store.committed_tick))
-        if not source:
-            raise HTTPException(status_code=404, detail="event not found")
-        claims = []
-        for row in store.query("SELECT * FROM claims ORDER BY id"):
-            refs = load_json(row["source_event_ids_json"], [])
-            if event_id in refs:
-                claims.append(dict(row))
-        claim_ids = [int(row["id"]) for row in claims]
-        exposures = []
-        if claim_ids:
-            marks = ",".join("?" for _ in claim_ids)
-            exposures = [dict(row) for row in store.query(
-                f"SELECT e.* FROM information_exposures e JOIN information_items i ON i.id=e.item_id "
-                f"WHERE i.claim_id IN ({marks}) ORDER BY e.id", tuple(claim_ids))]
-        proposals = []
-        for row in store.query("SELECT * FROM action_proposals ORDER BY id"):
-            if event_id in load_json(row["evidence_event_ids_json"], []):
+                (event_id, committed))
+            if not source:
+                raise HTTPException(status_code=404, detail="event not found")
+            claims = [
+                dict(row)
+                for row in store.query(
+                    "SELECT * FROM claims "
+                    "WHERE CASE WHEN json_valid(source_event_ids_json) "
+                    "  AND json_type(source_event_ids_json)='array' "
+                    "  THEN EXISTS (SELECT 1 FROM json_each(source_event_ids_json) "
+                    "               WHERE type='integer' AND value=?) "
+                    "  ELSE 0 END "
+                    "ORDER BY id",
+                    (int(event_id),),
+                )
+            ]
+            claim_ids = [int(row["id"]) for row in claims]
+            exposures = []
+            if claim_ids:
+                marks = ",".join("?" for _ in claim_ids)
+                exposures = [dict(row) for row in store.query(
+                    f"SELECT e.* FROM information_exposures e JOIN information_items i ON i.id=e.item_id "
+                    f"WHERE i.claim_id IN ({marks}) ORDER BY e.id", tuple(claim_ids))]
+            proposals = []
+            for row in store.query(
+                "SELECT * FROM action_proposals "
+                "WHERE CASE WHEN json_valid(evidence_event_ids_json) "
+                "  AND json_type(evidence_event_ids_json)='array' "
+                "  THEN EXISTS (SELECT 1 FROM json_each(evidence_event_ids_json) "
+                "               WHERE type='integer' AND value=?) "
+                "  ELSE 0 END "
+                "ORDER BY id",
+                (int(event_id),),
+            ):
                 item = dict(row)
                 item.pop("payload_json", None)
                 proposals.append(item)
-        with store.transaction_lock():
             outcomes = [dict(row) for row in store.query(
                 "SELECT id,tick,phase,kind,subject_type,subject_id,importance,payload_json FROM events "
                 f"WHERE id>? AND tick<=? AND {VISIBLE_FIRM_FINANCE_EVENT} ORDER BY id LIMIT 100",
-                (event_id, int(source["tick"]) + 30, store.committed_tick))]
+                (event_id, int(source["tick"]) + 30, committed))]
         source_item = dict(source)
         source_payload = load_json(source["payload_json"], {})
         from .projections.education import (PRIVATE_EVENT_TYPES, PRIVATE_ACTION_TYPES,

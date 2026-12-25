@@ -265,7 +265,8 @@ def public_communication_summary(
         "WHERE m.visibility<>'public' AND m.created_tick<=? "
         "AND m.deliver_at_tick<=? AND m.created_tick<=? "
         "AND EXISTS(SELECT 1 FROM comm_audiences a "
-        "WHERE a.message_id=m.id AND a.resolution_status<>'queued' AND a.resolved_tick<=?)",
+        "WHERE a.message_id=m.id AND a.resolution_status IN ('delivered','partial','published') "
+        "AND a.resolved_tick<=?)",
         (tick, tick, cutoff, tick),
     )
     unsealed_total = int(unsealed_row["unsealed_total"] or 0) if unsealed_row else 0
@@ -277,7 +278,8 @@ def public_communication_summary(
         "WHERE m.visibility<>'public' AND m.created_tick<=? "
         "AND NOT (m.deliver_at_tick<=? AND m.created_tick<=? "
         "AND EXISTS(SELECT 1 FROM comm_audiences a "
-        "WHERE a.message_id=m.id AND a.resolution_status<>'queued' AND a.resolved_tick<=?))",
+        "WHERE a.message_id=m.id AND a.resolution_status IN ('delivered','partial','published') "
+        "AND a.resolved_tick<=?))",
         (lag, lag, tick, tick, cutoff, tick),
         default=None,
     )

@@ -1650,7 +1650,7 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
         return Principal(f"operator:{owner_id}", operator_truth=True), audit
 
     @router.get("/overview")
-    async def civilization_overview(
+    def civilization_overview(
         truth: bool = Query(default=False),
         x_operator_id: str = Header(default="local-operator"),
     ):
@@ -1662,7 +1662,7 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
         )
 
     @router.get("/citizen/{agent_id}")
-    async def civilization_citizen_biography(
+    def civilization_citizen_biography(
         agent_id: int,
         truth: bool = Query(default=False),
         x_operator_id: str = Header(default="local-operator"),
@@ -1675,7 +1675,7 @@ def install_living_civ_routes(app, world, *, hosted_safe: bool = False) -> None:
         )
 
     @router.get("/pulse")
-    async def civilization_pulse(
+    def civilization_pulse(
         truth: bool = Query(default=False),
         x_operator_id: str = Header(default="local-operator"),
     ):
@@ -1859,7 +1859,7 @@ def install_hosted_living_civ_routes(app, world) -> None:
         )
 
     @router.get("/overview")
-    async def hosted_civilization_overview(request: Request):
+    def hosted_civilization_overview(request: Request):
         comm_principal = _ordinary_comm_principal(request)
         raw = build_civilization_overview(
             world, principal=comm_principal, truth_audit=None
@@ -1885,7 +1885,7 @@ def install_hosted_living_civ_routes(app, world) -> None:
         )
 
     @router.get("/pulse")
-    async def hosted_civilization_pulse(request: Request):
+    def hosted_civilization_pulse(request: Request):
         comm_principal = _ordinary_comm_principal(request)
         raw = build_civilization_pulse(
             world, principal=comm_principal, truth_audit=None
@@ -1893,7 +1893,7 @@ def install_hosted_living_civ_routes(app, world) -> None:
         return _sanitize_hosted_pulse(raw)
 
     @router.get("/citizen/{agent_id}")
-    async def hosted_civilization_citizen_biography(agent_id: int, request: Request):
+    def hosted_civilization_citizen_biography(agent_id: int, request: Request):
         comm_principal = _ordinary_comm_principal(request)
         allowed_event_kinds = public_reportable_event_kinds(
             semantics_version=int(world.economy.engine_semantics_version),

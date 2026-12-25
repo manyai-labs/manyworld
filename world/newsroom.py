@@ -209,7 +209,6 @@ class Newsroom:
         ])
 
     async def publish(self, tick: int) -> list[dict]:
-        desks = None
         events = self._salient_events(tick)
         if not events and self.daily_news_required:
             events = self._daily_events(tick)
@@ -234,32 +233,18 @@ class Newsroom:
         # Drafts and the pending article batch are ephemeral. Replay therefore
         # admits the complete newsroom phase atomically: a later desk failure
         # must retry every source row used to rebuild the same pending batch.
+        from agents.selection_services import SelectionService
+
         with self.gw.replay_admission(f"newsroom_publish_{tick}"):
             pending = []
+            selector = SelectionService(self.gw, self.config)
             for outlet in self.outlets:
                 if self.store.query_one(
                         "SELECT id FROM news_articles WHERE tick=? AND outlet_id=?",
                         (tick, outlet["id"])):
                     continue
-                if desks is not None:
-                    missing = [role for role in ('reporter', 'editor') if desks[int(outlet['id'])][role] is None]
-                    if missing:
-                        payload = {'outlet_id': int(outlet['id']), 'missing_roles': missing,
-                                   'result': 'publication_paused' if 'editor' in missing else 'editor_direct'}
-                        prior = self.store.query_one(
-                            "SELECT payload_json FROM events WHERE tick=? AND kind='newsroom_desk_unavailable' "
-                            "AND subject_type='outlet' AND subject_id=? ORDER BY id LIMIT 1", (tick, outlet['id']))
-                        if prior is None:
-                            self.store.log_event(tick, 'newsroom_desk_unavailable', payload, phase='NEWSROOM',
-                                                 subject_type='outlet', subject_id=int(outlet['id']), importance=1.0)
-                        elif json.loads(prior['payload_json']) != payload:
-                            raise ValueError('newsroom desk availability changed within a recorded phase')
-                    if desks[int(outlet['id'])]['editor'] is None:
-                        continue
                 # Two-stage desk (TECH-SPEC §10): the reporter drafts 2–4
                 # candidate stories; the editor selects and frames per slant.
-                from agents.selection_services import SelectionService
-                selector = SelectionService(self.gw, self.config)
                 selected_events = events
                 if selector.enabled("newsroom", tick):
                     editor = self._desk_agent("editor", outlet["id"], tick=tick)
@@ -692,6 +677,10 @@ class Conversations:
         self._base_pool: list[tuple[float, int, int]] = []
         self._base_pool_raw: list[tuple[float, bool]] = []
         self._base_pool_adj: dict[int, list[int]] = {}
+        self._participation_counts: dict[int, int] = {}
+        self._participation_max_conv_id: int = 0
+        self._participation_conv_count: int = 0
+        self._participation_rollback_gen: int = -1
         self.reload_history()
 
     def reload_history(self) -> None:
@@ -701,6 +690,10 @@ class Conversations:
         self._recent_by_topic.clear()
         self._used_line_keys.clear()
         self._prior_index_cache.clear()
+        self._participation_counts.clear()
+        self._participation_max_conv_id = 0
+        self._participation_conv_count = 0
+        self._participation_rollback_gen = -1
         for row in self.store.query(
                 "SELECT m.agent_id, m.text, c.topic FROM messages m "
                 "JOIN conversations c ON c.id=m.conv_id ORDER BY m.id"):
@@ -763,11 +756,46 @@ class Conversations:
         weighted = []
         participation: dict[int, int] = {}
         if self.coverage_first:
-            for (raw_pids,) in self.store.query_tuples(
-                    "SELECT participant_ids FROM conversations ORDER BY id"):
-                for agent_id in load_json(raw_pids, []):
-                    aid = int(agent_id)
-                    participation[aid] = participation.get(aid, 0) + 1
+            rb_gen = int(getattr(self.store, "_rollback_generation", 0))
+            stats_row = self.store.query_tuples(
+                "SELECT COALESCE(MAX(id), 0), COUNT(*) FROM conversations"
+            )
+            cur_max_id = int(stats_row[0][0]) if stats_row else 0
+            cur_count = int(stats_row[0][1]) if stats_row else 0
+            if (
+                rb_gen != self._participation_rollback_gen
+                or cur_max_id < self._participation_max_conv_id
+                or cur_count < self._participation_conv_count
+            ):
+                self._participation_counts.clear()
+                self._participation_max_conv_id = 0
+                self._participation_conv_count = 0
+                self._participation_rollback_gen = rb_gen
+            if cur_max_id > self._participation_max_conv_id:
+                added = 0
+                for conv_id, raw_pids in self.store.query_tuples(
+                    "SELECT id, participant_ids FROM conversations WHERE id>? ORDER BY id",
+                    (self._participation_max_conv_id,),
+                ):
+                    for agent_id in load_json(raw_pids, []):
+                        aid = int(agent_id)
+                        self._participation_counts[aid] = self._participation_counts.get(aid, 0) + 1
+                    self._participation_max_conv_id = int(conv_id)
+                    added += 1
+                self._participation_conv_count += added
+            if cur_count != self._participation_conv_count:
+                self._participation_counts.clear()
+                self._participation_max_conv_id = 0
+                self._participation_conv_count = 0
+                for conv_id, raw_pids in self.store.query_tuples(
+                    "SELECT id, participant_ids FROM conversations ORDER BY id"
+                ):
+                    for agent_id in load_json(raw_pids, []):
+                        aid = int(agent_id)
+                        self._participation_counts[aid] = self._participation_counts.get(aid, 0) + 1
+                    self._participation_max_conv_id = int(conv_id)
+                    self._participation_conv_count += 1
+            participation = self._participation_counts
         keyed = self.e.engine_semantics_version >= 16
         retiree_mult = (
             max(1.0, float(self.config.get("conversations", {}).get("retiree_pair_weight", 1.75)))
