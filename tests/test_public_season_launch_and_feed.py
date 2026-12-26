@@ -372,6 +372,21 @@ def _seed_world_with_feed_data(tmp_path: Path):
     store.execute(
         "INSERT INTO external_action_submissions "
         "(id, connection_id, actor_id, turn_id, target_tick, observed_projection_hash, idempotency_key, action_json, rationale_summary, status, validator_results_json, result_json, event_ids_json, created_at) "
+        "VALUES (?, ?, ?, ?, 1, ?, 'idem-single', ?, ?, 'executed', '[]', '[]', '[2]', ?)",
+        (
+            str(uuid4()),
+            ext_conn_id,
+            a1,
+            turn_id,
+            "b" * 64,
+            '{"type":"build_corridor","city_name":"Foundersburg"}',
+            "SECRET_SINGLE_ACTION_RATIONALE",
+            NOW.isoformat(),
+        ),
+    )
+    store.execute(
+        "INSERT INTO external_action_submissions "
+        "(id, connection_id, actor_id, turn_id, target_tick, observed_projection_hash, idempotency_key, action_json, rationale_summary, status, validator_results_json, result_json, event_ids_json, created_at) "
         "VALUES (?, ?, ?, ?, 2, ?, 'idem-2', ?, ?, 'rejected', '[]', '[]', '[]', ?)",
         (
             str(uuid4()),
@@ -556,8 +571,10 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         assert len(post_item["replies"]) == 1
         thread_item = next(item for item in feed["items"] if item["id"] == "thread:77")
         assert len(thread_item["turns"]) == 2
-        action_item = next(item for item in feed["items"] if item["kind"] == "action")
-        assert [a["type"] for a in action_item["actions"]] == ["lobby"]
+        action_items = [item for item in feed["items"] if item["kind"] == "action"]
+        action_types = {a["type"] for item in action_items for a in item["actions"]}
+        assert action_types == {"lobby", "build_corridor"}
+        assert "SECRET_SINGLE_ACTION_RATIONALE" not in feed_body
 
         assert client.get("/api/v2/public/season/world/v2/season/feed?truth=true").status_code == 403
         assert client.get("/api/v2/public/season/world/v2/season/feed?agent_id=1").status_code == 403
@@ -570,7 +587,7 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         assert prof["profile"]["is_external"] is True
         assert prof["profile"]["stats"]["posts"] == 1
         assert prof["profile"]["stats"]["threads"] >= 1
-        assert prof["profile"]["stats"]["actions"] == 1
+        assert prof["profile"]["stats"]["actions"] == 2
         assert "SECRET_PRIVATE_CHAIN_OF_THOUGHT_DO_NOT_LEAK" not in prof_res.text
         assert "SECRET_MEMBERS_ONLY_POST_MUST_NOT_APPEAR" not in prof_res.text
         assert "REJECTED_UNPUBLISHED_DRAFT" not in prof_res.text

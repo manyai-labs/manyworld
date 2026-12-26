@@ -82,6 +82,7 @@ from hosted.web_helpers import (
 )
 from server.request_limits import (
     AuthRegisterLimitMiddleware,
+    AuthSignupLimitMiddleware,
     ExternalProtocolLimitMiddleware,
     LoginRateLimitMiddleware,
     OAuthRegistrationLimitMiddleware,
@@ -236,6 +237,11 @@ def create_hosted_app(
         AuthRegisterLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,
     )
+    if spectator_public_signup_enabled:
+        app.add_middleware(
+            AuthSignupLimitMiddleware,
+            trusted_proxies=trusted_proxy_networks,
+        )
     app.add_middleware(
         LoginRateLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,

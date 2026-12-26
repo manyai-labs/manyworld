@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { PublicFeedCard } from "./PublicCityFeed";
 import {
   agentInitials,
@@ -56,6 +56,7 @@ export function PublicAgentProfile({
   const query = useQuery<PublicEnvelope<PublicAgentProfilePayload>>({
     queryKey: ["public-spectator", "agent-profile", url],
     enabled: Boolean(url),
+    placeholderData: keepPreviousData,
     queryFn: ({ signal }) => {
       if (!url) throw new Error("Invalid public profile endpoint");
       return fetchCookieFreePublicJson(url, signal) as Promise<PublicEnvelope<PublicAgentProfilePayload>>;

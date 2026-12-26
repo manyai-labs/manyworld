@@ -62,11 +62,18 @@ class _StrictBody(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class InviteRegistrationBody(_StrictBody):
+class InviteRegistrationBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
     invite_token: str = Field(min_length=43, max_length=43)
     email: str = Field(min_length=3, max_length=320)
     display_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=12, max_length=1024)
+
+    @field_validator("invite_token", "email", "display_name", mode="before")
+    @classmethod
+    def _strip_identity_fields(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 class PublicSignupBody(BaseModel):
@@ -82,10 +89,17 @@ class PublicSignupBody(BaseModel):
         return value.strip() if isinstance(value, str) else value
 
 
-class LoginBody(_StrictBody):
+class LoginBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
     tenant_id: UUID
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 class InviteBody(_StrictBody):

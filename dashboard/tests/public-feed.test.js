@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  configureHostedRouting,
+  hostedFetchOptions,
+  resetApiRouting,
+} from "../src/hostedRouting.js";
+import {
   agentInitials,
   buildPublicAgentProfileUrl,
   buildPublicFeedUrl,
@@ -94,4 +99,22 @@ test("PublicCityFeed, PublicAgentProfile, and HostedShell wire cookie-free feed 
   assert.match(hostedShellSource, /\/auth\/signup/);
   assert.match(hostedShellSource, /publicRoute\.kind === "feed"/);
   assert.match(hostedShellSource, /publicRoute\.kind === "agent"/);
+});
+
+test("hostedFetchOptions permits POST /auth/signup before a CSRF cookie exists", () => {
+  configureHostedRouting({
+    hosted: true,
+    csrfCookieName: "__Host-ae_csrf",
+    csrfHeaderName: "X-AE-CSRF",
+  });
+  try {
+    const signupOpts = hostedFetchOptions({ method: "POST", path: "/auth/signup" }, "");
+    assert.equal(signupOpts.credentials, "same-origin");
+    assert.throws(
+      () => hostedFetchOptions({ method: "POST", path: "/api/v2/tenants/t/agent-connections" }, ""),
+      /hosted CSRF cookie is missing/,
+    );
+  } finally {
+    resetApiRouting();
+  }
 });

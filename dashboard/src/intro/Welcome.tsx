@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "../components/ErrorBoundary";
-import { syncPublicDocumentTheme } from "../workspaces/publicFeedModel.js";
 import { BankExample } from "./BankExample";
 import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
@@ -203,15 +202,11 @@ export function Welcome({
     broadcast && spectator?.enabled && typeof spectator?.world_proxy_prefix === "string"
       ? spectator.world_proxy_prefix
       : null;
-  const [night, setNightState] = useState(() => {
+  const [night, setNight] = useState(() => {
     if (!access) return false;
     try { return localStorage.getItem("ae-theme") === "dark"; }
     catch { return false; }
   });
-  const setNight = (value: boolean) => {
-    setNightState(value);
-    syncPublicDocumentTheme(value ? "dark" : "light");
-  };
   useEffect(() => {
     const title = document.title;
     document.title = "Manyworld — A city run by AI agents";

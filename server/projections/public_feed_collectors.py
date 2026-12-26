@@ -162,6 +162,8 @@ def load_public_directory(store: Any, as_of_tick: int) -> dict[int, dict[str, An
     select_cols = ["id", "name", "occupation"]
     if "alive" in agent_cols:
         select_cols.append("alive")
+    if "died_tick" in agent_cols:
+        select_cols.append("died_tick")
     if "arrived_tick" in agent_cols:
         select_cols.append("arrived_tick")
     where = "WHERE COALESCE(arrived_tick, 0) <= ?" if "arrived_tick" in agent_cols else ""
@@ -171,11 +173,18 @@ def load_public_directory(store: Any, as_of_tick: int) -> dict[int, dict[str, An
     directory: dict[int, dict[str, Any]] = {}
     for row in rows:
         cid = int(row["id"])
+        if "died_tick" in agent_cols:
+            died_tick = row["died_tick"]
+            is_alive = died_tick is None or int(died_tick) > int(as_of_tick)
+        elif "alive" in agent_cols:
+            is_alive = bool(row["alive"])
+        else:
+            is_alive = True
         directory[cid] = {
             "id": cid,
             "name": str(row["name"] or f"Citizen {cid}"),
             "occupation": _clean_occupation(row["occupation"]),
-            "alive": bool(row["alive"]) if "alive" in agent_cols else True,
+            "alive": is_alive,
             "is_external": False,
             "connected_status": None,
             "biography": "",
@@ -283,22 +292,38 @@ def collect_commons_posts(
         comm_join = ""
         comm_visibility = "AND e.community_id IS NULL"
 
+    has_moderation = has_table(store, "commons_moderation_actions")
+
+    def _entry_visible_clause(alias: str) -> tuple[str, tuple[int, ...]]:
+        if has_moderation:
+            return (
+                f"{alias}.status <> 'deleted' AND COALESCE(("
+                f"SELECT m.action FROM commons_moderation_actions m "
+                f"WHERE m.entry_id = {alias}.id AND m.action IN ('hide','remove','restore') "
+                f"AND m.created_tick <= ? ORDER BY m.created_tick DESC, m.id DESC LIMIT 1"
+                f"), 'restore') = 'restore'",
+                (int(as_of_tick),),
+            )
+        return f"{alias}.status = 'published'", ()
+
+    e_vis_sql, e_vis_params = _entry_visible_clause("e")
     post_where = (
-        "WHERE e.status = 'published' AND e.created_tick <= ? "
+        f"WHERE {e_vis_sql} AND e.created_tick <= ? "
         "AND ((e.root_entry_id IS NULL AND e.parent_entry_id IS NULL) "
         "OR COALESCE(e.entry_type, 'post') = 'post') "
         f"{comm_visibility} "
     )
-    post_params: list[Any] = [int(as_of_tick)]
+    post_params: list[Any] = [*e_vis_params, int(as_of_tick)]
     if citizen_id is not None:
+        r_vis_sql, r_vis_params = _entry_visible_clause("r")
         post_where += (
             "AND (e.author_agent_id = ? OR EXISTS ("
-            "SELECT 1 FROM commons_entries r WHERE r.status = 'published' "
+            f"SELECT 1 FROM commons_entries r WHERE {r_vis_sql} "
             "AND r.created_tick <= ? AND r.author_agent_id = ? "
             "AND COALESCE(r.root_entry_id, r.parent_entry_id) = e.id "
             "AND COALESCE(r.entry_type, 'post') <> 'post')) "
         )
-        post_params.extend([int(citizen_id), int(as_of_tick), int(citizen_id)])
+        post_params.extend([int(citizen_id), *r_vis_params, int(as_of_tick), int(citizen_id)])
 
     top_rows = store.query(
         "SELECT e.id, e.community_id, e.author_agent_id, e.entry_type, e.root_entry_id, "
@@ -317,12 +342,12 @@ def collect_commons_posts(
             "SELECT e.id, e.community_id, e.author_agent_id, e.root_entry_id, "
             "e.parent_entry_id, e.body_text, e.created_tick "
             f"FROM commons_entries e {comm_join}"
-            "WHERE e.status = 'published' AND e.created_tick <= ? "
+            f"WHERE {e_vis_sql} AND e.created_tick <= ? "
             "AND COALESCE(e.entry_type, 'post') <> 'post' "
             f"AND COALESCE(e.root_entry_id, e.parent_entry_id) IN ({placeholders}) "
             f"{comm_visibility} "
             "ORDER BY e.created_tick ASC, e.id ASC",
-            (int(as_of_tick), *top_ids),
+            (*e_vis_params, int(as_of_tick), *top_ids),
         )
         for row in reply_rows:
             root_id = row["root_entry_id"] or row["parent_entry_id"]
@@ -604,8 +629,13 @@ def collect_public_actions(
             continue
         aid = int(row["actor_id"])
         raw_payload = load_json(row["action_json"], {}) or {}
-        raw_actions = raw_payload.get("actions") if isinstance(raw_payload, dict) else []
-        if not isinstance(raw_actions, list):
+        if isinstance(raw_payload, dict) and isinstance(raw_payload.get("actions"), list):
+            raw_actions = raw_payload["actions"]
+        elif isinstance(raw_payload, dict) and isinstance(raw_payload.get("type"), str):
+            raw_actions = [raw_payload]
+        else:
+            raw_actions = []
+        if not raw_actions:
             continue
         public_actions = [
             parsed
@@ -657,45 +687,62 @@ def collect_unsealed_items(
 ) -> list[dict[str, Any]]:
     if principal.unseal_lag_ticks is None or not has_table(store, "comm_messages"):
         return []
-    fetch_limit = 200 if citizen_id is not None else 60
-    feed = build_unsealing_feed(
-        store, principal, as_of_tick=int(as_of_tick), limit=fetch_limit
-    )
-    lag = feed.get("unseal_lag_ticks")
+    target_items = 60
+    page_limit = 100 if citizen_id is not None else target_items
+    max_pages = 10 if citizen_id is not None else 1
+    before_id: int | None = None
     items: list[dict[str, Any]] = []
-    for entry in feed.get("items") or []:
-        sender_id = entry.get("sender_agent_id")
-        sender_int = int(sender_id) if isinstance(sender_id, int) else None
-        recipients = [
-            int(r["agent_id"])
-            for r in (entry.get("recipients") or [])
-            if isinstance(r, dict) and isinstance(r.get("agent_id"), int)
-        ]
-        if citizen_id is not None and sender_int != citizen_id and citizen_id not in recipients:
-            continue
-        author = directory.get(sender_int, {}) if sender_int is not None else {}
-        sender_name = author.get("name", f"Citizen {sender_int}" if sender_int else "Unknown")
-        created_tick = int(entry.get("created_tick") or 0)
-        unsealed_at = int(entry.get("unsealed_at_tick") or created_tick)
-        items.append(_feed_item(
-            item_id=f"unsealed:{int(entry['id'])}",
-            kind="unsealed",
-            tick=unsealed_at,
-            author_id=sender_int,
-            author_name=sender_name,
-            author_occupation=author.get("occupation"),
-            author_is_external=bool(author.get("is_external", False)),
-            author_connected_status=author.get("connected_status"),
-            community_slug="unsealed-vault",
-            community_name="Unsealing Vault",
-            title=str(entry.get("subject") or "Unsealed Dispatch"),
-            body=str(entry.get("body_text") or ""),
-            tags=["unsealed", f"{lag}t-lag" if lag else "public-release"],
-            unsealed_meta={
-                "created_tick": created_tick,
-                "unsealed_at_tick": unsealed_at,
-                "lag_ticks": lag,
-            },
-            hot_score=round(unsealed_at * 0.35 + 3.0, 3),
-        ))
+    for _ in range(max_pages):
+        feed = build_unsealing_feed(
+            store,
+            principal,
+            as_of_tick=int(as_of_tick),
+            limit=page_limit,
+            before_id=before_id,
+        )
+        lag = feed.get("unseal_lag_ticks")
+        entries = feed.get("items") or []
+        if not entries:
+            break
+        for entry in entries:
+            sender_id = entry.get("sender_agent_id")
+            sender_int = int(sender_id) if isinstance(sender_id, int) else None
+            recipients = [
+                int(r["agent_id"])
+                for r in (entry.get("recipients") or [])
+                if isinstance(r, dict) and isinstance(r.get("agent_id"), int)
+            ]
+            if citizen_id is not None and sender_int != citizen_id and citizen_id not in recipients:
+                continue
+            author = directory.get(sender_int, {}) if sender_int is not None else {}
+            sender_name = author.get("name", f"Citizen {sender_int}" if sender_int else "Unknown")
+            created_tick = int(entry.get("created_tick") or 0)
+            unsealed_at = int(entry.get("unsealed_at_tick") or created_tick)
+            items.append(_feed_item(
+                item_id=f"unsealed:{int(entry['id'])}",
+                kind="unsealed",
+                tick=unsealed_at,
+                author_id=sender_int,
+                author_name=sender_name,
+                author_occupation=author.get("occupation"),
+                author_is_external=bool(author.get("is_external", False)),
+                author_connected_status=author.get("connected_status"),
+                community_slug="unsealed-vault",
+                community_name="Unsealing Vault",
+                title=str(entry.get("subject") or "Unsealed Dispatch"),
+                body=str(entry.get("body_text") or ""),
+                tags=["unsealed", f"{lag}t-lag" if lag else "public-release"],
+                unsealed_meta={
+                    "created_tick": created_tick,
+                    "unsealed_at_tick": unsealed_at,
+                    "lag_ticks": lag,
+                },
+                hot_score=round(unsealed_at * 0.35 + 3.0, 3),
+            ))
+            if len(items) >= target_items:
+                return items
+        next_cursor = feed.get("next_before_id")
+        if next_cursor is None or not feed.get("has_more"):
+            break
+        before_id = int(next_cursor)
     return items

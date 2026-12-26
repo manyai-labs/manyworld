@@ -122,7 +122,10 @@ export function hostedFetchOptions(options = {}, cookieString = globalThis.docum
   const next = { ...options, credentials: "same-origin" };
   const method = String(next.method || "GET").toUpperCase();
   if (!["GET", "HEAD", "OPTIONS"].includes(method)
-      && !next.skipCsrf && next.path !== "/auth/login" && next.path !== "/auth/register") {
+      && !next.skipCsrf
+      && next.path !== "/auth/login"
+      && next.path !== "/auth/register"
+      && next.path !== "/auth/signup") {
     const token = readCookie(routing.csrfCookieName, cookieString);
     if (!token) throw new Error("hosted CSRF cookie is missing");
     next.headers = { ...(next.headers || {}), [routing.csrfHeaderName]: token };

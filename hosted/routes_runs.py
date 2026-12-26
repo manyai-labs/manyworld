@@ -241,8 +241,22 @@ def install_run_routes(app: FastAPI, ctx: HostedAppContext) -> None:
         ]
         _validate_proxy_query(request, query_items)
         handle = await ctx.run_handle(tenant_id, run_id)
+        extra_headers = (
+            {"x-ae-spectator-unseal-lag": str(ctx.spectator_unseal_lag_ticks)}
+            if (
+                ctx.spectator_enabled
+                and ctx.spectator_unseal_lag_ticks is not None
+                and tenant_id == ctx.spectator_tenant_id
+                and run_id == ctx.spectator_run_id
+            )
+            else None
+        )
         upstream_status, data = await ctx.fetch_world_json(
-            handle, "/api/v2/season/dossier", query_items, method="GET"
+            handle,
+            "/api/v2/season/dossier",
+            query_items,
+            method="GET",
+            extra_headers=extra_headers,
         )
         if upstream_status != 200 or not isinstance(data, dict):
             raise _generic_error(502, "upstream_unavailable")

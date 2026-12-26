@@ -86,7 +86,7 @@ export function PublicFeedCard({ item }: { item: PublicFeedItem }) {
               {item.unsealed_meta && (
                 <span className="pf-pill pf-pill--unsealed">
                   Sent Day {item.unsealed_meta.created_tick}
-                  {item.unsealed_meta.lag_ticks ? ` · ${item.unsealed_meta.lag_ticks}h lag` : ""}
+                  {item.unsealed_meta.lag_ticks ? ` · ${item.unsealed_meta.lag_ticks}-tick lag` : ""}
                 </span>
               )}
             </div>
@@ -320,7 +320,7 @@ export function PublicCityFeed({
             )}
             {data?.season?.unsealing_enabled && (
               <span className="pf-pill pf-pill--unsealed">
-                {data.season.unseal_lag_ticks}h Unsealing
+                {data.season.unseal_lag_ticks}-tick Unsealing
               </span>
             )}
           </div>
