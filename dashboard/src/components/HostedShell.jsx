@@ -12,7 +12,7 @@ import { WorldOSApp } from "../app/WorldOSApp";
 import { ErrorBoundary, RouteErrorFallback } from "./ErrorBoundary";
 import { BootShell } from "./BootShell";
 import { Badge, Empty, Panel } from "./ui";
-import { parsePublicHashRoute } from "../workspaces/publicFeedModel.js";
+import { formatHostedAuthError, parsePublicHashRoute } from "../workspaces/publicFeedModel.js";
 
 const SeasonBroadcastView = lazy(() =>
   import("../workspaces/SeasonBroadcastView").then((mod) => ({ default: mod.SeasonBroadcastView })),
@@ -166,7 +166,7 @@ function HostedAccess({ config, onAuthenticated }) {
             : null,
       });
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(formatHostedAuthError(reason));
     } finally {
       setPassword("");
       setBusy(false);
@@ -194,7 +194,7 @@ function HostedAccess({ config, onAuthenticated }) {
         autoSelectRunId: result.run_id || publicSignup?.run_id || null,
       });
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(formatHostedAuthError(reason));
     } finally {
       setPassword("");
       setBusy(false);
@@ -215,7 +215,7 @@ function HostedAccess({ config, onAuthenticated }) {
       setNotice("Registration complete. Sign in with the tenant UUID shown below.");
       setView("login");
     } catch (reason) {
-      setError(errorMessage(reason));
+      setError(formatHostedAuthError(reason));
     } finally {
       setPassword("");
       setBusy(false);

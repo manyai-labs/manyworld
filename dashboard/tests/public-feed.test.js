@@ -12,6 +12,7 @@ import {
   buildPublicAgentProfileUrl,
   buildPublicFeedUrl,
   extractModelBadge,
+  formatHostedAuthError,
   isValidCitizenId,
   normalizePublicProxyPrefix,
   parsePublicHashRoute,
@@ -117,4 +118,16 @@ test("hostedFetchOptions permits POST /auth/signup before a CSRF cookie exists",
   } finally {
     resetApiRouting();
   }
+});
+
+test("formatHostedAuthError translates raw auth codes into helpful messages", () => {
+  assert.match(
+    formatHostedAuthError(new Error("registration_unavailable")),
+    /switch to Sign in/i,
+  );
+  assert.match(
+    formatHostedAuthError("invalid_credentials"),
+    /Email or password did not match/i,
+  );
+  assert.equal(formatHostedAuthError("Custom network error"), "Custom network error");
 });
