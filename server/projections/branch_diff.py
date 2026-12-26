@@ -19,6 +19,15 @@ from typing import Any
 from communications.policy import CommunicationPolicy, MessageField, Principal
 from engine.store import Store, load_json
 from server.projections.causal import build_causal_projection
+from server.projections.decisions import (
+    is_private_bank_funding_event,
+    observer_event_payload,
+)
+from server.projections.education import (
+    PRIVATE_EVENT_TYPES,
+    is_private_education_event,
+    is_private_housing_event,
+)
 from server.projections.envelope import ordinary_principal_for_store
 
 MACRO_METRIC_SPECS: tuple[tuple[str, str, str, int], ...] = (
@@ -37,6 +46,7 @@ _COMMUNICATION_EVENT_KINDS = frozenset({
     "communication_published",
     "communication_delivery_resolved",
     "communication_read",
+    "communication_read_context",
     "comm_message_sent",
     "comm_message_delivered",
     "comm_message_read",
@@ -693,28 +703,70 @@ def _safe_event_summary(
                 "details": {},
                 "redacted": True,
             }
-    payload = load_json(row["payload_json"], {}) or {}
-    safe_details: dict[str, Any] = {}
-    if isinstance(payload, dict):
-        msg_id = _parse_int_id(payload.get("message_id"))
-        if msg_id is not None and not policy.can_read_field(
-            principal, msg_id, MessageField.BODY, as_of_tick
+    raw_payload = load_json(row["payload_json"], {}) or {}
+    subject_is_message = str(row["subject_type"] or "").casefold() == "message"
+    if subject_is_message:
+        subj_msg_id = _parse_int_id(row["subject_id"])
+        if subj_msg_id is None or not policy.can_read_field(
+            principal, subj_msg_id, MessageField.BODY, as_of_tick
         ).allowed:
-            payload = {}
+            return {
+                "id": int(row["id"]),
+                "tick": int(row["tick"]),
+                "phase": str(row["phase"] or ""),
+                "kind": "private_communication_redacted",
+                "subject_type": None,
+                "subject_id": None,
+                "details": {},
+                "redacted": True,
+            }
+    if isinstance(raw_payload, dict):
+        for key, raw_msg in raw_payload.items():
+            if str(key).casefold() == "message_id" and raw_msg is not None:
+                msg_id = _parse_int_id(raw_msg)
+                if msg_id is None or not policy.can_read_field(
+                    principal, msg_id, MessageField.BODY, as_of_tick
+                ).allowed:
+                    return {
+                        "id": int(row["id"]),
+                        "tick": int(row["tick"]),
+                        "phase": str(row["phase"] or ""),
+                        "kind": "private_communication_redacted",
+                        "subject_type": None,
+                        "subject_id": None,
+                        "details": {},
+                        "redacted": True,
+                    }
+    private_edu_or_housing = (
+        kind in PRIVATE_EVENT_TYPES
+        or is_private_education_event(kind, raw_payload)
+        or is_private_housing_event(kind, raw_payload)
+    )
+    private_bank = is_private_bank_funding_event(kind, raw_payload)
+    filtered_payload = observer_event_payload(kind, raw_payload)
+    safe_details: dict[str, Any] = {}
+    if isinstance(filtered_payload, dict):
         for k in _SAFE_EVENT_SUMMARY_KEYS:
-            if k in payload and k not in _REDACTED_PAYLOAD_KEYS and payload[k] is not None:
-                val = payload[k]
+            if k in filtered_payload and k not in _REDACTED_PAYLOAD_KEYS and filtered_payload[k] is not None:
+                val = filtered_payload[k]
                 if isinstance(val, (str, int, float, bool)):
                     safe_details[k] = val
+    blank_subject = private_edu_or_housing or (
+        private_bank and str(row["subject_type"] or "").casefold() == "agent"
+    )
     return {
         "id": int(row["id"]),
         "tick": int(row["tick"]),
         "phase": str(row["phase"] or ""),
-        "kind": kind,
-        "subject_type": row["subject_type"],
-        "subject_id": int(row["subject_id"]) if row["subject_id"] is not None else None,
+        "kind": "private_event_redacted" if private_edu_or_housing else kind,
+        "subject_type": None if blank_subject else row["subject_type"],
+        "subject_id": (
+            None
+            if blank_subject
+            else (int(row["subject_id"]) if row["subject_id"] is not None else None)
+        ),
         "details": safe_details,
-        "redacted": False,
+        "redacted": bool(private_edu_or_housing or private_bank),
     }
 
 

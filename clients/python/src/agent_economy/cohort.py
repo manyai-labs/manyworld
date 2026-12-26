@@ -31,6 +31,7 @@ from pathlib import Path
 import random
 import re
 import signal
+import stat
 import tempfile
 from typing import Any, Protocol, Union
 from urllib.parse import urlsplit
@@ -61,6 +62,31 @@ def _is_loopback_url(url: str) -> bool:
     except ValueError:
         return False
     return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _validate_model_base_url(url: str) -> None:
+    """Reject malformed, credential-bearing, or non-loopback plaintext HTTP URLs."""
+    parsed = urlsplit(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme not in {"https", "http"} or not host:
+        raise ValueError(f"invalid model base_url '{url}'; expected https:// (or loopback http://)")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("model base_url must not contain embedded credentials")
+    if scheme == "http" and host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError(
+            f"non-loopback model base_url '{url}' must use https://"
+        )
+
+
+def _safe_int_token(value: Any) -> int:
+    if value is None or isinstance(value, bool):
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, parsed)
 
 STATIC_COHORT_SYSTEM_PROMPT = (
     "You are an autonomous citizen living inside a Manyworld economic simulation. "
@@ -187,6 +213,7 @@ class ModelRoute:
                 raise ValueError(f"unsupported api_mode '{self.api_mode}'")
         elif self.auth_mode.strip().lower() not in {"x-api-key", "bearer"}:
             raise ValueError(f"unsupported anthropic auth_mode '{self.auth_mode}'")
+        _validate_model_base_url(self.resolved_base_url())
 
     @property
     def normalized_provider(self) -> str:
@@ -788,10 +815,14 @@ class DirectApiBackend:
     def estimate_max_cost(self, system_prompt: str, user_prompt: str) -> float:
         """Conservative upper-bound USD reservation across configured routes.
 
-        Uses character length + 256 framing tokens (1 byte/char upper bound on
-        BPE tokenization) plus each route's configured ``max_tokens``.
+        Uses UTF-8 byte length + 256 framing tokens (1 byte upper bound on
+        byte-level BPE tokenization) plus each route's configured ``max_tokens``.
         """
-        in_tok_upper = len(system_prompt) + len(user_prompt) + 256
+        in_tok_upper = (
+            len(system_prompt.encode("utf-8"))
+            + len(user_prompt.encode("utf-8"))
+            + 256
+        )
         return max(
             (
                 route.estimate_cost(
@@ -892,20 +923,26 @@ class DirectApiBackend:
             f"{route.resolved_base_url()}/chat/completions", headers=headers, json=body
         )
         resp.raise_for_status()
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError("openai_compat chat_completions returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("openai_compat chat_completions returned non-object JSON")
         choices = data.get("choices") or []
         text = ""
         if choices and isinstance(choices[0], dict):
             msg = choices[0].get("message") or {}
             text = str(msg.get("content") or "")
-        usage = data.get("usage") or {}
-        in_tok = int(usage.get("prompt_tokens", 0)) or _estimate_tokens(system_prompt + user_prompt)
-        out_tok = int(usage.get("completion_tokens", 0)) or _estimate_tokens(text)
-        prompt_details = usage.get("prompt_tokens_details") or {}
-        cached = int(
-            prompt_details.get("cached_tokens", 0)
-            or usage.get("cache_read_input_tokens", 0)
-            or 0
+        raw_usage = data.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        in_tok = _safe_int_token(usage.get("prompt_tokens")) or _estimate_tokens(system_prompt + user_prompt)
+        out_tok = _safe_int_token(usage.get("completion_tokens")) or _estimate_tokens(text)
+        raw_details = usage.get("prompt_tokens_details")
+        prompt_details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+        cached = (
+            _safe_int_token(prompt_details.get("cached_tokens"))
+            or _safe_int_token(usage.get("cache_read_input_tokens"))
         )
         return BackendResponse(
             text=text,
@@ -939,7 +976,12 @@ class DirectApiBackend:
             f"{route.resolved_base_url()}/responses", headers=headers, json=body
         )
         resp.raise_for_status()
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError("openai_compat responses returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("openai_compat responses returned non-object JSON")
         text = str(data.get("output_text") or "")
         if not text and isinstance(data.get("output"), list):
             parts: list[str] = []
@@ -950,14 +992,15 @@ class DirectApiBackend:
                     if isinstance(block, dict) and block.get("type") in {"output_text", "text"}:
                         parts.append(str(block.get("text", "")))
             text = "".join(parts)
-        usage = data.get("usage") or {}
-        in_tok = int(usage.get("input_tokens", 0)) or _estimate_tokens(system_prompt + user_prompt)
-        out_tok = int(usage.get("output_tokens", 0)) or _estimate_tokens(text)
-        in_details = usage.get("input_tokens_details") or {}
-        cached = int(
-            in_details.get("cached_tokens", 0)
-            or usage.get("cache_read_input_tokens", 0)
-            or 0
+        raw_usage = data.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        in_tok = _safe_int_token(usage.get("input_tokens")) or _estimate_tokens(system_prompt + user_prompt)
+        out_tok = _safe_int_token(usage.get("output_tokens")) or _estimate_tokens(text)
+        raw_details = usage.get("input_tokens_details")
+        in_details: dict[str, Any] = raw_details if isinstance(raw_details, dict) else {}
+        cached = (
+            _safe_int_token(in_details.get("cached_tokens"))
+            or _safe_int_token(usage.get("cache_read_input_tokens"))
         )
         return BackendResponse(
             text=text,
@@ -1000,22 +1043,28 @@ class DirectApiBackend:
         endpoint = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
         resp = await client.post(endpoint, headers=headers, json=body)
         resp.raise_for_status()
-        data = resp.json()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise RuntimeError("anthropic messages returned invalid JSON") from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("anthropic messages returned non-object JSON")
         blocks = data.get("content") or []
         text = "".join(
             str(b.get("text", ""))
             for b in blocks
             if isinstance(b, dict) and b.get("type") == "text"
         )
-        usage = data.get("usage") or {}
-        uncached_in = int(usage.get("input_tokens", 0) or 0)
-        cached = int(usage.get("cache_read_input_tokens", 0) or 0)
-        cache_write = int(usage.get("cache_creation_input_tokens", 0) or 0)
+        raw_usage = data.get("usage")
+        usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+        uncached_in = _safe_int_token(usage.get("input_tokens"))
+        cached = _safe_int_token(usage.get("cache_read_input_tokens"))
+        cache_write = _safe_int_token(usage.get("cache_creation_input_tokens"))
         in_tok = uncached_in + cached + cache_write
         if in_tok <= 0:
             uncached_in = _estimate_tokens(system_prompt + user_prompt)
             in_tok = uncached_in
-        out_tok = int(usage.get("output_tokens", 0)) or _estimate_tokens(text)
+        out_tok = _safe_int_token(usage.get("output_tokens")) or _estimate_tokens(text)
         return BackendResponse(
             text=text,
             in_tokens=in_tok,
@@ -1045,6 +1094,69 @@ class ScrubbedCliBackend:
     """
 
     CLAUDE_DISALLOWED_TOOLS = "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch"
+    MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+
+    @staticmethod
+    async def _read_stream_capped(
+        stream: asyncio.StreamReader | None, limit: int
+    ) -> bytes:
+        if stream is None:
+            return b""
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await stream.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise RuntimeError(f"CLI output exceeded cap of {limit} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    async def _communicate_capped(
+        self, proc: asyncio.subprocess.Process, input_bytes: bytes
+    ) -> tuple[bytes, bytes]:
+        stdout_stream = getattr(proc, "stdout", None)
+        stderr_stream = getattr(proc, "stderr", None)
+        if stdout_stream is None and stderr_stream is None:
+            stdout, stderr = await proc.communicate(input_bytes)
+            if len(stdout) > self.MAX_OUTPUT_BYTES or len(stderr) > self.MAX_OUTPUT_BYTES:
+                raise RuntimeError(f"CLI output exceeded cap of {self.MAX_OUTPUT_BYTES} bytes")
+            return stdout, stderr
+
+        async def _write_stdin() -> None:
+            stdin_stream = getattr(proc, "stdin", None)
+            if stdin_stream is None:
+                return
+            try:
+                stdin_stream.write(input_bytes)
+                await stdin_stream.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            finally:
+                try:
+                    stdin_stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        stdout_task = asyncio.create_task(
+            self._read_stream_capped(stdout_stream, self.MAX_OUTPUT_BYTES)
+        )
+        stderr_task = asyncio.create_task(
+            self._read_stream_capped(stderr_stream, self.MAX_OUTPUT_BYTES)
+        )
+        stdin_task = asyncio.create_task(_write_stdin())
+        try:
+            _, stdout, stderr = await asyncio.gather(stdin_task, stdout_task, stderr_task)
+            await proc.wait()
+            return stdout, stderr
+        except BaseException:
+            for task in (stdin_task, stdout_task, stderr_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(stdin_task, stdout_task, stderr_task, return_exceptions=True)
+            raise
 
     def __init__(
         self,
@@ -1124,10 +1236,10 @@ class ScrubbedCliBackend:
             proc = await asyncio.create_subprocess_exec(*cmd, **exec_kwargs)
             try:
                 stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(prompt.encode("utf-8")),
+                    self._communicate_capped(proc, prompt.encode("utf-8")),
                     timeout=self.timeout_seconds,
                 )
-            except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+            except BaseException as exc:
                 self._terminate_process_tree(proc)
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=5.0)
@@ -1171,12 +1283,18 @@ class ScrubbedCliBackend:
 
     def _parse_output(self, output: str, prompt: str) -> tuple[str, int, int, int]:
         if self.cli_kind == "claude":
-            payload = json.loads(output)
+            try:
+                payload = json.loads(output)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError("Claude CLI returned invalid JSON output") from exc
+            if not isinstance(payload, dict):
+                raise RuntimeError("Claude CLI returned non-object JSON output")
             text = str(payload.get("result") or payload.get("text") or "")
-            usage = payload.get("usage") or {}
-            in_tok = int(usage.get("input_tokens", 0)) or _estimate_tokens(prompt)
-            out_tok = int(usage.get("output_tokens", 0)) or _estimate_tokens(text)
-            cached = int(usage.get("cache_read_input_tokens", 0) or 0)
+            raw_usage = payload.get("usage")
+            claude_usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
+            in_tok = _safe_int_token(claude_usage.get("input_tokens")) or _estimate_tokens(prompt)
+            out_tok = _safe_int_token(claude_usage.get("output_tokens")) or _estimate_tokens(text)
+            cached = _safe_int_token(claude_usage.get("cache_read_input_tokens"))
             return text, in_tok, out_tok, cached
         final_text = ""
         usage: dict[str, Any] = {}
@@ -1377,7 +1495,7 @@ class StrategicCohortRunner:
         retry_nonce: int = 0,
     ) -> str:
         digest = hashlib.sha256(
-            f"{citizen.slug}:{target_tick}:{projection_hash}".encode("utf-8")
+            f"{citizen.name}:{citizen.slug}:{target_tick}:{projection_hash}".encode("utf-8")
         ).hexdigest()[:12]
         suffix = f"-r{int(retry_nonce)}" if int(retry_nonce) > 0 else ""
         return f"cohort-{citizen.slug}-t{target_tick}-{digest}{suffix}"[:128]
@@ -1525,7 +1643,7 @@ class StrategicCohortRunner:
         if callable(estimator):
             estimated: Any = estimator(system_prompt, user_prompt)
             if estimated is not None:
-                return max(0.0, float(estimated))
+                return float(estimated)
         # Unbounded custom callbacks reserve the bounded remaining budget slice so
         # concurrent invocations serialize safely against max_usd_total.
         if self.budget.max_usd_total > 0:
@@ -1536,7 +1654,9 @@ class StrategicCohortRunner:
 
     async def _reserve_call_budget(self, reservation: float) -> tuple[bool, float]:
         cond = self._get_cost_cond()
-        need = max(0.0, float(reservation))
+        need = float(reservation)
+        if not math.isfinite(need) or need < 0.0:
+            return False, 0.0
         async with cond:
             if self.budget.max_usd_total <= 0.0:
                 if need > 0.0:
@@ -1558,9 +1678,11 @@ class StrategicCohortRunner:
     async def _settle_call_budget(self, reserved: float, actual: float) -> float:
         cond = self._get_cost_cond()
         async with cond:
-            self._reserved_cost_usd = max(0.0, self._reserved_cost_usd - max(0.0, float(reserved)))
-            if actual > 0:
-                self._total_cost_usd += float(actual)
+            safe_reserved = float(reserved) if math.isfinite(float(reserved)) else 0.0
+            self._reserved_cost_usd = max(0.0, self._reserved_cost_usd - max(0.0, safe_reserved))
+            safe_actual = float(actual)
+            if math.isfinite(safe_actual) and safe_actual > 0.0:
+                self._total_cost_usd += safe_actual
             cond.notify_all()
             return self._total_cost_usd
 
@@ -1646,11 +1768,7 @@ class StrategicCohortRunner:
                 fallback_reason = "turn_steps_budget_exhausted"
             else:
                 for step in range(steps_used + 1, self.budget.max_steps_per_turn + 1):
-                    remaining_turn = (
-                        max(0.0, self.budget.max_usd_per_turn - turn_cost)
-                        if self.budget.max_usd_per_turn > 0
-                        else 0.0
-                    )
+                    remaining_turn = max(0.0, self.budget.max_usd_per_turn - turn_cost)
                     if self.budget.max_usd_per_turn > 0 and remaining_turn <= 1e-12:
                         fallback_reason = "turn_usd_budget_exhausted"
                         break
@@ -1664,6 +1782,9 @@ class StrategicCohortRunner:
                     reservation_need = self._estimate_call_reservation(
                         self.system_prompt, user_prompt, remaining_turn_budget=remaining_turn
                     )
+                    if not math.isfinite(reservation_need) or reservation_need < 0.0:
+                        fallback_reason = "backend_error:InvalidCostEstimate"
+                        break
                     if reservation_need > remaining_turn + 1e-12:
                         fallback_reason = "turn_usd_budget_exhausted"
                         break
@@ -1681,7 +1802,10 @@ class StrategicCohortRunner:
                             target_tick=target_tick,
                             attempt=step,
                         )
-                        actual_cost = max(0.0, float(resp.cost_usd))
+                        raw_cost = float(resp.cost_usd)
+                        if not math.isfinite(raw_cost) or raw_cost < 0.0:
+                            raise ValueError(f"invalid backend cost_usd: {resp.cost_usd!r}")
+                        actual_cost = raw_cost
                     except Exception as exc:  # noqa: BLE001
                         await self._settle_call_budget(reserved, 0.0)
                         fallback_reason = f"backend_error:{type(exc).__name__}"
@@ -1862,14 +1986,30 @@ class StrategicCohortRunner:
                         summary.step_error = f"world_step_not_advanced:{skipped_status}"
                     else:
                         summary.world_stepped = True
-        if self.receipts_dir is not None:
-            self.receipts_dir.mkdir(parents=True, exist_ok=True)
+        receipts_dir = self.receipts_dir
+        if receipts_dir is not None:
             record = {
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 **summary.to_dict(),
             }
-            with (self.receipts_dir / "cohort-receipts.jsonl").open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            line = json.dumps(record, ensure_ascii=False) + "\n"
+
+            def _write_receipt() -> None:
+                receipts_dir.mkdir(parents=True, exist_ok=True)
+                receipt_path = receipts_dir / "cohort-receipts.jsonl"
+                flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(str(receipt_path), flags, 0o600)
+                try:
+                    if hasattr(os, "fchmod") and stat.S_ISREG(os.fstat(fd).st_mode):
+                        os.fchmod(fd, 0o600)
+                    fh = os.fdopen(fd, "a", encoding="utf-8")
+                except BaseException:
+                    os.close(fd)
+                    raise
+                with fh:
+                    fh.write(line)
+
+            await asyncio.to_thread(_write_receipt)
         return summary
 
     async def run_days(

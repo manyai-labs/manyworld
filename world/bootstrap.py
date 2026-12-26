@@ -903,7 +903,6 @@ def fork_run(spec: str, data_dir: Path = DATA_DIR, *, upgrade_semantics: int | N
     operational_log(logger, logging.INFO, "run.fork.created",
                     parent_run_id=meta["run_id"], fork_tick=int(meta["tick"]),
                     run_id=new_id)
-    print(f"[agent-economy] forked {meta['run_id']} @ t{meta['tick']} -> {new_id}")
     return new_id
 
 

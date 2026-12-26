@@ -177,13 +177,18 @@ def main(
 
                 runner = uvicorn.run
             # Observer search uses a GET projection; keep raw query text out of logs.
-            runner(
-                app,
-                host=args.host,
-                port=args.port,
-                access_log=False,
-                timeout_graceful_shutdown=config.runtime.shutdown_grace_seconds,
-            )
+            uvicorn_kwargs: dict[str, Any] = {
+                "host": args.host,
+                "port": args.port,
+                "access_log": False,
+                "timeout_graceful_shutdown": config.runtime.shutdown_grace_seconds,
+            }
+            if config.runtime.trusted_proxies:
+                uvicorn_kwargs["proxy_headers"] = True
+                uvicorn_kwargs["forwarded_allow_ips"] = ",".join(
+                    config.runtime.trusted_proxies
+                )
+            runner(app, **uvicorn_kwargs)
             return 0
 
         supervisor_commands = {

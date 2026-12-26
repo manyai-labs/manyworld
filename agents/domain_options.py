@@ -4,7 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 
 from .decision_domains import ACTION_DOMAIN
-from .decision_candidates import _integer
+from .decision_menu import _integer
 from llm.decisions import canonical_json
 from engine.firm_finance import valuation_anchor
 

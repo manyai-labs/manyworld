@@ -37,7 +37,7 @@ body::before {
   background: var(--civic-paper);
 }
 
-:focus-visible {
+.civic-observatory :focus-visible {
   outline-color: var(--civic-cobalt);
   outline-offset: 3px;
 }

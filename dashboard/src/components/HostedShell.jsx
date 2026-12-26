@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createMemoryRouter, Route, Routes } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { hostedApi, hostedPost } from "../api.js";
@@ -9,10 +9,19 @@ import {
   tenantApiPath,
 } from "../hostedRouting.js";
 import { WorldOSApp } from "../app/WorldOSApp";
-import { SeasonBroadcastView } from "../workspaces/SeasonBroadcastView";
-import { AgentConnectionsPanel } from "./AgentConnectionsPanel";
-import { Welcome } from "../intro/Welcome";
+import { ErrorBoundary, RouteErrorFallback } from "./ErrorBoundary";
+import { BootShell } from "./BootShell";
 import { Badge, Empty, Panel } from "./ui";
+
+const SeasonBroadcastView = lazy(() =>
+  import("../workspaces/SeasonBroadcastView").then((mod) => ({ default: mod.SeasonBroadcastView })),
+);
+const AgentConnectionsPanel = lazy(() =>
+  import("./AgentConnectionsPanel").then((mod) => ({ default: mod.AgentConnectionsPanel })),
+);
+const Welcome = lazy(() =>
+  import("../intro/Welcome").then((mod) => ({ default: mod.Welcome })),
+);
 
 function HostedSpectatorLanding({ spectator }) {
   const router = useMemo(
@@ -20,7 +29,7 @@ function HostedSpectatorLanding({ spectator }) {
       [{
         path: "*",
         element: (
-          <div className="min-h-screen">
+          <div className="min-h-screen" data-theme="dark">
             <div className="season-broadcast__spectator-bar">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="world-os-kicker">Manyworld · AgentsCity</span>
@@ -37,23 +46,26 @@ function HostedSpectatorLanding({ spectator }) {
               </div>
             </div>
             <main className="mx-auto max-w-[1400px] p-4 sm:p-6">
-              <SeasonBroadcastView
-                publicSpectator={{
-                  broadcastPath: spectator.broadcast_path || "/api/v2/public/season",
-                  dossierHtmlPath: spectator.dossier_html_path || "/api/v2/public/season/dossier.html",
-                  worldProxyPrefix: spectator.world_proxy_prefix || null,
-                  seasonTitle: spectator.season_title,
-                }}
-              />
+              <Suspense fallback={<p role="status" className="world-os-loading">Loading season broadcast…</p>}>
+                <SeasonBroadcastView
+                  publicSpectator={{
+                    broadcastPath: spectator.broadcast_path || "/api/v2/public/season",
+                    dossierHtmlPath: spectator.dossier_html_path || "/api/v2/public/season/dossier.html",
+                    worldProxyPrefix: spectator.world_proxy_prefix || null,
+                    seasonTitle: spectator.season_title,
+                  }}
+                />
+              </Suspense>
             </main>
           </div>
         ),
+        errorElement: <RouteErrorFallback label="Public spectator view" />,
       }],
       { initialEntries: ["/season"] },
     ),
     [spectator.broadcast_path, spectator.dossier_html_path, spectator.world_proxy_prefix, spectator.season_title],
   );
-  return <RouterProvider router={router} />;
+  return <ErrorBoundary label="Public spectator view"><RouterProvider router={router} /></ErrorBoundary>;
 }
 
 function HostedCityWorkspace({ session, run }) {
@@ -69,12 +81,13 @@ function HostedCityWorkspace({ session, run }) {
         element: <Routes>
           <Route path="/runs/:runId/*" element={<WorldOSApp hostedSession={hostedSession} />} />
         </Routes>,
+        errorElement: <RouteErrorFallback label="Hosted city workspace" />,
       }],
       { initialEntries: [`/runs/${runSlug}/world?population=all`] },
     ),
     [hostedSession, runSlug],
   );
-  return <RouterProvider router={router} />;
+  return <ErrorBoundary label="Hosted city workspace" resetKey={run.run_id}><RouterProvider router={router} /></ErrorBoundary>;
 }
 
 function errorMessage(reason) {
@@ -82,14 +95,14 @@ function errorMessage(reason) {
 }
 
 function SessionBar({ session, selectedRun, onChooseRun, onLogout }) {
-  return <div className="border-b border-mint-300/10 bg-ink-950/95 px-3 py-2 sm:px-5">
+  return <div className="border-b border-mint-300/10 bg-ink-950/95 px-3 py-2 sm:px-5" data-theme="dark">
     <div className="mx-auto flex max-w-[1800px] flex-wrap items-center gap-2 text-xs">
       <span className="eyebrow">Hosted tenant</span>
-      <code className="text-slate-400">{session.tenant_id}</code>
+      <code className="text-slate-300">{session.tenant_id}</code>
       <Badge tone={session.role === "admin" ? "good" : "neutral"}>{session.role}</Badge>
-      <span className="text-slate-600">user {session.user_id}</span>
-      {selectedRun && <button className="button !min-h-8" onClick={onChooseRun}>Runs · {selectedRun.display_name}</button>}
-      <button className="button ml-auto !min-h-8" onClick={onLogout}>Log out</button>
+      <span className="text-slate-300">user {session.user_id}</span>
+      {selectedRun && <button type="button" className="button !min-h-8" onClick={onChooseRun}>Runs · {selectedRun.display_name}</button>}
+      <button type="button" className="button ml-auto !min-h-8" onClick={onLogout}>Log out</button>
     </div>
   </div>;
 }
@@ -178,8 +191,8 @@ function HostedAccess({ config, onAuthenticated }) {
       </div>
       <div className="mw-login">
         <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
-          <button aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => selectForm("login")}>Sign in</button>
-          <button aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => selectForm("register")}>Use invite</button>
+          <button type="button" aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => selectForm("login")}>Sign in</button>
+          <button type="button" aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => selectForm("register")}>Use invite</button>
         </div>
         {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
         {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
@@ -261,18 +274,18 @@ function RunDirectory({ config, session, runs, members, busy, error, onRefresh, 
     });
   }
 
-  return <main className="mx-auto grid max-w-[1500px] grid-cols-12 gap-4 px-4 py-6">
+  return <main className="mx-auto grid max-w-[1500px] grid-cols-12 gap-4 px-4 py-6" data-theme="dark">
     <div className="col-span-full flex flex-wrap items-end justify-between gap-3">
-      <div><div className="eyebrow">Tenant workspace</div><h1 className="mt-1 text-2xl font-semibold text-slate-100">Choose a simulation run</h1><p className="mt-1 text-xs text-slate-500">Only runs returned by this tenant-scoped session are selectable.</p></div>
-      <button className="button" disabled={busy} onClick={onRefresh}>Refresh</button>
+      <div><div className="eyebrow">Tenant workspace</div><h1 className="mt-1 text-2xl font-semibold text-slate-100">Choose a simulation run</h1><p className="mt-1 text-xs text-slate-300">Only runs returned by this tenant-scoped session are selectable.</p></div>
+      <button type="button" className="button" disabled={busy} onClick={onRefresh}>Refresh</button>
     </div>
     {error && <div role="alert" className="col-span-full rounded-xl border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</div>}
     {actionError && <div role="alert" className="col-span-full rounded-xl border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{actionError}</div>}
 
     <Panel title={`Runs · ${runs.length}`} eyebrow="Tenant-scoped catalog" className="col-span-full lg:col-span-8">
       <div className="scrollbar max-h-[520px] overflow-y-auto p-4">
-        {runs.length ? <div className="space-y-2">{runs.map(run => <button key={run.run_id} className="flex w-full items-center justify-between gap-3 rounded-xl border border-mint-300/10 bg-ink-950/35 p-4 text-left hover:border-mint-300/30" onClick={() => onSelect(run)}>
-          <div><strong className="text-sm text-slate-200">{run.display_name}</strong><p className="mt-1 text-[10px] text-slate-600">{run.run_id} · {run.run_key}</p></div><Badge tone={run.status === "running" ? "good" : run.status === "failed" ? "bad" : "neutral"}>{run.status}</Badge>
+        {runs.length ? <div className="space-y-2">{runs.map(run => <button type="button" key={run.run_id} className="flex w-full items-center justify-between gap-3 rounded-xl border border-mint-300/10 bg-ink-950/35 p-4 text-left hover:border-mint-300/30" onClick={() => onSelect(run)}>
+          <div><strong className="text-sm text-slate-200">{run.display_name}</strong><p className="mt-1 text-[10px] text-slate-300">{run.run_id} · {run.run_key}</p></div><Badge tone={run.status === "running" ? "good" : run.status === "failed" ? "bad" : "neutral"}>{run.status}</Badge>
         </button>)}</div> : <Empty>No runs exist for this tenant yet.</Empty>}
       </div>
     </Panel>
@@ -280,27 +293,27 @@ function RunDirectory({ config, session, runs, members, busy, error, onRefresh, 
     <div className="col-span-full space-y-4 lg:col-span-4">
       {capabilities.createRuns ? <Panel title="Create run" eyebrow="Administrator">
         <form className="space-y-3 p-4" onSubmit={createRun}>
-          <label className="block text-xs text-slate-500">Display name<input className="field mt-1" maxLength={160} required value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>
-          <label className="block text-xs text-slate-500">Allowlisted profile<select className="field mt-1" required value={profile} onChange={event => setProfile(event.target.value)}>{config.profiles.map(slug => <option key={slug}>{slug}</option>)}</select></label>
+          <label className="block text-xs text-slate-300">Display name<input className="field mt-1" maxLength={160} required value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>
+          <label className="block text-xs text-slate-300">Allowlisted profile<select className="field mt-1" required value={profile} onChange={event => setProfile(event.target.value)}>{config.profiles.map(slug => <option key={slug}>{slug}</option>)}</select></label>
           <button className="button button-primary w-full" disabled={busy || actionBusy || !profile}>Create paused run</button>
         </form>
-      </Panel> : <Panel title="Observer access" eyebrow="Read only"><p className="p-4 text-xs leading-relaxed text-slate-500">You can inspect and follow tenant runs. Creation and controls require an administrator.</p></Panel>}
+      </Panel> : <Panel title="Observer access" eyebrow="Read only"><p className="p-4 text-xs leading-relaxed text-slate-300">You can inspect and follow tenant runs. Creation and controls require an administrator.</p></Panel>}
 
       {capabilities.administerTenant && <Panel title="Invite member" eyebrow="One-time credential">
         <form className="space-y-3 p-4" onSubmit={createInvite}>
-          <label className="block text-xs text-slate-500">Email<input className="field mt-1" type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} /></label>
-          <label className="block text-xs text-slate-500">Role<select className="field mt-1" value={inviteRole} onChange={event => setInviteRole(event.target.value)}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Administrator</option></select></label>
+          <label className="block text-xs text-slate-300">Email<input className="field mt-1" type="email" required value={inviteEmail} onChange={event => setInviteEmail(event.target.value)} /></label>
+          <label className="block text-xs text-slate-300">Role<select className="field mt-1" value={inviteRole} onChange={event => setInviteRole(event.target.value)}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Administrator</option></select></label>
           <button className="button w-full" disabled={busy || actionBusy}>Create invite</button>
         </form>
-        {oneTimeInvite && <div className="border-t border-mint-300/10 p-4"><div className="eyebrow">Copy now · shown once</div><code className="mt-2 block break-all rounded-lg bg-ink-950 p-3 text-xs text-mint-300">{oneTimeInvite.invite_token}</code><button className="button mt-2" disabled={actionBusy} onClick={revokeInvite}>Revoke invite</button></div>}
+        {oneTimeInvite && <div className="border-t border-mint-300/10 p-4"><div className="eyebrow">Copy now · shown once</div><code className="mt-2 block break-all rounded-lg bg-ink-950 p-3 text-xs text-mint-300">{oneTimeInvite.invite_token}</code><button type="button" className="button mt-2" disabled={actionBusy} onClick={revokeInvite}>Revoke invite</button></div>}
       </Panel>}
     </div>
 
     {capabilities.administerTenant && <Panel title={`Members · ${members.length}`} eyebrow="Role and session controls" className="col-span-full">
-      <div className="overflow-x-auto"><table className="data-table"><thead><tr><th>User UUID</th><th>Role</th><th>Status</th><th /></tr></thead><tbody>{members.map(member => {
+      <div className="overflow-x-auto"><table className="data-table" aria-label="Tenant members and role controls"><caption className="ae-table-caption-sr">Tenant members and role controls</caption><thead><tr><th scope="col">User UUID</th><th scope="col">Role</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead><tbody>{members.map(member => {
         const draft = memberDrafts[member.user_id] || member;
         const self = member.user_id === session.user_id;
-        return <tr key={member.user_id}><td><code className="text-[10px]">{member.user_id}</code>{self && <Badge tone="good">you</Badge>}</td><td><select className="field !w-auto !py-1.5" disabled={self} value={draft.role} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, role: event.target.value } }))}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Admin</option></select></td><td><select className="field !w-auto !py-1.5" disabled={self} value={draft.status} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, status: event.target.value } }))}><option value="active">Active</option><option value="revoked">Revoked</option></select></td><td><button className="button !min-h-8" disabled={self || busy || actionBusy} onClick={() => updateMember(member)}>Save</button></td></tr>;
+        return <tr key={member.user_id}><td><code className="text-[10px]">{member.user_id}</code>{self && <Badge tone="good">you</Badge>}</td><td><select aria-label={`Role for user ${member.user_id}`} className="field !w-auto !py-1.5" disabled={self} value={draft.role} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, role: event.target.value } }))}><option value="observer">Observer</option><option value="agent_owner">Agent owner</option><option value="admin">Admin</option></select></td><td><select aria-label={`Status for user ${member.user_id}`} className="field !w-auto !py-1.5" disabled={self} value={draft.status} onChange={event => setMemberDrafts(current => ({ ...current, [member.user_id]: { ...draft, status: event.target.value } }))}><option value="active">Active</option><option value="revoked">Revoked</option></select></td><td><button type="button" className="button !min-h-8" disabled={self || busy || actionBusy} onClick={() => updateMember(member)}>Save</button></td></tr>;
       })}</tbody></table></div>
     </Panel>}
   </main>;
@@ -315,6 +328,16 @@ export function HostedShell({ config }) {
   const [broadcast, setBroadcast] = useState(() => window.location.hash === "#broadcast");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const mountedRef = useRef(true);
+  const directoryRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      directoryRequestIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     const update = () => setBroadcast(window.location.hash === "#broadcast");
@@ -337,20 +360,29 @@ export function HostedShell({ config }) {
 
   const refreshDirectory = useCallback(async (current = session) => {
     if (!current) return;
+    const requestId = ++directoryRequestIdRef.current;
     setBusy(true); setError("");
     try {
       const runResult = await hostedApi(tenantApiPath("/runs", current.tenant_id));
+      if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
       const safeRuns = (runResult.runs || []).filter(run => run.tenant_id === current.tenant_id && isUuid(run.run_id));
       setRuns(safeRuns);
       if (current.role === "admin") {
         const memberResult = await hostedApi(tenantApiPath("/members", current.tenant_id));
+        if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
         setMembers((memberResult.members || []).filter(member => member.tenant_id === current.tenant_id));
       } else {
         setMembers([]);
       }
     } catch (reason) {
-      setError(errorMessage(reason));
-    } finally { setBusy(false); }
+      if (mountedRef.current && directoryRequestIdRef.current === requestId) {
+        setError(errorMessage(reason));
+      }
+    } finally {
+      if (mountedRef.current && directoryRequestIdRef.current === requestId) {
+        setBusy(false);
+      }
+    }
   }, [session]);
 
   async function authenticated(value) {
@@ -360,21 +392,29 @@ export function HostedShell({ config }) {
   }
 
   async function logout() {
+    directoryRequestIdRef.current += 1;
     setBusy(true); setError("");
     try { await hostedPost("/auth/logout"); }
-    catch (reason) { setError(errorMessage(reason)); }
+    catch (reason) { if (mountedRef.current) setError(errorMessage(reason)); }
     finally {
       syncRouting(null, null);
-      setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);
-      setBusy(false);
+      if (mountedRef.current) {
+        setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);
+        setBusy(false);
+      }
     }
   }
 
   async function created(runId) {
-    await refreshDirectory();
-    const result = await hostedApi(tenantApiPath(`/runs/${runId}`));
-    if (result.tenant_id === session.tenant_id) {
-      syncRouting(session, result);
+    const activeSession = session;
+    if (!activeSession) return;
+    const requestId = directoryRequestIdRef.current + 1;
+    await refreshDirectory(activeSession);
+    if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
+    const result = await hostedApi(tenantApiPath(`/runs/${runId}`, activeSession.tenant_id));
+    if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
+    if (result.tenant_id === activeSession.tenant_id) {
+      syncRouting(activeSession, result);
       setSelectedRun(result); setDirectoryOpen(false);
     }
   }
@@ -383,8 +423,14 @@ export function HostedShell({ config }) {
     if (config?.spectator?.enabled && broadcast) {
       return <HostedSpectatorLanding spectator={config.spectator} />;
     }
-    return <Welcome broadcast={Boolean(config?.spectator?.enabled)} spectator={config?.spectator || null}
-      access={<HostedAccess config={config} onAuthenticated={authenticated} />} />;
+    return (
+      <ErrorBoundary label="Manyworld welcome">
+        <Suspense fallback={<BootShell />}>
+          <Welcome broadcast={Boolean(config?.spectator?.enabled)} spectator={config?.spectator || null}
+            access={<HostedAccess config={config} onAuthenticated={authenticated} />} />
+        </Suspense>
+      </ErrorBoundary>
+    );
   }
   return <div className="min-h-screen">
     <SessionBar session={session} selectedRun={selectedRun} onChooseRun={() => { syncRouting(session, selectedRun); setDirectoryOpen(true); }} onLogout={logout} />
@@ -392,7 +438,13 @@ export function HostedShell({ config }) {
       onRefresh={() => refreshDirectory()} onSelect={run => { syncRouting(session, run); setSelectedRun(run); setDirectoryOpen(false); }}
       onCreated={created} onMembersChanged={() => refreshDirectory()} />
       : <>
-        {(session.role === "agent_owner" || session.role === "admin") && <AgentConnectionsPanel key={selectedRun.run_id} session={session} run={selectedRun} />}
+        {(session.role === "agent_owner" || session.role === "admin") && (
+          <ErrorBoundary label="External agent connections" compact resetKey={selectedRun.run_id}>
+            <Suspense fallback={<p role="status" className="mx-auto max-w-[1800px] px-3 pt-4 text-xs text-slate-300 sm:px-5">Loading external agent connections…</p>}>
+              <AgentConnectionsPanel key={selectedRun.run_id} session={session} run={selectedRun} />
+            </Suspense>
+          </ErrorBoundary>
+        )}
         <HostedCityWorkspace key={selectedRun.run_id} session={session} run={selectedRun} />
       </>}
   </div>;

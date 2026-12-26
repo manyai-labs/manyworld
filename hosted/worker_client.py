@@ -143,26 +143,38 @@ def _spawn_and_handshake(
         process.stdin.close()
 
         selector = selectors.DefaultSelector()
-        events: list[Any] = []
+        stdout_fd = process.stdout.fileno()
+        ready_buf = bytearray()
+        max_handshake_bytes = 65_536
         try:
-            selector.register(process.stdout, selectors.EVENT_READ)
+            selector.register(stdout_fd, selectors.EVENT_READ)
             deadline = time.monotonic() + float(timeout_seconds)
-            while True:
+            while b"\n" not in ready_buf:
                 if cancel_event is not None and cancel_event.is_set():
                     raise WorkerProcessError("worker startup cancelled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    break
+                    raise WorkerProcessError("timed out waiting for worker ready handshake")
                 events = selector.select(timeout=min(0.1, remaining))
-                if events:
+                if not events:
+                    continue
+                chunk = os.read(stdout_fd, 4096)
+                if not chunk:
                     break
+                ready_buf.extend(chunk)
+                if len(ready_buf) > max_handshake_bytes:
+                    raise WorkerProcessError("worker ready handshake exceeded byte limit")
         finally:
             selector.close()
         if cancel_event is not None and cancel_event.is_set():
             raise WorkerProcessError("worker startup cancelled")
-        if not events:
-            raise WorkerProcessError("timed out waiting for worker ready handshake")
-        raw_line = process.stdout.readline()
+        if b"\n" not in ready_buf and not ready_buf:
+            stderr_tail = process.stderr.read(4096).decode("utf-8", errors="replace").strip()
+            process.wait(timeout=5.0)
+            raise WorkerProcessError(
+                f"worker exited before ready (rc={process.returncode}): {stderr_tail[:240]}"
+            )
+        raw_line = bytes(ready_buf.split(b"\n", 1)[0])
         if not raw_line:
             stderr_tail = process.stderr.read(4096).decode("utf-8", errors="replace").strip()
             process.wait(timeout=5.0)
@@ -510,6 +522,14 @@ class WorkerProcessClient:
                     timeout=httpx.Timeout(connect=10.0, read=None, write=10.0, pool=10.0),
                 ) as response:
                     if response.status_code >= 400:
+                        if not self._closed:
+                            operational_log(
+                                logger,
+                                logging.WARNING,
+                                "hosted.worker.event_stream_rejected",
+                                pid=self.pid,
+                                status_code=int(response.status_code),
+                            )
                         return
                     async for line in response.aiter_lines():
                         if not line:

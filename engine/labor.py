@@ -338,3 +338,62 @@ class Labor:
                 (tick - max_age,))
         self.store.execute(
             "UPDATE jobs SET status='closed' WHERE status='open' AND tick < ?", (tick - max_age,))
+
+    def enforce_wage_floor(
+        self,
+        tick: int,
+        *,
+        operational_tick: int,
+        minimum_wage: int,
+        excluded_sectors: set[str] | frozenset[str],
+        phase: str = "NIGHT_CLOSE",
+    ) -> int:
+        """Close open vacancies posted below ``minimum_wage`` and reject pending applications."""
+        rows = self.store.query(
+            "SELECT j.id,j.firm_id,j.wage_cents,f.sector "
+            "FROM jobs j JOIN firms f ON f.id=j.firm_id "
+            "WHERE j.status='open' AND j.tick>=? AND j.wage_cents<? "
+            "AND f.status IN ('private','listed') ORDER BY j.id",
+            (int(operational_tick), int(minimum_wage)),
+        )
+        closed_count = 0
+        for job in rows:
+            if str(job["sector"] or "").strip().lower() in excluded_sectors:
+                continue
+            job_id = int(job["id"])
+            application_count = int(self.store.scalar(
+                "SELECT COUNT(*) FROM applications WHERE job_id=? "
+                "AND state IN ('pending','negotiating')",
+                (job_id,),
+                default=0,
+            ))
+            self.store.execute(
+                "UPDATE job_offers SET status='expired',decided_tick=? "
+                "WHERE status='pending' AND application_id IN "
+                "(SELECT id FROM applications WHERE job_id=?)",
+                (tick, job_id),
+            )
+            self.store.execute(
+                "UPDATE applications SET state='rejected' "
+                "WHERE job_id=? AND state IN ('pending','negotiating')",
+                (job_id,),
+            )
+            self.store.update("jobs", job_id, status="closed")
+            self.store.log_event(
+                tick,
+                "workforce_recovery_job_floor_enforced",
+                {
+                    "job_id": job_id,
+                    "firm_id": int(job["firm_id"]),
+                    "sector": str(job["sector"] or ""),
+                    "posted_wage_cents": int(job["wage_cents"]),
+                    "minimum_wage_cents": int(minimum_wage),
+                    "applications_rejected": application_count,
+                },
+                phase=phase,
+                subject_type="job",
+                subject_id=job_id,
+                importance=2.0,
+            )
+            closed_count += 1
+        return closed_count

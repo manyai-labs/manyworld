@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
+import sqlite3
 from typing import Any, Mapping, Sequence
 
 from .ledger import Ledger, SYS_GOV
@@ -14,6 +16,8 @@ from .semantics import (
 )
 from .store import Store
 from .local_participation import is_local
+
+_log = logging.getLogger("agent_economy.engine.politics")
 
 
 ALLOWED_POLICY_RULES = {
@@ -1044,14 +1048,21 @@ class PoliticalEconomy:
             rows = self.store.query(
                 "SELECT rule_key, value_json FROM policy_rules WHERE status='active' ORDER BY effective_tick ASC, id ASC"
             )
-        except Exception:
-            return
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).lower():
+                return
+            raise
         for row in rows:
             try:
                 self._apply_enacted_policy_side_effect(
                     str(row["rule_key"]), json.loads(str(row["value_json"]))
                 )
-            except (TypeError, ValueError, json.JSONDecodeError):
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                _log.warning(
+                    "politics.rehydrate_policy_invalid rule_key=%s error=%s",
+                    row["rule_key"],
+                    type(exc).__name__,
+                )
                 continue
 
     def run_nightly(self, tick: int) -> None:

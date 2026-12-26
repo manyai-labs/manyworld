@@ -17,7 +17,109 @@ from engine.packs.constitutional_rules import (
 )
 from engine.store import load_json
 from .construction import construction_projects_as_of, hidden_home_place_ids
+from .envelope import ordinary_principal_for_store
 from .legal_relief import monetary_relief_as_of
+
+_CAUSAL_TRACE_REDACTED_KEYS = frozenset({
+    "body",
+    "body_text",
+    "text",
+    "content",
+    "excerpt",
+    "memory_note",
+    "subject",
+    "message",
+    "rationale",
+    "rationale_summary",
+    "prompt",
+    "response",
+    "secret",
+    "password",
+    "token",
+    "cash_collateral_cents",
+    "bank_after",
+    "required_outflow_cents",
+})
+
+
+def _parse_strict_positive_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _message_fully_authorized(
+    policy: CommunicationPolicy,
+    principal: Principal,
+    msg_id: int,
+    as_of_tick: int,
+    *,
+    has_comm_messages: bool,
+) -> bool:
+    if not has_comm_messages:
+        return False
+    return all(
+        policy.can_read_field(principal, msg_id, field, as_of_tick).allowed
+        for field in (
+            MessageField.EXISTENCE,
+            MessageField.SUBJECT,
+            MessageField.PARTICIPANTS,
+            MessageField.BODY,
+        )
+    )
+
+
+def _sanitize_counterfactual_causal_trace(
+    value: Any,
+    policy: CommunicationPolicy,
+    principal: Principal,
+    as_of_tick: int,
+    *,
+    has_comm_messages: bool = True,
+) -> Any:
+    if isinstance(value, list):
+        sanitized_list = []
+        for item in value:
+            cleaned = _sanitize_counterfactual_causal_trace(
+                item, policy, principal, as_of_tick, has_comm_messages=has_comm_messages
+            )
+            if cleaned is not None:
+                sanitized_list.append(cleaned)
+        return sanitized_list
+    if isinstance(value, dict):
+        kind = str(value.get("kind") or "").casefold()
+        if kind == "memory":
+            return None
+        if kind == "message":
+            msg_id = _parse_strict_positive_int(value.get("id"))
+            if msg_id is None or not _message_fully_authorized(
+                policy, principal, msg_id, as_of_tick, has_comm_messages=has_comm_messages
+            ):
+                return None
+        for key, raw_msg in value.items():
+            if str(key).casefold() == "message_id" and raw_msg is not None:
+                msg_id = _parse_strict_positive_int(raw_msg)
+                if msg_id is None or not _message_fully_authorized(
+                    policy, principal, msg_id, as_of_tick, has_comm_messages=has_comm_messages
+                ):
+                    return {"visibility": "redacted"}
+        cleaned_dict: dict[str, Any] = {}
+        for key, item in value.items():
+            if str(key).casefold() in _CAUSAL_TRACE_REDACTED_KEYS:
+                continue
+            cleaned_item = _sanitize_counterfactual_causal_trace(
+                item, policy, principal, as_of_tick, has_comm_messages=has_comm_messages
+            )
+            if cleaned_item is None and isinstance(item, dict):
+                cleaned_dict[key] = {"visibility": "redacted"}
+            else:
+                cleaned_dict[key] = cleaned_item
+        return cleaned_dict
+    return value
 
 
 def _dicts(rows) -> list[dict[str, Any]]:
@@ -776,6 +878,12 @@ def build_politics_law_workspace(store, *, as_of_tick: int) -> dict:
         relief = monetary_relief_as_of(store, row["id"], tick)
         if relief is not None:
             row["monetary_relief"] = relief
+            if relief.get("visibility") == "withheld":
+                row["requested_remedy"] = None
+                row["settlement"] = None
+                row["metadata"] = {}
+                row["contract_id"] = None
+                row["claim_type"] = None
     if int(config.get("engine_semantics_version", 2)) >= 20:
         adjudicated = {r["obligation_id"] for r in store.query("SELECT l.obligation_id FROM legal_award_obligations l "
             "JOIN legal_awards a ON a.id=l.award_id WHERE a.tick<=?", (tick,))}
@@ -925,7 +1033,12 @@ def build_public_rule_revisions(
     return out
 
 
-def build_experiments_workspace(store, *, as_of_tick: int) -> dict:
+def build_experiments_workspace(
+    store,
+    *,
+    as_of_tick: int,
+    principal: Principal | None = None,
+) -> dict:
     from .decisions import build_decision_workspace
     tick = int(as_of_tick)
     current = tick == int(store.tick)
@@ -968,9 +1081,31 @@ def build_experiments_workspace(store, *, as_of_tick: int) -> dict:
         experiments = [_json_fields(row, "paired_seeds_json", "treatment_variables_json") for row in _dicts(store.query(
             "SELECT id,experiment_key,scenario_key,created_at,checkpoint_hash,paired_seeds_json,"
             "treatment_variables_json,status FROM counterfactual_experiments ORDER BY id"))]
-        results = [_json_fields(row, "metrics_json", "causal_trace_json") for row in _dicts(store.query(
+        resolved_principal = (
+            principal
+            if principal is not None
+            else ordinary_principal_for_store(store, as_of_tick=tick)
+        )
+        comm_policy = CommunicationPolicy(store)
+        has_comm_messages = bool(
+            store.query_one(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='comm_messages'"
+            )
+        )
+        results = []
+        for raw_row in _dicts(store.query(
             "SELECT id,experiment_id,arm,seed,run_id,replay_hash,metrics_json,causal_trace_json "
-            "FROM counterfactual_results ORDER BY experiment_id,arm,seed,id"))]
+            "FROM counterfactual_results ORDER BY experiment_id,arm,seed,id"
+        )):
+            item = _json_fields(raw_row, "metrics_json", "causal_trace_json")
+            item["causal_trace"] = _sanitize_counterfactual_causal_trace(
+                item.get("causal_trace"),
+                comm_policy,
+                resolved_principal,
+                tick,
+                has_comm_messages=has_comm_messages,
+            )
+            results.append(item)
     meta = store.get_meta()
     return {
         "run": {

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { BankExample } from "./BankExample";
 import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
@@ -196,14 +197,16 @@ export function Welcome({
       <Hero night={night} setNight={setNight} broadcast={broadcast} />
       {liveCityPrefix && (
         <section id="live-city" className="mw-wrap mw-live-city" aria-label="Live AI city">
-          <Suspense fallback={<div role="status" className="mw-live-city-loading">Loading live city map…</div>}>
-            <PublicLiveCity
-              worldProxyPrefix={liveCityPrefix}
-              seasonTitle={spectator?.season_title}
-              variant="landing"
-              theme={night ? "dark" : "light"}
-            />
-          </Suspense>
+          <ErrorBoundary label="Live AI city map" compact resetKey={liveCityPrefix}>
+            <Suspense fallback={<div role="status" className="mw-live-city-loading">Loading live city map…</div>}>
+              <PublicLiveCity
+                worldProxyPrefix={liveCityPrefix}
+                seasonTitle={spectator?.season_title}
+                variant="landing"
+                theme={night ? "dark" : "light"}
+              />
+            </Suspense>
+          </ErrorBoundary>
         </section>
       )}
       <BankExample />

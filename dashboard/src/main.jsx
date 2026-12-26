@@ -5,6 +5,7 @@ import { createBrowserRouter, useLocation } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import "./design/tokens.css";
 import App, { LocalRoutes } from "./App";
+import { ErrorBoundary, RouteErrorFallback } from "./components/ErrorBoundary";
 import "./index.css";
 import "./civic-weather-room.css";
 import "./ui/ui.css";
@@ -29,17 +30,23 @@ function RouteScrollReset() {
   return null;
 }
 
-const router = createBrowserRouter([{ path: "*", element: <>
-  <LocalRoutes />
-  <RouteScrollReset />
-</> }]);
+const router = createBrowserRouter([{
+  path: "*",
+  element: <>
+    <LocalRoutes />
+    <RouteScrollReset />
+  </>,
+  errorElement: <RouteErrorFallback label="Manyworld Observatory" />,
+}]);
 
 // Keep RouterProvider mounted inside App's local branch so hosted mode owns its
 // own in-memory Data Router without mutating the "/" hosted document path.
 createRoot(document.getElementById("root")).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App localRouter={router} renderLocalRouter={active => <RouterProvider router={active} />} />
-    </QueryClientProvider>
+    <ErrorBoundary label="Manyworld Observatory">
+      <QueryClientProvider client={queryClient}>
+        <App localRouter={router} renderLocalRouter={active => <RouterProvider router={active} />} />
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

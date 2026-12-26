@@ -84,6 +84,11 @@ FTS5_MEMORY_INDEX_TABLES = frozenset({
 })
 
 
+VALID_HASH_CONTRACT_IDS = frozenset(
+    f"hash-contract-v{version}" for version in range(1, 18) if version != 15
+)
+
+
 class HashContractError(RuntimeError):
     """Raised when storage no longer matches the frozen hash classification."""
 
@@ -91,7 +96,7 @@ class HashContractError(RuntimeError):
 def load_hash_contract(path: str | Path | None = None) -> dict:
     contract_path = Path(path) if path is not None else CONTRACT_PATH
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
-    if contract.get("id") not in {f"hash-contract-v{version}" for version in range(1, 18)}:
+    if contract.get("id") not in VALID_HASH_CONTRACT_IDS:
         raise HashContractError("unsupported hash contract")
     return contract
 
@@ -102,7 +107,8 @@ def _contract_for_database(database: Any) -> dict:
     try:
         row = connection.execute(
             "SELECT config_json FROM run_meta WHERE id=1").fetchone()
-        config = json.loads(str(row[0])) if row is not None else {}
+        parsed = json.loads(str(row[0])) if row is not None else {}
+        config = parsed if isinstance(parsed, dict) else {}
         semantics = int(config.get("engine_semantics_version", 0))
     except (sqlite3.Error, TypeError, ValueError, json.JSONDecodeError):
         semantics = 0
@@ -519,14 +525,14 @@ def contract_row_filter(table: str, contract: dict) -> str:
     cid = contract.get("id")
     if table == "schema_migrations":
         if cid == "hash-contract-v17":
-            return ""
+            return " WHERE version <= 41"
         if cid == "hash-contract-v16":
-            return " WHERE version NOT IN (36,37,38,39,40,41)"
+            return " WHERE version NOT IN (36,37,38,39,40,41) AND version <= 35"
         if cid == "hash-contract-v14":
-            return " WHERE version NOT IN (34,35,36,37,38,39,40,41)"
+            return " WHERE version NOT IN (34,35,36,37,38,39,40,41) AND version <= 33"
         if cid == "hash-contract-v13":
-            return " WHERE version NOT IN (33,34,35,36,37,38,39,40,41)"
-        return " WHERE version NOT IN (32,33,34,35,36,37,38,39,40,41)"
+            return " WHERE version NOT IN (33,34,35,36,37,38,39,40,41) AND version <= 32"
+        return " WHERE version NOT IN (32,33,34,35,36,37,38,39,40,41) AND version <= 31"
     if table == "commons_feed_policies" and cid != "hash-contract-v17":
         return " WHERE NOT (policy_key='hot' AND version=2)"
     return ""

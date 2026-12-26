@@ -485,7 +485,16 @@ export function WorkspaceShell() {
             />
           )}
         </div>
-        {runId && tick === "live" && <CityRunControls runId={runId} stale={transport.status !== "live"} hosted={hosted} canControl={canControl} compact={isCivilization} />}
+        {runId && tick === "live" && (
+          <CityRunControls
+            runId={runId}
+            stale={transport.status !== "live"}
+            hosted={hosted}
+            canControl={canControl}
+            compact={isCivilization}
+            paused={Boolean(activeSegment && activeSegment !== "world" && activeSegment !== "overview" && activeSegment !== "civilization")}
+          />
+        )}
       </header>
       {/*
         * The one thing the disclosure above cannot do: interrupt.

@@ -1,8 +1,10 @@
 import { useEffect, useReducer, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiRouting, observatoryWebSocketUrl } from "../hostedRouting.js";
+import { clientLog } from "../logging.js";
 import { announcedCursor, initialCursorState, reduceCursorState } from "./cursorReducer";
 import { shouldInvalidateOnHello } from "./projectionSocketCursor.js";
+import { shouldInvalidateWorldOsQuery } from "./projectionSocketInvalidation.js";
 
 function socketUrl(): string {
   return observatoryWebSocketUrl(window.location);
@@ -27,10 +29,17 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
     let stopped = false;
     let retry = 0;
     let timer = 0;
+    const invalidateWorldOs = (message: Record<string, unknown>) => {
+      queryClient.invalidateQueries({
+        queryKey: ["world-os"],
+        predicate: query => shouldInvalidateWorldOsQuery(query.queryKey, message),
+      });
+    };
     const connect = () => {
       if (stopped) return;
       socket = new WebSocket(socketUrl());
       socket.addEventListener("open", () => {
+        if (stopped) return;
         retry = 0;
         // The server's mandatory first frame is the authoritative hello; a
         // client hello only asks for backfill after a cursor it already holds.
@@ -46,6 +55,7 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
         }
       });
       socket.addEventListener("message", event => {
+        if (stopped) return;
         try {
           const message = JSON.parse(event.data);
           // Hosted WebSockets deliver run_status + tick frames without a local
@@ -72,8 +82,10 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
               previousState,
               message,
             })) {
-              queryClient.invalidateQueries({ queryKey: ["world-os"] });
+              invalidateWorldOs(message);
               queryClient.invalidateQueries({ queryKey: ["city-run-status"] });
+              queryClient.invalidateQueries({ queryKey: ["living-civ", "overview"] });
+              queryClient.invalidateQueries({ queryKey: ["living-civ", "pulse"] });
             }
             if (recoveringLineage) {
               lineageRecovery.current = false;
@@ -93,13 +105,13 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
           if (message.type === "projection_delta"
               && nextState.staleReason === "lineage_mismatch") {
             lineageRecovery.current = true;
-            queryClient.invalidateQueries({ queryKey: ["world-os"] });
+            invalidateWorldOs({ ...message, forceFullResync: true });
             socket?.close();
             return;
           }
           if (message.type === "projection_delta"
               && nextState.staleReason === "cursor_gap") {
-            queryClient.invalidateQueries({ queryKey: ["world-os"] });
+            invalidateWorldOs({ ...message, forceFullResync: true });
             socket?.send(JSON.stringify({ type: "hello", event_cursor: before }));
             return;
           }
@@ -107,7 +119,7 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
             const recovered = Number(message.event_cursor);
             if (Number.isFinite(recovered)) cursor.current = recovered;
             if (!historical) {
-              queryClient.invalidateQueries({ queryKey: ["world-os"] });
+              invalidateWorldOs(message);
             }
           }
           if (message.type === "tick") {
@@ -116,8 +128,10 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
             legacyTick.current = Number.isFinite(nextTick) ? nextTick : previousTick;
             if (!historical && !projectionProtocol.current && Number.isFinite(nextTick)
                 && (apiRouting().hosted || (previousTick !== null && nextTick > previousTick))) {
-              queryClient.invalidateQueries({ queryKey: ["world-os"] });
+              invalidateWorldOs(message);
               queryClient.invalidateQueries({ queryKey: ["city-run-status"] });
+              queryClient.invalidateQueries({ queryKey: ["living-civ", "overview"] });
+              queryClient.invalidateQueries({ queryKey: ["living-civ", "pulse"] });
             }
           }
           const deltaAccepted = (
@@ -129,7 +143,9 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
           );
           if (deltaAccepted) {
             cursor.current = nextCursor;
-            queryClient.invalidateQueries({ queryKey: ["world-os"] });
+            invalidateWorldOs(message);
+            queryClient.invalidateQueries({ queryKey: ["living-civ", "overview"] });
+            queryClient.invalidateQueries({ queryKey: ["living-civ", "pulse"] });
           }
           if (message.type === "projection_invalidated") {
             // A truncated same-socket recovery names the cursor the server is
@@ -137,10 +153,18 @@ export function useProjectionSocket(historical: boolean, enabled = true) {
             // the gap the refetch below is already closing.
             const invalidatedCursor = announcedCursor(message);
             if (invalidatedCursor !== null) cursor.current = invalidatedCursor;
-            queryClient.invalidateQueries({ queryKey: ["world-os"] });
+            invalidateWorldOs(message);
           }
-        } catch {
-          // Malformed transport data is ignored and never enters query state.
+        } catch (reason) {
+          // Malformed transport data never enters query state, but still logs for diagnosis.
+          clientLog(
+            "dashboard.ws.message_failed",
+            {
+              error_type: reason instanceof Error ? reason.name : typeof reason,
+              error: reason instanceof Error ? reason.message : String(reason),
+            },
+            "warn",
+          );
         }
       });
       socket.addEventListener("close", () => {

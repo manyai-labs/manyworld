@@ -24,7 +24,7 @@
  * SALIENCE — tracks exceptionality, never frequency.
  */
 
-:root {
+:root, [data-theme="dark"] {
   color-scheme: dark;
 
   /* ---- surface + line ---- */

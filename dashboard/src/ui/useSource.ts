@@ -25,6 +25,8 @@ export type Source<T> = {
   queued: boolean;
   data: T | undefined;
   error: Error | null;
+  /** True when showing a retained previous payload while the latest refresh failed. */
+  staleError?: boolean;
   /** Round trip of the last completed fetch, in milliseconds. Measured, not assumed. */
   latencyMs: number | null;
   receivedAt: number | null;
@@ -86,6 +88,7 @@ export function useSource<T>(options: {
   });
 
   const envelope = query.data;
+  const staleError = Boolean(envelope && query.error);
   const status: SourceStatus = envelope
     ? "resolved"
     : query.error
@@ -99,6 +102,7 @@ export function useSource<T>(options: {
     queued: !enabled && !envelope && !query.error,
     data: envelope?.payload,
     error: query.error ?? null,
+    staleError,
     latencyMs: envelope?.latencyMs ?? null,
     receivedAt: envelope?.receivedAt ?? null,
     refetching: Boolean(envelope) && query.isFetching,

@@ -11,6 +11,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
@@ -43,87 +44,97 @@ class ReplayReader:
             raise ValueError("max_connections must be at least 1")
         self.runs_dir = Path(runs_dir)
         self.max_connections = max_connections
+        self._lock = threading.RLock()
         self._conns: OrderedDict[str, sqlite3.Connection] = OrderedDict()
 
     # ── connections (read-only, cached) ──────────────────────────────────────
     def _conn(self, run_id: str) -> Optional[sqlite3.Connection]:
-        if not _RUN_ID.match(run_id or ""):
-            return None
-        if run_id in self._conns:
-            conn = self._conns.pop(run_id)
+        with self._lock:
+            if not _RUN_ID.match(run_id or ""):
+                return None
+            if run_id in self._conns:
+                conn = self._conns.pop(run_id)
+                self._conns[run_id] = conn
+                return conn
+            path = self.runs_dir / f"{run_id}.db"
+            if not path.exists():
+                return None
+            conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True,
+                                   check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                is_run = conn.execute(
+                    "SELECT run_id FROM run_meta WHERE id=1").fetchone() is not None
+            except sqlite3.Error:
+                is_run = False
+            if not is_run:
+                # Sidecar databases (for example the operator workspace) share the
+                # runs directory but are not replayable runs: report "not found"
+                # instead of failing inside every reader.
+                conn.close()
+                return None
             self._conns[run_id] = conn
+            while len(self._conns) > self.max_connections:
+                _, stale = self._conns.popitem(last=False)
+                stale.close()
             return conn
-        path = self.runs_dir / f"{run_id}.db"
-        if not path.exists():
-            return None
-        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True,
-                               check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        try:
-            is_run = conn.execute(
-                "SELECT run_id FROM run_meta WHERE id=1").fetchone() is not None
-        except sqlite3.Error:
-            is_run = False
-        if not is_run:
-            # Sidecar databases (for example the operator workspace) share the
-            # runs directory but are not replayable runs: report "not found"
-            # instead of failing inside every reader.
-            conn.close()
-            return None
-        self._conns[run_id] = conn
-        while len(self._conns) > self.max_connections:
-            _, stale = self._conns.popitem(last=False)
-            stale.close()
-        return conn
 
     def close(self) -> None:
-        while self._conns:
-            _, conn = self._conns.popitem(last=False)
-            conn.close()
+        with self._lock:
+            while self._conns:
+                _, conn = self._conns.popitem(last=False)
+                conn.close()
 
     # ── catalogue ────────────────────────────────────────────────────────────
     def list_runs(self) -> list[dict]:
-        out = []
-        for db in sorted(self.runs_dir.glob("*.db")):
-            run_id = db.stem
-            conn = self._conn(run_id)
-            if conn is None:
-                continue
-            try:
-                meta = conn.execute(
-                    "SELECT run_id, seed, status, tick, created_at FROM run_meta WHERE id=1"
-                ).fetchone()
-            except sqlite3.Error:
-                continue
-            if not meta:
-                continue
-            out.append({"run_id": meta["run_id"], "file": run_id, "seed": meta["seed"],
-                        "status": meta["status"], "ticks": int(meta["tick"]),
-                        "created_at": meta["created_at"]})
-        return out
+        with self._lock:
+            out = []
+            for db in sorted(self.runs_dir.glob("*.db")):
+                run_id = db.stem
+                conn = self._conn(run_id)
+                if conn is None:
+                    continue
+                try:
+                    meta = conn.execute(
+                        "SELECT run_id, seed, status, tick, created_at FROM run_meta WHERE id=1"
+                    ).fetchone()
+                except sqlite3.Error:
+                    continue
+                if not meta:
+                    continue
+                out.append({"run_id": meta["run_id"], "file": run_id, "seed": meta["seed"],
+                            "status": meta["status"], "ticks": int(meta["tick"]),
+                            "created_at": meta["created_at"]})
+            return out
 
     def summary(self, run_id: str) -> Optional[dict]:
-        conn = self._conn(run_id)
-        if conn is None:
-            return None
-        meta = conn.execute("SELECT * FROM run_meta WHERE id=1").fetchone()
-        agents = conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
-        firms = conn.execute("SELECT COUNT(*) FROM firms").fetchone()[0]
-        return {"run_id": meta["run_id"], "seed": meta["seed"], "status": meta["status"],
-                "ticks": int(meta["tick"]), "agents": int(agents), "firms": int(firms)}
+        with self._lock:
+            conn = self._conn(run_id)
+            if conn is None:
+                return None
+            meta = conn.execute("SELECT * FROM run_meta WHERE id=1").fetchone()
+            agents = conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]
+            firms = conn.execute("SELECT COUNT(*) FROM firms").fetchone()[0]
+            return {"run_id": meta["run_id"], "seed": meta["seed"], "status": meta["status"],
+                    "ticks": int(meta["tick"]), "agents": int(agents), "firms": int(firms)}
 
     # ── full metric series (the client truncates at the slider tick) ─────────
     def metrics(self, run_id: str, names: Optional[str] = None) -> Optional[dict]:
-        conn = self._conn(run_id)
-        if conn is None:
-            return None
-        wanted = [n.strip() for n in (names or ",".join(HEADLINE_METRICS)).split(",") if n.strip()]
-        wanted = wanted[:50]
-        from server.projections.metric_series import metric_series_for_display
-        return {name: points for name, points in metric_series_for_display(conn, wanted).items() if points}
+        with self._lock:
+            conn = self._conn(run_id)
+            if conn is None:
+                return None
+            wanted = [n.strip() for n in (names or ",".join(HEADLINE_METRICS)).split(",") if n.strip()]
+            wanted = wanted[:50]
+            from server.projections.metric_series import metric_series_for_display
+            return {name: points for name, points in metric_series_for_display(conn, wanted).items() if points}
 
     # ── one tick's world, as the dashboard panels expect it ─────────────────
     def tick_view(self, run_id: str, tick: int) -> Optional[dict]:
+        with self._lock:
+            return self._tick_view_unlocked(run_id, tick)
+
+    def _tick_view_unlocked(self, run_id: str, tick: int) -> Optional[dict]:
         conn = self._conn(run_id)
         if conn is None:
             return None

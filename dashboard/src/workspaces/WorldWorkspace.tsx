@@ -2,12 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ReactNo
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { projectionApi, workspaceApi } from '../app/api';
-import { cityActivityMarkers, cityRuntimeMatches, loadCityConversations, loadCityProjection } from '../app/cityProjection.js';
+import { cityActivityMarkers, cityRuntimeMatches, loadCityConversations, loadCityProjection } from '../app/cityProjectionApi.js';
 import { cityEvidenceParams, cityWorkspaceHref } from '../app/cityNavigation.js';
 import { useHostedSession } from '../app/hostedContext';
 import { parseObserverViewState } from '../app/observerViewState';
+import { CityDetailPanel } from '../components/CityDetailPanel';
 import { CivicCity } from '../components/CivicCity';
-import { useModalFocus } from '../components/useModalFocus';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 import { CityActivityPanel, useCityActivity } from '../city/CityActivityPanel';
 import { UrbanDevelopment, type CityProposal } from '../city/UrbanDevelopment';
 import { CityControls } from '../city/CityControls';
@@ -28,16 +29,6 @@ const PANELS = [
   ['multiverse','Multiverse'],
   ['season','Season'],
 ];
-
-function CityDetailPanel({title,children,onClose}:{title:string;children:ReactNode;onClose:()=>void}) {
-  const ref=useModalFocus({onEscape:onClose});
-  return <div className="city-panel-backdrop" onMouseDown={e=>{if(e.currentTarget===e.target)onClose();}}>
-    <section className="city-detail-panel" role="dialog" aria-modal="true" aria-label={title+' in City'} ref={ref} tabIndex={-1}>
-      <header className="city-panel-heading"><div><p className="world-os-kicker">City details</p><h2>{title}</h2></div><button onClick={onClose}>Back to City · Esc</button></header>
-      {children}
-    </section>
-  </div>;
-}
 
 export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNode}) {
   const hostedSession=useHostedSession();
@@ -61,16 +52,17 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
   // Snapshots describe the last committed day. Current clock state can change
   // before the next snapshot commits, so never use snapshot status for Live.
   const liveClock=tick==='live'&&!observerState.fork;
+  const backgroundPaused=Boolean(panel);
   const clock=useQuery({
     queryKey:['city-run-status',runId],
     queryFn:({signal})=>workspaceApi<{run_id:string;status:string;running:boolean;tick?:number}>('/api/run/status',{signal}),
-    enabled:liveClock,retry:false,refetchInterval:1000,
+    enabled:liveClock,staleTime:900,retry:false,refetchInterval:backgroundPaused?false:1000,
   });
   const city=useQuery({
     queryKey:['world-os',runId,observerState.fork,'world-city',tick,cityState.population],
     queryFn:({signal})=>loadCityProjection({...cityState,runId},path=>projectionApi(path,signal)),
     retry:false,
-    refetchInterval:query=>tick==='live'&&!TERMINAL.has(String(query.state.data?.overview.data.summary?.status||'').toLowerCase())?3000:false,
+    refetchInterval:query=>!backgroundPaused&&tick==='live'&&!TERMINAL.has(String(query.state.data?.overview.data.summary?.status||'').toLowerCase())?3000:false,
   });
   const frame=!city.error?city.data?.envelope:null;
   const liveFrameMatches=frameMatchesLiveRun({
@@ -142,7 +134,7 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
     if(diffTick&&diffTick!=='live')q.set('diffTick',diffTick);
     return '/runs/'+encodeURIComponent(runId)+'/multiverse?'+q;
   };
-  const pollRuntime=!hosted&&tick==='live'&&cityState.view!=='recorded'&&Boolean(frame)&&!TERMINAL.has(String(summary?.status));
+  const pollRuntime=!backgroundPaused&&!hosted&&tick==='live'&&cityState.view!=='recorded'&&Boolean(frame)&&!TERMINAL.has(String(summary?.status));
   const runtime=useQuery({
     queryKey:['llm-runtime',runId,observerState.fork],
     queryFn:({signal})=>workspaceApi<any>('/api/llm/runtime',{signal}),
@@ -204,20 +196,20 @@ export function WorldWorkspace({panel,children}:{panel?:string;children?:ReactNo
         conversations={!conversations.error&&conversations.data?.mapSnapshot===frame?.snapshot_version?conversations.data?.data:null}
         conversationsLoading={conversations.isLoading} conversationsError={conversations.error instanceof Error?conversations.error.message:''}
         lineage={frame?{semantics:frame.semantics_version,projection:frame.projection_version,policy:frame.policy_version}:null}
-        render3d={({visibleAgents,selected,onOpenEvidence}:any)=><Suspense fallback={<p role="status">Loading 3D city…</p>}>
+        render3d={({visibleAgents,selected,onOpenEvidence}:any)=><ErrorBoundary label="3D city viewport" compact resetKey={`${runId}:${tick}`}><Suspense fallback={<p role="status">Loading 3D city…</p>}>
           <CityViewport embedded envelope={frame} snapshot={activity.data} runId={runId} tick={tick}
             status={status||''} stale={stale} loading={city.isLoading}
             error={city.error instanceof Error?city.error.message:''} visibleAgentIds={visibleAgents.map((a:any)=>Number(a.id))}
             selectedAgentId={selected?.id??null} onSelect={updateCity} onOpenEvidence={onOpenEvidence} followId={cityState.follow} proposal={proposal} observerState={cityState}
             deltaOverlay={frameMatchesDelta?activeDelta?.map||null:null}
             onFallback={()=>updateCity({view:'atlas'})}/>
-        </Suspense>}
+        </Suspense></ErrorBoundary>}
       />
       <CityActivityPanel activity={activity} runId={runId} tick={tick} onSelect={projection.setObserverState}/>
     </div>
     {!hosted&&<details className="city-secondary"><summary>Construction & citizen actions</summary>
-      <UrbanDevelopment runId={runId} tick={tick} fork={observerState.fork} stale={stale} onPreview={setProposal}/>
-      {tick==='live'?<CityControls showClock={false} runId={runId} selectedAgentId={observerState.agent} stale={stale}/>:<p>Historical inspection is read-only. Return to Live to use citizen actions.</p>}
+      <UrbanDevelopment runId={runId} tick={tick} fork={observerState.fork} stale={stale} paused={backgroundPaused} onPreview={setProposal}/>
+      {tick==='live'?<CityControls showClock={false} runId={runId} selectedAgentId={observerState.agent} stale={stale} paused={backgroundPaused}/>:<p>Historical inspection is read-only. Return to Live to use citizen actions.</p>}
     </details>}
     {!hosted&&<details className="city-secondary"><summary>Provider diagnostics</summary>
       {tick!=='live'?<p>Current provider activity is unavailable in historical views.</p>:runtime.error?<p role="alert">Runtime telemetry is unavailable.</p>:currentRuntime?<>

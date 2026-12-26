@@ -4,15 +4,24 @@ from __future__ import annotations
 from engine.store import load_json
 
 from .activity import project_event_activity
-from .decisions import observer_event_payload
-from .education import PRIVATE_EVENT_TYPES, is_private_housing_event
+from .decisions import is_private_bank_funding_event, observer_event_payload
+from .education import PRIVATE_EVENT_TYPES, is_private_education_event, is_private_housing_event
 
 
 def _safe_event(row) -> dict:
-    if row["kind"] in PRIVATE_EVENT_TYPES or is_private_housing_event(
-            row["kind"], load_json(row["payload_json"], {}) or {}):
+    payload = load_json(row["payload_json"], {}) or {}
+    private_subject = (
+        row["kind"] in PRIVATE_EVENT_TYPES
+        or is_private_education_event(row["kind"], payload)
+        or is_private_housing_event(row["kind"], payload)
+        or (
+            is_private_bank_funding_event(row["kind"], payload)
+            and str(row["subject_type"] or "").casefold() == "agent"
+        )
+    )
+    if private_subject:
         row = dict(row)
-        row.update(subject_id=None,subject_type=None)
+        row.update(subject_id=None, subject_type=None)
     return {
         "id": int(row["id"]),
         "tick": int(row["tick"]),
@@ -21,7 +30,7 @@ def _safe_event(row) -> dict:
         "subject_type": row["subject_type"],
         "subject_id": int(row["subject_id"]) if row["subject_id"] is not None else None,
         "importance": float(row["importance"]),
-        "payload": observer_event_payload(row["kind"], load_json(row["payload_json"], {}) or {}),
+        "payload": observer_event_payload(row["kind"], payload),
         "activity": project_event_activity(row, historical=True),
     }
 

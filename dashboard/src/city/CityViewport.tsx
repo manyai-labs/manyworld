@@ -48,22 +48,38 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
     if(item.entityType==='agent')next.set('agent',String(item.entityId));else next.delete('agent');
     setParams(next,{replace:true});
   };
+  const failure=error||parsed.error||graphicsError;
+  const followKey=followId&&selected?.entityType==='agent'&&selected.entityId===followId?selected.key:null;
+  const syncRef=useRef({city,visible,selectedKey:selected?.key||null,events,running,deltaOverlay,cameraBookmark,followKey,embedded,proposal:proposal||null,allowPlayback:!failure&&!stale&&!loading});
+  syncRef.current={city,visible,selectedKey:selected?.key||null,events,running,deltaOverlay,cameraBookmark,followKey,embedded,proposal:proposal||null,allowPlayback:!failure&&!stale&&!loading};
   useEffect(()=>{
-    if(!host.current)return;
+    let cancelled=false;
     let instance:CityScene|undefined;
-    try{
-      instance=new CityScene(host.current,key=>pickRef.current(key),()=>setReady(true),setGraphicsError,value=>{
-        setStats(previous=>previous&&previous.calls===value.calls&&previous.triangles===value.triangles&&previous.geometries===value.geometries&&previous.textures===value.textures?previous:value);
-      },value=>cameraChangeRef.current(value),setPlayback);
-      scene.current=instance;
-    }catch(e){setGraphicsError('3D graphics are unavailable on this device. The 2D atlas remains available.');}
-    return()=>{instance?.dispose();scene.current=null;};
+    // Defer WebGLRenderer creation past React StrictMode's synchronous probe unmount so we never
+    // initialize and immediately discard a duplicate GPU/SwiftShader context on mount.
+    queueMicrotask(()=>{
+      if(cancelled||!host.current)return;
+      try{
+        instance=new CityScene(host.current,key=>pickRef.current(key),()=>setReady(true),setGraphicsError,value=>{
+          setStats(previous=>previous&&previous.calls===value.calls&&previous.triangles===value.triangles&&previous.geometries===value.geometries&&previous.textures===value.textures?previous:value);
+        },value=>cameraChangeRef.current(value),setPlayback);
+        scene.current=instance;
+        const s=syncRef.current;
+        if(s.city)instance.update(s.city,s.visible,s.selectedKey,s.events,s.running,s.deltaOverlay);
+        else instance.clear();
+        instance.restoreCamera(s.cameraBookmark);
+        instance.follow(s.followKey);
+        if(s.embedded)instance.preview(s.proposal);
+        instance.allowPlayback(s.allowPlayback);
+      }catch(e){setGraphicsError('3D graphics are unavailable on this device. The 2D atlas remains available.');}
+    });
+    return()=>{cancelled=true;instance?.dispose();scene.current=null;};
   },[]);
   useEffect(()=>{if(city)scene.current?.update(city,visible,selected?.key||null,events,running,deltaOverlay);else scene.current?.clear();},[city,visible,selected?.key,events,running,deltaOverlay]);
   // Back can cancel an uncommitted router transition after the scene already
   // moved. Reapply on navigation even when the bookmark string is unchanged.
   useEffect(()=>{scene.current?.restoreCamera(cameraBookmark);},[cameraBookmark,ready,location]);
-  useEffect(()=>{scene.current?.follow(followId&&selected?.entityType==='agent'&&selected.entityId===followId?selected.key:null);},[city,selected?.key,followId,ready,location]);
+  useEffect(()=>{scene.current?.follow(followKey);},[city,selected?.key,followId,followKey,ready,location]);
   useEffect(()=>{if(embedded)scene.current?.preview(proposal||null);},[embedded,proposal,ready]);
   const evidenceUrl=(item:CityInstance)=>{
     const scope=new URLSearchParams();if(params.get('fork'))scope.set('fork',params.get('fork')!);if(historical)scope.set('tick',tick);
@@ -71,7 +87,6 @@ export default function CityViewport({envelope,snapshot,runId,tick,status,stale,
     if(item.entityType==='place')scope.set('place',String(item.entityId));
     return `/runs/${encodeURIComponent(runId)}/${path}?${scope}`;
   };
-  const failure=error||parsed.error||graphicsError;
   useEffect(()=>{scene.current?.allowPlayback(!failure&&!stale&&!loading);},[failure,stale,loading]);
   const persistCamera=()=>{const value=scene.current?.cameraState();if(value)cameraChangeRef.current(value);};
   const camera=(action:Parameters<CityScene['cameraAction']>[0])=>{scene.current?.cameraAction(action);persistCamera();};

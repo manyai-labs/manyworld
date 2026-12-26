@@ -163,7 +163,7 @@ export function SourceMeta({ source, note }: { source: Source<unknown>; note?: R
   return <span className="ae-pmeta">
     <b className="mono">{source.label}</b>
     {source.error
-      ? <span className="ae-pmeta-bad">unavailable</span>
+      ? <span className="ae-pmeta-bad">{source.staleError ? "stale · unavailable" : "unavailable"}</span>
       : source.queued
         ? <span>queued behind the fast sources</span>
         : waiting

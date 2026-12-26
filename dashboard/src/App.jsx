@@ -1,21 +1,59 @@
+import { lazy, Suspense, useEffect } from "react";
 import { BootShell } from "./components/BootShell";
-import { HostedShell } from "./components/HostedShell";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { useHostedMode } from "./hooks/useHostedMode";
 import { Route, Routes } from "react-router";
-import { WorldOSApp } from "./app/WorldOSApp";
-import { LocalCityHome } from "./app/LocalCityHome";
+
+const LazyHostedShell = lazy(() =>
+  import("./components/HostedShell").then((mod) => ({ default: mod.HostedShell })),
+);
+const LazyWorldOSApp = lazy(() =>
+  import("./app/WorldOSApp").then((mod) => ({ default: mod.WorldOSApp })),
+);
+const LazyLocalCityHome = lazy(() =>
+  import("./app/LocalCityHome").then((mod) => ({ default: mod.LocalCityHome })),
+);
+
+function HostedShell(props) {
+  return (
+    <ErrorBoundary label="Hosted observatory">
+      <Suspense fallback={<BootShell />}>
+        <LazyHostedShell {...props} />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export function LocalRoutes() {
-  return <Routes>
-    <Route path="/runs/:runId/*" element={<WorldOSApp />} />
-    <Route path="/commons/*" element={<LocalCityHome destination="commons" />} />
-    <Route path="/observatory" element={<LocalCityHome />} />
-    <Route path="*" element={<LocalCityHome />} />
-  </Routes>;
+  return (
+    <ErrorBoundary label="Observatory route">
+      <Suspense fallback={<BootShell />}>
+        <Routes>
+          <Route path="/runs/:runId/*" element={<LazyWorldOSApp />} />
+          <Route path="/commons/*" element={<LazyLocalCityHome destination="commons" />} />
+          <Route path="/observatory" element={<LazyLocalCityHome />} />
+          <Route path="*" element={<LazyLocalCityHome />} />
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
+  );
 }
 
 export default function App({ localRouter = null, renderLocalRouter = null } = {}) {
   const mode = useHostedMode();
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const { pathname, search } = window.location;
+    if (!pathname.startsWith("/runs/")) return;
+    void import("./app/WorldOSApp").catch(() => {});
+    if (/\/world(?:\/|$)/.test(pathname)) {
+      void import("./workspaces/WorldWorkspace").catch(() => {});
+    }
+    const qs = new URLSearchParams(search);
+    if (qs.get("view") === "3d" || qs.get("cityView") === "3d") {
+      void import("./city/CityViewport").catch(() => {});
+    }
+  }, []);
   // Hosted mode is only ever entered on a confirmed, valid hosted config, so its
   // shell and API routing can never be reached by presumption alone.
   if (mode.hosted) return <HostedShell config={mode.config} />;

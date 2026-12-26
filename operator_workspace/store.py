@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
+
+_log = logging.getLogger("agent_economy.operator_workspace")
 
 
 class WorkspaceConflict(RuntimeError):
@@ -123,6 +127,7 @@ class OperatorWorkspace:
     def __init__(self, path: str | Path, *, world_path: str | Path | None = None,
                  existing_only: bool = False):
         self.path = Path(path).resolve()
+        self._lock = threading.RLock()
         if world_path is not None and self.path == Path(world_path).resolve():
             raise ValueError("operator workspace must be separate from world storage")
         if existing_only:
@@ -138,13 +143,15 @@ class OperatorWorkspace:
         self.conn.commit()
 
     def close(self) -> None:
-        self.conn.close()
+        with self._lock:
+            self.conn.close()
 
     def get_saved_view(self, *, owner_id: str, route: str) -> dict:
         record_id = hashlib.sha256(_json([owner_id, route]).encode()).hexdigest()
-        row = self.conn.execute(
-            "SELECT version,state_json FROM saved_views WHERE id=? AND owner_id=? AND route=?",
-            (record_id, owner_id, route)).fetchone()
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT version,state_json FROM saved_views WHERE id=? AND owner_id=? AND route=?",
+                (record_id, owner_id, route)).fetchone()
         return {"version": int(row["version"]), "state": json.loads(row["state_json"])} if row else {
             "version": 0, "state": {"entries": []}}
 
@@ -154,23 +161,24 @@ class OperatorWorkspace:
     ) -> dict:
         """Store a validated navigation set with atomic optimistic concurrency."""
         record_id = hashlib.sha256(_json([owner_id, route]).encode()).hexdigest()
-        with self.conn:
-            if expected_version == 0:
-                cursor = self.conn.execute(
-                    "INSERT OR IGNORE INTO saved_views "
-                    "(id,owner_id,name,route,state_json,version,updated_at) VALUES (?,?,?,?,?,1,?)",
-                    (record_id, owner_id, "City observations", route, _json({"entries": entries}), _now()))
-            else:
-                cursor = self.conn.execute(
-                    "UPDATE saved_views SET state_json=?,version=version+1,updated_at=? "
-                    "WHERE id=? AND owner_id=? AND route=? AND version=?",
-                    (_json({"entries": entries}), _now(), record_id, owner_id, route, expected_version))
-            if cursor.rowcount != 1:
-                raise WorkspaceConflict("saved observation version conflict")
-            self.append_audit(
-                owner_id=owner_id, action="investigation_write", run_id=run_id, fork_id=fork_id,
-                stable_ref={"kind": "city_observations", "id": record_id}, outcome="saved_view_updated")
-        return self.get_saved_view(owner_id=owner_id, route=route)
+        with self._lock:
+            with self.conn:
+                if expected_version == 0:
+                    cursor = self.conn.execute(
+                        "INSERT OR IGNORE INTO saved_views "
+                        "(id,owner_id,name,route,state_json,version,updated_at) VALUES (?,?,?,?,?,1,?)",
+                        (record_id, owner_id, "City observations", route, _json({"entries": entries}), _now()))
+                else:
+                    cursor = self.conn.execute(
+                        "UPDATE saved_views SET state_json=?,version=version+1,updated_at=? "
+                        "WHERE id=? AND owner_id=? AND route=? AND version=?",
+                        (_json({"entries": entries}), _now(), record_id, owner_id, route, expected_version))
+                if cursor.rowcount != 1:
+                    raise WorkspaceConflict("saved observation version conflict")
+                self.append_audit(
+                    owner_id=owner_id, action="investigation_write", run_id=run_id, fork_id=fork_id,
+                    stable_ref={"kind": "city_observations", "id": record_id}, outcome="saved_view_updated")
+            return self.get_saved_view(owner_id=owner_id, route=route)
 
     def create_investigation(
         self, *, owner_id: str, title: str, run_id: str, fork_id: str | None = None,
@@ -181,110 +189,113 @@ class OperatorWorkspace:
             raise ValueError("investigation title must contain 1 to 160 characters")
         record_id = str(uuid4())
         now = _now()
-        self.conn.execute(
-            "INSERT INTO investigations "
-            "(id,owner_id,title,run_id,fork_id,pinned_tick,query_json,layout_json,version,"
-            "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)",
-            (record_id, str(owner_id), title, str(run_id), fork_id, pinned_tick,
-             _json(query or {}), _json(layout or {}), now, now),
-        )
-        self.append_audit(
-            owner_id=owner_id, action="investigation_write", run_id=run_id,
-            fork_id=fork_id, stable_ref={"kind": "investigation", "id": record_id},
-            outcome="created")
-        self.conn.commit()
-        return self.get_investigation(record_id, owner_id=owner_id)
+        with self._lock:
+            with self.conn:
+                self.conn.execute(
+                    "INSERT INTO investigations "
+                    "(id,owner_id,title,run_id,fork_id,pinned_tick,query_json,layout_json,version,"
+                    "created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,?)",
+                    (record_id, str(owner_id), title, str(run_id), fork_id, pinned_tick,
+                     _json(query or {}), _json(layout or {}), now, now),
+                )
+                self.append_audit(
+                    owner_id=owner_id, action="investigation_write", run_id=run_id,
+                    fork_id=fork_id, stable_ref={"kind": "investigation", "id": record_id},
+                    outcome="created")
+            return self.get_investigation(record_id, owner_id=owner_id)
 
     def get_investigation(self, investigation_id: str, *, owner_id: str) -> dict:
-        row = self.conn.execute(
-            "SELECT * FROM investigations WHERE id=? AND owner_id=?",
-            (str(investigation_id), str(owner_id))).fetchone()
-        if row is None:
-            raise WorkspaceNotFound("investigation not found")
-        result = dict(row)
-        result["query"] = json.loads(result.pop("query_json"))
-        result["layout"] = json.loads(result.pop("layout_json"))
-        result["items"] = [
-            {**dict(item), "stable_ref": json.loads(item["stable_ref_json"])}
-            for item in self.conn.execute(
-                "SELECT * FROM investigation_items WHERE investigation_id=? "
-                "ORDER BY sort_order,id", (str(investigation_id),))
-        ]
-        for item in result["items"]:
-            item.pop("stable_ref_json", None)
-        result["hypotheses"] = [dict(item) for item in self.conn.execute(
-            "SELECT * FROM hypotheses WHERE investigation_id=? ORDER BY created_at,id",
-            (str(investigation_id),))]
-        return result
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM investigations WHERE id=? AND owner_id=?",
+                (str(investigation_id), str(owner_id))).fetchone()
+            if row is None:
+                raise WorkspaceNotFound("investigation not found")
+            result = dict(row)
+            result["query"] = json.loads(result.pop("query_json"))
+            result["layout"] = json.loads(result.pop("layout_json"))
+            result["items"] = [
+                {**dict(item), "stable_ref": json.loads(item["stable_ref_json"])}
+                for item in self.conn.execute(
+                    "SELECT * FROM investigation_items WHERE investigation_id=? "
+                    "ORDER BY sort_order,id", (str(investigation_id),))
+            ]
+            for item in result["items"]:
+                item.pop("stable_ref_json", None)
+            result["hypotheses"] = [dict(item) for item in self.conn.execute(
+                "SELECT * FROM hypotheses WHERE investigation_id=? ORDER BY created_at,id",
+                (str(investigation_id),))]
+            return result
 
     def list_investigations(self, *, owner_id: str, run_id: str | None = None) -> list[dict]:
-        if run_id is None:
-            rows = self.conn.execute(
-                "SELECT id FROM investigations WHERE owner_id=? ORDER BY updated_at DESC,id",
-                (str(owner_id),))
-        else:
-            rows = self.conn.execute(
-                "SELECT id FROM investigations WHERE owner_id=? AND run_id=? "
-                "ORDER BY updated_at DESC,id", (str(owner_id), str(run_id)))
-        return [self.get_investigation(row["id"], owner_id=owner_id) for row in rows]
+        with self._lock:
+            if run_id is None:
+                rows = self.conn.execute(
+                    "SELECT id FROM investigations WHERE owner_id=? ORDER BY updated_at DESC,id",
+                    (str(owner_id),)).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT id FROM investigations WHERE owner_id=? AND run_id=? "
+                    "ORDER BY updated_at DESC,id", (str(owner_id), str(run_id))).fetchall()
+            return [self.get_investigation(row["id"], owner_id=owner_id) for row in rows]
 
     def update_investigation(
         self, investigation_id: str, *, owner_id: str, expected_version: int,
         title: str | None = None, pinned_tick: int | None = None,
         query: dict | None = None, layout: dict | None = None,
     ) -> dict:
-        current = self.get_investigation(investigation_id, owner_id=owner_id)
-        next_title = current["title"] if title is None else str(title).strip()
-        if not next_title or len(next_title) > 160:
-            raise ValueError("investigation title must contain 1 to 160 characters")
-        cursor = self.conn.execute(
-            "UPDATE investigations SET title=?,pinned_tick=?,query_json=?,layout_json=?,"
-            "version=version+1,updated_at=? WHERE id=? AND owner_id=? AND version=?",
-            (next_title, current["pinned_tick"] if pinned_tick is None else pinned_tick,
-             _json(current["query"] if query is None else query),
-             _json(current["layout"] if layout is None else layout), _now(),
-             str(investigation_id), str(owner_id), int(expected_version)),
-        )
-        if cursor.rowcount != 1:
-            self.conn.rollback()
-            raise WorkspaceConflict("investigation version conflict")
-        self.append_audit(
-            owner_id=owner_id, action="investigation_write", run_id=current["run_id"],
-            fork_id=current["fork_id"],
-            stable_ref={"kind": "investigation", "id": investigation_id}, outcome="updated")
-        self.conn.commit()
-        return self.get_investigation(investigation_id, owner_id=owner_id)
+        with self._lock:
+            with self.conn:
+                current = self.get_investigation(investigation_id, owner_id=owner_id)
+                next_title = current["title"] if title is None else str(title).strip()
+                if not next_title or len(next_title) > 160:
+                    raise ValueError("investigation title must contain 1 to 160 characters")
+                cursor = self.conn.execute(
+                    "UPDATE investigations SET title=?,pinned_tick=?,query_json=?,layout_json=?,"
+                    "version=version+1,updated_at=? WHERE id=? AND owner_id=? AND version=?",
+                    (next_title, current["pinned_tick"] if pinned_tick is None else pinned_tick,
+                     _json(current["query"] if query is None else query),
+                     _json(current["layout"] if layout is None else layout), _now(),
+                     str(investigation_id), str(owner_id), int(expected_version)),
+                )
+                if cursor.rowcount != 1:
+                    raise WorkspaceConflict("investigation version conflict")
+                self.append_audit(
+                    owner_id=owner_id, action="investigation_write", run_id=current["run_id"],
+                    fork_id=current["fork_id"],
+                    stable_ref={"kind": "investigation", "id": investigation_id}, outcome="updated")
+            return self.get_investigation(investigation_id, owner_id=owner_id)
 
     def add_item(
         self, investigation_id: str, *, owner_id: str, item_kind: str,
         stable_ref: dict, note: str = "", label: str | None = None,
         color: str | None = None,
     ) -> dict:
-        investigation = self.get_investigation(investigation_id, owner_id=owner_id)
         stable_ref = _stable_reference(stable_ref)
         item_id = str(uuid4())
-        sort_order = int(self.conn.execute(
-            "SELECT COALESCE(MAX(sort_order),-1)+1 FROM investigation_items "
-            "WHERE investigation_id=?", (str(investigation_id),)).fetchone()[0])
-        self.conn.execute(
-            "INSERT INTO investigation_items "
-            "(id,investigation_id,item_kind,stable_ref_json,note,label,color,sort_order,version) "
-            "VALUES (?,?,?,?,?,?,?,?,1)",
-            (item_id, str(investigation_id), str(item_kind), _json(stable_ref),
-             str(note)[:4000], label, color, sort_order),
-        )
-        self.append_audit(
-            owner_id=owner_id, action="investigation_write", run_id=investigation["run_id"],
-            fork_id=investigation["fork_id"], stable_ref=stable_ref, outcome="item_added")
-        self.conn.commit()
-        return next(item for item in self.get_investigation(
-            investigation_id, owner_id=owner_id)["items"] if item["id"] == item_id)
+        with self._lock:
+            with self.conn:
+                investigation = self.get_investigation(investigation_id, owner_id=owner_id)
+                sort_order = int(self.conn.execute(
+                    "SELECT COALESCE(MAX(sort_order),-1)+1 FROM investigation_items "
+                    "WHERE investigation_id=?", (str(investigation_id),)).fetchone()[0])
+                self.conn.execute(
+                    "INSERT INTO investigation_items "
+                    "(id,investigation_id,item_kind,stable_ref_json,note,label,color,sort_order,version) "
+                    "VALUES (?,?,?,?,?,?,?,?,1)",
+                    (item_id, str(investigation_id), str(item_kind), _json(stable_ref),
+                     str(note)[:4000], label, color, sort_order),
+                )
+                self.append_audit(
+                    owner_id=owner_id, action="investigation_write", run_id=investigation["run_id"],
+                    fork_id=investigation["fork_id"], stable_ref=stable_ref, outcome="item_added")
+            return next(item for item in self.get_investigation(
+                investigation_id, owner_id=owner_id)["items"] if item["id"] == item_id)
 
     def add_hypothesis(
         self, investigation_id: str, *, owner_id: str, statement: str,
         status: str = "open",
     ) -> dict:
-        investigation = self.get_investigation(investigation_id, owner_id=owner_id)
         if status not in {"open", "supported", "refuted", "inconclusive"}:
             raise ValueError("invalid hypothesis status")
         statement = str(statement).strip()
@@ -292,67 +303,79 @@ class OperatorWorkspace:
             raise ValueError("hypothesis statement must contain 1 to 2000 characters")
         hypothesis_id = str(uuid4())
         now = _now()
-        self.conn.execute(
-            "INSERT INTO hypotheses "
-            "(id,investigation_id,statement,status,version,created_at,updated_at) "
-            "VALUES (?,?,?,?,1,?,?)",
-            (hypothesis_id, str(investigation_id), statement, status, now, now),
-        )
-        self.append_audit(
-            owner_id=owner_id, action="investigation_write", run_id=investigation["run_id"],
-            fork_id=investigation["fork_id"],
-            stable_ref={"kind": "hypothesis", "id": hypothesis_id}, outcome="created")
-        self.conn.commit()
-        return dict(self.conn.execute(
-            "SELECT * FROM hypotheses WHERE id=?", (hypothesis_id,)).fetchone())
+        with self._lock:
+            with self.conn:
+                investigation = self.get_investigation(investigation_id, owner_id=owner_id)
+                self.conn.execute(
+                    "INSERT INTO hypotheses "
+                    "(id,investigation_id,statement,status,version,created_at,updated_at) "
+                    "VALUES (?,?,?,?,1,?,?)",
+                    (hypothesis_id, str(investigation_id), statement, status, now, now),
+                )
+                self.append_audit(
+                    owner_id=owner_id, action="investigation_write", run_id=investigation["run_id"],
+                    fork_id=investigation["fork_id"],
+                    stable_ref={"kind": "hypothesis", "id": hypothesis_id}, outcome="created")
+            return dict(self.conn.execute(
+                "SELECT * FROM hypotheses WHERE id=?", (hypothesis_id,)).fetchone())
 
     def append_audit(
         self, *, owner_id: str, action: str, outcome: str, run_id: str | None = None,
         fork_id: str | None = None, stable_ref: dict | None = None,
         policy_version: int = 1,
     ) -> str:
-        previous = self.conn.execute(
-            "SELECT entry_hash FROM operator_audit ORDER BY rowid DESC LIMIT 1").fetchone()
-        previous_hash = str(previous["entry_hash"]) if previous else None
-        audit_id = str(uuid4())
-        occurred_at = _now()
-        material = {
-            "id": audit_id, "occurred_at": occurred_at, "owner_id": str(owner_id),
-            "action": str(action), "run_id": run_id, "fork_id": fork_id,
-            "stable_ref": stable_ref, "policy_version": int(policy_version),
-            "outcome": str(outcome), "previous_hash": previous_hash,
-        }
-        entry_hash = hashlib.sha256(_json(material).encode("utf-8")).hexdigest()
-        self.conn.execute(
-            "INSERT INTO operator_audit "
-            "(id,occurred_at,owner_id,action,run_id,fork_id,stable_ref_json,policy_version,"
-            "outcome,previous_hash,entry_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (audit_id, occurred_at, str(owner_id), str(action), run_id, fork_id,
-             _json(stable_ref) if stable_ref is not None else None, int(policy_version),
-             str(outcome), previous_hash, entry_hash),
-        )
-        return entry_hash
+        with self._lock:
+            previous = self.conn.execute(
+                "SELECT entry_hash FROM operator_audit ORDER BY rowid DESC LIMIT 1").fetchone()
+            previous_hash = str(previous["entry_hash"]) if previous else None
+            audit_id = str(uuid4())
+            occurred_at = _now()
+            material = {
+                "id": audit_id, "occurred_at": occurred_at, "owner_id": str(owner_id),
+                "action": str(action), "run_id": run_id, "fork_id": fork_id,
+                "stable_ref": stable_ref, "policy_version": int(policy_version),
+                "outcome": str(outcome), "previous_hash": previous_hash,
+            }
+            entry_hash = hashlib.sha256(_json(material).encode("utf-8")).hexdigest()
+            self.conn.execute(
+                "INSERT INTO operator_audit "
+                "(id,occurred_at,owner_id,action,run_id,fork_id,stable_ref_json,policy_version,"
+                "outcome,previous_hash,entry_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (audit_id, occurred_at, str(owner_id), str(action), run_id, fork_id,
+                 _json(stable_ref) if stable_ref is not None else None, int(policy_version),
+                 str(outcome), previous_hash, entry_hash),
+            )
+            return entry_hash
 
     def truth_audit(self, *, owner_id: str, run_id: str, fork_id: str | None = None):
         def audit(_principal, message_id: int, field, tick: int) -> bool:
-            try:
-                self.append_audit(
-                    owner_id=owner_id, action="truth_inspect", run_id=run_id,
-                    fork_id=fork_id,
-                    stable_ref={
-                        "kind": "message", "id": int(message_id),
-                        "field": str(field.value), "tick": int(tick),
-                    },
-                    outcome="allowed",
-                )
-                self.conn.commit()
-                return True
-            except Exception:
+            with self._lock:
                 try:
-                    self.conn.rollback()
-                except Exception:
-                    pass
-                return False
+                    self.append_audit(
+                        owner_id=owner_id, action="truth_inspect", run_id=run_id,
+                        fork_id=fork_id,
+                        stable_ref={
+                            "kind": "message", "id": int(message_id),
+                            "field": str(field.value), "tick": int(tick),
+                        },
+                        outcome="allowed",
+                    )
+                    self.conn.commit()
+                    return True
+                except Exception as exc:
+                    _log.warning(
+                        "operator_workspace.truth_audit_failed owner_id=%s error_type=%s",
+                        owner_id,
+                        type(exc).__name__,
+                    )
+                    try:
+                        self.conn.rollback()
+                    except Exception as rb_exc:
+                        _log.warning(
+                            "operator_workspace.truth_audit_rollback_failed error_type=%s",
+                            type(rb_exc).__name__,
+                        )
+                    return False
         return audit
 
     def export(self, investigation_id: str, *, owner_id: str) -> tuple[dict, str]:

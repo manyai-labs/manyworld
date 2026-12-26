@@ -1200,3 +1200,10 @@ body:has(.city-shell--civilization) {
     transition: none !important;
   }
 }
+
+/* High-contrast focus ring for SVG map citizens and buildings across dark and light map terrains. */
+.lc-map-svg g[role="button"]:focus-visible {
+  outline: 2px solid #facc15;
+  outline-offset: 2px;
+  filter: drop-shadow(0 0 2px #070e18);
+}

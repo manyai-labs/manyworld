@@ -429,6 +429,15 @@ class Store:
             if not self.conn.in_transaction:
                 self._batch_start_tick = None
 
+    def force_rollback_transaction(self) -> None:
+        """Roll back any active SQLite transaction under ``_op_lock`` and reset batch state."""
+        with self._op_lock():
+            self._savepoint_depth = 0
+            self._batch_start_tick = None
+            if self.conn.in_transaction:
+                self._rollback_generation += 1
+                self.conn.execute("ROLLBACK")
+
     def close(self) -> None:
         with self._op_lock():
             if self._closed:

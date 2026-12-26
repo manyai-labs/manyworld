@@ -6,7 +6,7 @@ import json
 import os
 from urllib.parse import urlsplit
 
-from .adapters import (
+from .adapter_base import (
     Adapter,
     AdapterHTTPError,
     AdapterResult,

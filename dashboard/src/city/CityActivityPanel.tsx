@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { projectionApi } from '../app/api';
-import { validateActivity } from '../app/cityProjection.js';
+import { validateActivity } from '../app/cityProjectionApi.js';
 import { projectionScopeParams, type ObserverViewPatch } from '../app/observerViewState';
 
 export type ActivityCard = {

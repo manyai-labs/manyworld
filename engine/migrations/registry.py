@@ -5,37 +5,35 @@ from dataclasses import dataclass
 import hashlib
 from typing import Callable, Iterable, Optional
 
-from . import (
-    v012_communications,
-    v013_external_agents,
-    v014_commons,
-    v015_cognition,
-    v016_passport_bindings,
-    v017_civic_city,
-    v018_news_redaction_provenance,
-    v019_construction_economy,
-    v020_external_turn_attendance,
-    v021_households,
-    v022_household_decisions,
-    v023_daily_time,
-    v024_estate_cash,
-    v025_asset_succession,
-    v027_urban_development,
-    v028_frontier,
-    v029_memories_fts,
-    v030_constitutional_rule_revisions,
-    v031_education,
-    v032_production_network,
-    v033_housing_construction,
-    v034_living_civilization,
-    v035_living_institutions,
-    v036_memory_lineage_and_embeddings,
-    v037_prompt_dedup_and_cache_telemetry,
-    v038_reflexes_and_interrupt_masks,
-    v039_fiscal_policy_state,
-    v040_call_auction_clears,
-    v041_social_trust_and_hot_v2,
-)
+import engine.migrations.v012_communications as v012_communications
+import engine.migrations.v013_external_agents as v013_external_agents
+import engine.migrations.v014_commons as v014_commons
+import engine.migrations.v015_cognition as v015_cognition
+import engine.migrations.v016_passport_bindings as v016_passport_bindings
+import engine.migrations.v017_civic_city as v017_civic_city
+import engine.migrations.v018_news_redaction_provenance as v018_news_redaction_provenance
+import engine.migrations.v019_construction_economy as v019_construction_economy
+import engine.migrations.v020_external_turn_attendance as v020_external_turn_attendance
+import engine.migrations.v021_households as v021_households
+import engine.migrations.v022_household_decisions as v022_household_decisions
+import engine.migrations.v023_daily_time as v023_daily_time
+import engine.migrations.v024_estate_cash as v024_estate_cash
+import engine.migrations.v025_asset_succession as v025_asset_succession
+import engine.migrations.v027_urban_development as v027_urban_development
+import engine.migrations.v028_frontier as v028_frontier
+import engine.migrations.v029_memories_fts as v029_memories_fts
+import engine.migrations.v030_constitutional_rule_revisions as v030_constitutional_rule_revisions
+import engine.migrations.v031_education as v031_education
+import engine.migrations.v032_production_network as v032_production_network
+import engine.migrations.v033_housing_construction as v033_housing_construction
+import engine.migrations.v034_living_civilization as v034_living_civilization
+import engine.migrations.v035_living_institutions as v035_living_institutions
+import engine.migrations.v036_memory_lineage_and_embeddings as v036_memory_lineage_and_embeddings
+import engine.migrations.v037_prompt_dedup_and_cache_telemetry as v037_prompt_dedup_and_cache_telemetry
+import engine.migrations.v038_reflexes_and_interrupt_masks as v038_reflexes_and_interrupt_masks
+import engine.migrations.v039_fiscal_policy_state as v039_fiscal_policy_state
+import engine.migrations.v040_call_auction_clears as v040_call_auction_clears
+import engine.migrations.v041_social_trust_and_hot_v2 as v041_social_trust_and_hot_v2
 
 
 class MigrationError(RuntimeError):

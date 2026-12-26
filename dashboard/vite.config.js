@@ -26,6 +26,32 @@ export default defineConfig(({ command }) => ({
         index: resolve(import.meta.dirname, "index.html"),
         welcome: resolve(import.meta.dirname, "welcome.html"),
       },
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "react-vendor",
+              test: /[\\/]node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "query-vendor",
+              test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+              priority: 25,
+            },
+            {
+              name: "recharts-vendor",
+              test: /[\\/]node_modules[\\/](recharts|d3-[^\\/]+|victory-vendor)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "three-vendor",
+              test: /[\\/]node_modules[\\/]three[\\/]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
     },
   },
 }));

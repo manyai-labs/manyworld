@@ -1,21 +1,22 @@
-import { type ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router";
 import { HostedSessionContext, type HostedSession } from "./hostedContext";
 import { WorkspaceShell } from "./WorkspaceShell";
 import { useWorkspaceOutletContext } from "../components/FreshnessBadge";
-import { CityInformationPanel } from "../workspaces/CityInformationPanel";
-import { CommonsWorkspace } from "../workspaces/CommonsWorkspace";
-import { PeopleWorkspace } from "../workspaces/PeopleWorkspace";
-import { WorldWorkspace } from "../workspaces/WorldWorkspace";
-import { OrganizationsWorkspace } from "../workspaces/OrganizationsWorkspace";
-import { MarketsWorkspace } from "../workspaces/MarketsWorkspace";
-import { PoliticsLawWorkspace } from "../workspaces/PoliticsLawWorkspace";
-import { ExperimentsWorkspace } from "../workspaces/ExperimentsWorkspace";
-import { CounterfactualStudioWorkspace } from "../workspaces/CounterfactualStudioWorkspace";
-import { CityOperationsWorkspace } from "../workspaces/CityOperationsWorkspace";
-import { MultiverseDiffWorkspace } from "../workspaces/MultiverseDiffWorkspace";
-import { SeasonBroadcastView } from "../workspaces/SeasonBroadcastView";
-import { LivingCivilizationWorkspace } from "../workspaces/LivingCivilizationWorkspace";
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { CityInformationPanel } from "./lazyWorkspaces";
+import { CommonsWorkspace } from "./lazyWorkspaces";
+import { PeopleWorkspace } from "./lazyWorkspaces";
+import { WorldWorkspace } from "./lazyWorkspaces";
+import { OrganizationsWorkspace } from "./lazyWorkspaces";
+import { MarketsWorkspace } from "./lazyWorkspaces";
+import { PoliticsLawWorkspace } from "./lazyWorkspaces";
+import { ExperimentsWorkspace } from "./lazyWorkspaces";
+import { CounterfactualStudioWorkspace } from "./lazyWorkspaces";
+import { CityOperationsWorkspace } from "./lazyWorkspaces";
+import { MultiverseDiffWorkspace } from "./lazyWorkspaces";
+import { SeasonBroadcastView } from "./lazyWorkspaces";
+import { LivingCivilizationWorkspace } from "./lazyWorkspaces";
 import { legacyCityRedirectPath, recordedCityRedirectPath } from "../lib/routes";
 import { worldOSIndexWorkspace } from "./worldOSRouting.js";
 
@@ -83,10 +84,30 @@ function CityHost({
     }
   }
   const resolvedPanel = isLivingCiv && livingCivPanel ? livingCivPanel : panel;
+  const resetKey = `${location.pathname}${location.search}`;
+  const wrappedChildren = children ? (
+    <ErrorBoundary label={resolvedPanel || "Workspace panel"} resetKey={resetKey}>
+      <Suspense fallback={<p role="status" className="world-os-loading">Loading workspace…</p>}>
+        {children}
+      </Suspense>
+    </ErrorBoundary>
+  ) : null;
   if (!scoped && (isLivingCiv || (!redirectWorld && !redirectPeople && !resolvedPanel))) {
-    return <LivingCivilizationWorkspace panel={resolvedPanel}>{children}</LivingCivilizationWorkspace>;
+    return (
+      <ErrorBoundary label="Living civilization map" resetKey={resetKey}>
+        <Suspense fallback={<p role="status" className="world-os-loading">Loading city map…</p>}>
+          <LivingCivilizationWorkspace panel={resolvedPanel}>{wrappedChildren}</LivingCivilizationWorkspace>
+        </Suspense>
+      </ErrorBoundary>
+    );
   }
-  return <WorldWorkspace panel={panel}>{children}</WorldWorkspace>;
+  return (
+    <ErrorBoundary label="World workspace" resetKey={resetKey}>
+      <Suspense fallback={<p role="status" className="world-os-loading">Loading city workspace…</p>}>
+        <WorldWorkspace panel={panel}>{wrappedChildren}</WorldWorkspace>
+      </Suspense>
+    </ErrorBoundary>
+  );
 }
 
 function OverviewRoute() {

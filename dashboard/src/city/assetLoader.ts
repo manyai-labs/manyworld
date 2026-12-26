@@ -10,6 +10,19 @@ export function disposeKit(kit:AssetKit) {
   for(const m of materials)m.dispose();
   kit.clear();
 }
+async function fetchVerifiedAsset(
+  entry:{key:string;bytes:number;sha256:string;url:string},
+  signal:AbortSignal,
+):Promise<{key:string;bytes:ArrayBuffer}> {
+  const result=await fetch(`${import.meta.env.BASE_URL}${entry.url.slice(1)}`,{signal,credentials:'same-origin'});
+  if(!result.ok)throw new Error(`Could not load ${entry.key} building.`);
+  const bytes=await result.arrayBuffer();
+  if(bytes.byteLength!==entry.bytes)throw new Error('City asset size does not match its catalog.');
+  if(!crypto.subtle)throw new Error('City asset verification requires HTTPS or localhost. The 2D atlas remains available.');
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(digest!==entry.sha256)throw new Error('City asset checksum does not match its catalog.');
+  return {key:entry.key,bytes};
+}
 /** Loads only local catalog assets. Temporary and retained GPU resources have separate owners. */
 export async function loadCityAssets(signal:AbortSignal):Promise<AssetKit> {
   const response=await fetch(`${import.meta.env.BASE_URL}city/catalog.json`,{signal,credentials:'same-origin'});
@@ -17,27 +30,43 @@ export async function loadCityAssets(signal:AbortSignal):Promise<AssetKit> {
   const catalog=await response.json();
   if(catalog.schema_version!==1||catalog.coordinate_system?.export!=='Y_UP'||catalog.coordinate_system?.ground_plane!=='y=0'
     ||!Array.isArray(catalog.assets)||catalog.assets.length!==required.length)throw new Error('City asset catalog is malformed.');
+  const seenKeys=new Set<string>();
+  const entries:Array<{key:string;bytes:number;sha256:string;url:string}>=[];
+  for(const asset of catalog.assets){
+    if(!required.includes(asset.key)||seenKeys.has(asset.key))throw new Error('Invalid or duplicate asset key.');
+    seenKeys.add(asset.key);
+    const variant=asset.variants?.low,url=variant?.url;
+    if(typeof url!=='string'||url!==`/city/${asset.key}-low.glb`)throw new Error('Invalid city asset URL.');
+    entries.push({key:String(asset.key),bytes:Number(variant.bytes),sha256:String(variant.sha256),url});
+  }
+
+  // Fetch and verify all 7 local GLB assets concurrently to eliminate serial fetch/hash latency.
+  const tasks:Array<Promise<{key:string;bytes:ArrayBuffer}>>=[];
+  for(const entry of entries){
+    const task=fetchVerifiedAsset(entry,signal);
+    task.catch(()=>{});
+    tasks.push(task);
+  }
+  const verified:Array<{key:string;bytes:ArrayBuffer}>=[];
+  for(const task of tasks)verified.push(await task);
+
   let totalBytes=0;
+  for(const item of verified){
+    totalBytes+=item.bytes.byteLength;
+    if(totalBytes>10_000_000)throw new Error('City asset size does not match its catalog.');
+  }
+  if(signal.aborted)throw new DOMException('Aborted','AbortError');
+
   const kit:AssetKit=new Map(),transientGeometry=new Set<BufferGeometry>(),transientMaterials=new Set<Material>();
   const loader=new GLTFLoader();
   try {
-    for(const asset of catalog.assets){
-      if(!required.includes(asset.key)||kit.has(asset.key))throw new Error('Invalid or duplicate asset key.');
-      const variant=asset.variants?.low,url=variant?.url;
-      if(typeof url!=='string'||url!==`/city/${asset.key}-low.glb`)throw new Error('Invalid city asset URL.');
-      const result=await fetch(`${import.meta.env.BASE_URL}${url.slice(1)}`,{signal,credentials:'same-origin'});
-      if(!result.ok)throw new Error(`Could not load ${asset.key} building.`);
-      const bytes=await result.arrayBuffer();totalBytes+=bytes.byteLength;
-      if(totalBytes>10_000_000||bytes.byteLength!==variant.bytes)throw new Error('City asset size does not match its catalog.');
-      if(!crypto.subtle)throw new Error('City asset verification requires HTTPS or localhost. The 2D atlas remains available.');
-      const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
-      if(digest!==variant.sha256)throw new Error('City asset checksum does not match its catalog.');
+    for(const {key,bytes} of verified){
       const gltf=await loader.parseAsync(bytes,'/city/'),root=gltf.scene;
       // Register every imported resource before any operation that can fail.
       root.traverse((o:Object3D)=>{if(o instanceof Mesh){transientGeometry.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])transientMaterials.add(m);}});
       root.updateMatrixWorld(true);
       const box=new Box3().setFromObject(root),size=box.getSize(new Vector3()),center=box.getCenter(new Vector3());
-      const scale=asset.key==='agent'?.9/size.y:3/Math.max(size.x,size.z);
+      const scale=key==='agent'?.9/size.y:3/Math.max(size.x,size.z);
       if(!Number.isFinite(scale)||scale<=0)throw new Error('Invalid asset bounds.');
       const grouped=new Map<Material,BufferGeometry[]>();
       root.traverse((object:Object3D)=>{
@@ -58,7 +87,7 @@ export async function loadCityAssets(signal:AbortSignal):Promise<AssetKit> {
           emissiveIntensity:material.emissiveIntensity,side:material.side});
         transientMaterials.add(diffuse);parts.push({geometry:merged,material:diffuse});
       }
-      kit.set(asset.key,parts);
+      kit.set(key,parts);
       for(const part of parts){transientGeometry.delete(part.geometry);transientMaterials.delete(part.material);}
       for(const geometry of transientGeometry)geometry.dispose();transientGeometry.clear();
       if(signal.aborted)throw new DOMException('Aborted','AbortError');

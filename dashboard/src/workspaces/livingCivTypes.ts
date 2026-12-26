@@ -1,0 +1,189 @@
+import type {
+  CivBuilding,
+  CivCitizen,
+  CivCity,
+  CivConversation,
+  CivCorridor,
+} from "../components/CivilizationMap";
+
+export type ModelTierRow = {
+  tier: "local" | "flash" | "premium";
+  label: string;
+  citizens_total: number;
+  citizens_living: number;
+  survival_rate: number;
+  avg_cash_cents: number | null;
+  avg_net_worth_cents: number | null;
+  median_net_worth_cents: number | null;
+  firms_founded: number;
+  degrees_earned: number;
+  court_wins: number;
+  court_cases: number;
+  court_win_rate: number;
+  legislator_seats: number;
+};
+
+export type StockRow = {
+  id: number;
+  name: string;
+  sector: string;
+  status: string;
+  city_name: string;
+  last_price_cents: number | null;
+  market_cap_cents: number | null;
+  priced?: boolean;
+  employees: number;
+};
+
+export type UniversityRow = {
+  program_id: number;
+  name: string;
+  major: string;
+  seats: number;
+  enrolled: number;
+  graduates: number;
+  tuition_cents: number;
+  scholarship_remaining_cents: number;
+};
+
+export type RunPreset = {
+  id: string;
+  name: string;
+  summary: string;
+  models: string[];
+  required_env: string | null;
+  env_configured: boolean;
+  cli_command: string;
+};
+
+export type PauseReason = string | { reason?: string; detail?: string; [k: string]: unknown } | null;
+
+export type OverviewResponse = {
+  meta: {
+    run_id: string;
+    tick: number;
+    status: string;
+    pause_reason?: PauseReason;
+    semantics_version: number;
+    living_citizens: number;
+    cities_count: number;
+    corridors_count: number;
+    firms_count: number;
+    hospitals_count: number;
+    universities_count: number;
+    open_court_cases: number;
+    enacted_bills: number;
+    total_conversations?: number;
+    total_direct_messages?: number;
+    total_spend_usd?: number;
+    routed_models?: Record<string, string>;
+    presets?: RunPreset[];
+    ledger_conserved: boolean;
+    grand_sum_cents: number;
+  };
+  cities: CivCity[];
+  corridors: CivCorridor[];
+  buildings: CivBuilding[];
+  citizens: CivCitizen[];
+  active_conversations?: CivConversation[];
+  model_iq_leaderboard: ModelTierRow[];
+  stock_market: StockRow[];
+  universities: UniversityRow[];
+};
+
+export type PulseResponse = {
+  tick: number;
+  articles: Array<{
+    id: number;
+    tick: number;
+    outlet_name: string;
+    headline: string;
+    body: string;
+    beat: string;
+    distortion_score: number;
+    source_event_ids: number[];
+  }>;
+  trials: Array<{
+    id: number;
+    claim_type: string;
+    status: string;
+    outcome: string | null;
+    rationale_summary: string | null;
+    transcript: Array<{
+      turn_index: number;
+      role: string;
+      speaker_name: string;
+      argument_text: string;
+    }>;
+  }>;
+  precedents: Array<{
+    id: number;
+    matter_id: number;
+    claim_type: string;
+    outcome: string;
+    remedy_type: string;
+    holding_summary: string;
+    judge_name: string | null;
+    decided_tick: number;
+  }>;
+  legislators: Array<{
+    id: number;
+    agent_id: number;
+    name: string;
+    kind: string;
+    chamber: string;
+    seat_number: number;
+    party_name: string;
+  }>;
+  bills: Array<{
+    id: number;
+    title: string;
+    status: string;
+    policy_changes: Record<string, unknown>;
+  }>;
+  promises: Array<{
+    id: number;
+    agent_id: number;
+    agent_name: string;
+    target_rule: string;
+    direction: string;
+    summary: string;
+    status: string;
+    promised_tick: number;
+  }>;
+  communications?: CivConversation[];
+};
+
+export type RunStatusResponse = {
+  run_id?: string;
+  tick: number;
+  status: string;
+  running: boolean;
+  pause_reason?: PauseReason;
+};
+
+export const TERMINAL_STATUSES = new Set(["completed", "failed", "finished", "halted", "stopped"]);
+export const TAB_ORDER = ["comms", "pulse", "economy", "citizens"] as const;
+export type TabKey = (typeof TAB_ORDER)[number];
+
+export function fmtUsd(cents: number | null | undefined): string {
+  if (cents == null || !Number.isFinite(cents)) return "—";
+  return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
+}
+
+export function fmtPauseReason(reason: PauseReason | undefined): string | null {
+  if (!reason) return null;
+  if (typeof reason === "string") return reason;
+  const parts = [reason.reason, reason.detail].filter(Boolean).map(String);
+  return parts.length ? parts.join(" — ") : JSON.stringify(reason);
+}
+
+export function tierColorDot(tier: string): string {
+  if (tier === "premium") return "var(--ae-pos)";
+  if (tier === "flash") return "var(--ae-caution)";
+  return "var(--ae-accent)";
+}
+
+export function normalizeTickCopy(text: string): string {
+  return text.replace(/\bTick\s+(\d+)\b/g, "Day $1");
+}

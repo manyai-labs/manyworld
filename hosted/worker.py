@@ -12,6 +12,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -24,11 +25,13 @@ import uvicorn
 
 from agents.external_contract import ExternalAgentError
 from engine.schema import SCHEMA_VERSION
+from observability import get_logger, log_event as operational_log
 from world.bootstrap import open_run
 from server.app import create_app
 from server.living_civ_api import install_hosted_living_civ_routes
 
 
+logger = get_logger("hosted.worker")
 WORKER_TOKEN_HEADER = "x-worker-token"
 
 # Strict allowlist for isolated simulation worker environments. Control-plane
@@ -209,11 +212,46 @@ def build_worker_app(
             return
 
         def enqueue() -> None:
+            is_boundary = event.get("type") == "_worker_boundary"
             for queue in tuple(subscribers):
                 try:
                     queue.put_nowait(event)
                 except asyncio.QueueFull:
-                    pass
+                    if not is_boundary:
+                        continue
+                    # Never silently drop snapshot/pause boundary frames when
+                    # telemetry bursts saturate the subscriber queue: evict the
+                    # oldest non-boundary telemetry frame to make room.
+                    dropped_non_boundary = False
+                    requeue: list[dict[str, Any] | None] = []
+                    while not queue.empty():
+                        try:
+                            existing = queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        if (
+                            not dropped_non_boundary
+                            and isinstance(existing, dict)
+                            and existing.get("type") != "_worker_boundary"
+                        ):
+                            dropped_non_boundary = True
+                            break
+                        requeue.append(existing)
+                    for item in requeue:
+                        try:
+                            queue.put_nowait(item)
+                        except asyncio.QueueFull:
+                            break
+                    try:
+                        queue.put_nowait(event)
+                    except asyncio.QueueFull:
+                        operational_log(
+                            logger,
+                            logging.ERROR,
+                            "hosted.worker.boundary_queue_saturated",
+                            reason=str(event.get("reason", "")),
+                            tick=int(event.get("tick", 0)),
+                        )
 
         loop.call_soon_threadsafe(enqueue)
 

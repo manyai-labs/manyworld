@@ -54,8 +54,9 @@ exclude = ["dashboard", "server/static", "reports/out", ".venv", "tmp"]
 [tool.ruff.lint]
 select = [
     "E9", "F63", "F7", "F82",
-    "F601", "F602", "F701", "F702", "F704", "F706", "F707",
-    "B006", "B011", "B012", "B015", "B018", "B020", "B033",
+    "F601", "F602", "F701", "F702", "F704", "F706", "F707", "F811",
+    "E711", "E712", "E713", "E714", "E721", "E722",
+    "B006", "B011", "B012", "B015", "B018", "B020", "B024", "B026", "B027", "B033",
 ]
 
 [tool.pyright]
@@ -63,16 +64,42 @@ pythonVersion = "3.11"
 typeCheckingMode = "basic"
 extraPaths = ["clients/python/src"]
 include = [
+    "agents/decision_menu.py",
+    "agents/external_helpers.py",
+    "agents/prompt_constants.py",
+    "agents/prompt_slices.py",
+    "agents/runtime_helpers.py",
     "arena/scoring.py",
     "clients/python/src/agent_economy/cohort.py",
+    "engine/action_types.py",
+    "engine/arrivals.py",
+    "engine/city_models.py",
+    "engine/event_kinds.py",
+    "engine/healthcare_intervention.py",
     "engine/ledger.py",
-    "engine/packs",
-    "engine/semantics.py",
-    "engine/store.py",
     "engine/legacy_replay.py",
+    "engine/migrations/registry.py",
+    "engine/packs",
+    "engine/schema.py",
+    "engine/semantics.py",
+    "engine/social_ties.py",
+    "engine/store.py",
+    "engine/types.py",
+    "hosted/audit_chain.py",
+    "hosted/auth.py",
+    "hosted/catalog_auth.py",
+    "hosted/catalog_models.py",
+    "hosted/security.py",
+    "hosted/snapshot_retention.py",
+    "hosted/supervisor_models.py",
+    "llm/adapter_base.py",
+    "llm/adapter_cli.py",
     "llm/budget.py",
+    "llm/gateway_stats.py",
+    "llm/gateway_undo.py",
+    "llm/replay_store.py",
     "llm/router.py",
     "llm/transport.py",
-    "llm/replay_store.py",
+    "server/replay.py",
 ]
 exclude = ["dashboard", "server/static", "reports/out", ".venv", "tmp"]

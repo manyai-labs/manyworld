@@ -1,5 +1,6 @@
 import type { ProjectionEnvelope } from "../generated/worldOs";
 import { apiRouting, hostedFetchOptions, resolveApiRequest } from "../hostedRouting.js";
+import { clientLog } from "../logging.js";
 
 function parseJsonBody(body: BodyInit | null | undefined): unknown {
   if (typeof body !== "string" || !body.trim()) return undefined;
@@ -58,26 +59,56 @@ export async function workspaceApi<T>(
   const body = hosted && routed.body !== undefined
     ? JSON.stringify(routed.body)
     : options.body;
+  const mergedHeaders = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  });
+  if (options.headers) {
+    new Headers(options.headers).forEach((value, key) => {
+      mergedHeaders.set(key, value);
+    });
+  }
   const fetchOptions = hostedFetchOptions({
     credentials: "same-origin",
     ...options,
     path: routed.path,
     method: routed.method,
     body,
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
+    headers: Object.fromEntries(mergedHeaders.entries()),
   });
   const response = await fetch(routed.path, fetchOptions);
-  const payload: unknown = await response.json().catch(() => ({}));
+  if (response.status === 204) {
+    if (!response.ok) {
+      throw new WorkspaceApiError(
+        response.status, undefined, workspaceErrorMessage({}, response.status),
+      );
+    }
+    return undefined as T;
+  }
+  let payload: unknown = {};
+  let jsonValid = true;
+  try {
+    payload = await response.json();
+  } catch (reason) {
+    jsonValid = false;
+    clientLog("dashboard.workspace_api.invalid_json", {
+      path: routed.path.split(/[?#]/, 1)[0],
+      method,
+      status_code: response.status,
+      error_type: reason instanceof Error ? reason.name : typeof reason,
+    }, "warn");
+  }
   if (!response.ok) {
     const detail = payload && typeof payload === "object" && "detail" in payload
       ? (payload as { detail?: unknown }).detail
       : undefined;
     throw new WorkspaceApiError(
       response.status, detail, workspaceErrorMessage(payload, response.status),
+    );
+  }
+  if (!jsonValid) {
+    throw new WorkspaceApiError(
+      response.status, undefined, "Workspace response was not valid JSON",
     );
   }
   return payload as T;

@@ -11,7 +11,8 @@ from math import isfinite
 
 from engine.store import load_json
 from .activity import ActivityFact, project_activity
-from .education import PRIVATE_EVENT_TYPES, is_private_housing_event
+from .decisions import is_private_bank_funding_event
+from .education import PRIVATE_EVENT_TYPES, is_private_education_event, is_private_housing_event
 
 
 CATEGORIES = ("all", "work", "markets", "learning", "business", "construction",
@@ -78,14 +79,16 @@ def _outcome(kind: str) -> str:
 def _card(row, agents: dict, firms: dict) -> dict:
     kind = str(row["kind"])
     public = kind in _PUBLIC_KINDS
-    payload = (load_json(row["payload_json"], {}) or {}) if public else {}
-    if not isinstance(payload, dict):
-        payload = {}
-    actors = {_id(payload.get(key)) for key in _ACTOR_FIELDS} if public else set()
-    private_housing = is_private_housing_event(kind, payload if public else load_json(row["payload_json"], {}) or {})
-    if private_housing:
-        actors.clear()
-    if kind not in PRIVATE_EVENT_TYPES and not private_housing and row["subject_type"] == "agent":
+    raw_payload = load_json(row["payload_json"], {}) or {}
+    if not isinstance(raw_payload, dict):
+        raw_payload = {}
+    private_housing = is_private_housing_event(kind, raw_payload)
+    private_education = is_private_education_event(kind, raw_payload)
+    private_bank = is_private_bank_funding_event(kind, raw_payload)
+    private_subject = kind in PRIVATE_EVENT_TYPES or private_housing or private_education or private_bank
+    payload = raw_payload if (public and not private_subject) else {}
+    actors = {_id(payload.get(key)) for key in _ACTOR_FIELDS} if (public and not private_subject) else set()
+    if not private_subject and row["subject_type"] == "agent":
         actors.add(_id(row["subject_id"]))
     # Legacy small talk is public, unlike the separate communications store.
     if kind == "conversation" and isinstance(payload.get("participants"), list):

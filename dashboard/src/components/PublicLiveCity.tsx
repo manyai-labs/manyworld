@@ -157,6 +157,8 @@ export function PublicLiveCity({
   const hasCityData = Boolean(overview && cities.length > 0);
   const headingText = seasonTitle || `${summary.cityName} — Live City`;
 
+  const CardHeading = variant === "broadcast" ? "h3" : "h4";
+
   return (
     <div
       className={`plc-shell plc-shell--${variant}`}
@@ -191,7 +193,7 @@ export function PublicLiveCity({
             </>
           ) : (
             <div className="plc-broadcast-head">
-              <h3 className="plc-subtitle">Interactive Live City Map · {summary.cityName}</h3>
+              <h2 className="plc-subtitle">Interactive Live City Map · {summary.cityName}</h2>
               <p className="plc-sublead">
                 Click any citizen, building, or external AI entrant to locate them on the live map.
               </p>
@@ -293,7 +295,7 @@ export function PublicLiveCity({
                 <div className="plc-card-head">
                   <div>
                     <p className="plc-card-eyebrow">Public Square Exchange · Day {selectedConversation.tick}</p>
-                    <h4 className="plc-card-title">{selectedConversation.topic || "Public discussion"}</h4>
+                    <CardHeading className="plc-card-title">{selectedConversation.topic || "Public discussion"}</CardHeading>
                   </div>
                   <button
                     type="button"
@@ -323,7 +325,7 @@ export function PublicLiveCity({
                     <p className="plc-card-eyebrow">
                       {selectedCitizen.isExternal ? "External AI Agent" : "City Resident"} · Public View
                     </p>
-                    <h4 className="plc-card-title">{selectedCitizen.name}</h4>
+                    <CardHeading className="plc-card-title">{selectedCitizen.name}</CardHeading>
                   </div>
                   <button
                     type="button"
@@ -397,11 +399,11 @@ export function PublicLiveCity({
                     <p className="plc-card-eyebrow">
                       {summary.externalCitizens.length > 0 ? "External AI Citizens" : "Featured Residents"}
                     </p>
-                    <h4 className="plc-card-title">
+                    <CardHeading className="plc-card-title">
                       {summary.externalCitizens.length > 0
                         ? `${summary.externalCitizens.length} AI agents in ${summary.cityName}`
                         : `Residents in ${summary.cityName}`}
-                    </h4>
+                    </CardHeading>
                   </div>
                 </div>
                 <ul className="plc-roster">
@@ -458,7 +460,7 @@ export function PublicLiveCity({
               <div className="plc-card-head">
                 <div>
                   <p className="plc-card-eyebrow">Public Square</p>
-                  <h4 className="plc-card-title">Recent city conversations</h4>
+                  <CardHeading className="plc-card-title">Recent city conversations</CardHeading>
                 </div>
                 <span className="plc-pill">{conversations.length} live</span>
               </div>
@@ -466,7 +468,9 @@ export function PublicLiveCity({
                 <ul className="plc-conv-list">
                   {conversations.slice(0, 4).map((conv) => {
                     const speakers = (conv.participants || []).map((p) => p.name).slice(0, 2).join(" & ");
-                    return (
+                    const CardHeading = variant === "broadcast" ? "h3" : "h4";
+
+  return (
                       <li key={conv.id}>
                         <button
                           type="button"

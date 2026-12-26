@@ -4,6 +4,9 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from communications.policy import CommunicationPolicy, MessageField, Principal
+from engine.store import load_json
+from .decisions import is_private_bank_funding_event
+from .education import PRIVATE_EVENT_TYPES, is_private_education_event, is_private_housing_event
 
 
 SEARCH_KINDS = ("agent", "firm", "event", "communication_thread")
@@ -101,22 +104,32 @@ def _event_group(store, query: str, as_of_tick: int, limit: int) -> dict:
         )
         params.extend([query, pattern, pattern, pattern])
     for row in store.query(
-            "SELECT id,tick,kind,subject_type,subject_id FROM events "
+            "SELECT id,tick,kind,subject_type,subject_id,payload_json FROM events "
             f"WHERE {where} ORDER BY id", tuple(params)):
         object_id = int(row["id"])
         subject_id = int(row["subject_id"]) if row["subject_id"] is not None else None
         subject_type = str(row["subject_type"] or "")
+        payload = load_json(row["payload_json"], {}) or {}
         place_subject = subject_type.casefold() == "place"
+        private_subject = (
+            place_subject
+            or str(row["kind"]) in PRIVATE_EVENT_TYPES
+            or is_private_education_event(row["kind"], payload)
+            or is_private_housing_event(row["kind"], payload)
+            or is_private_bank_funding_event(row["kind"], payload)
+        )
         rank = _match_rank(
             query,
             object_id,
-            (row["kind"],) if place_subject else (row["kind"], subject_type, subject_id),
+            (row["kind"],) if private_subject else (row["kind"], subject_type, subject_id),
         )
         if rank is None:
             continue
         label = str(row["kind"]).replace("_", " ")
         if place_subject:
             subject = "location withheld"
+        elif private_subject:
+            subject = "subject withheld"
         elif subject_type and subject_id is not None:
             subject = f"{subject_type} #{subject_id}"
         else:

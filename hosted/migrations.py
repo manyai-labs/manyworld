@@ -266,7 +266,7 @@ def _grant_runtime_access(
     )
     _execute(
         connection,
-        "GRANT INSERT ON TABLE users, external_oauth_clients "
+        "GRANT INSERT ON TABLE users "
         f"TO {quoted_role}",
     )
     _execute(
@@ -282,11 +282,12 @@ def _grant_runtime_access(
         "GRANT UPDATE (max_external_agents_per_run, updated_at) ON TABLE tenants "
         f"TO {quoted_role}",
     )
-    # Login-throttle retention bounds the durable auth trail per tenant. DELETE
-    # stays tenant-scoped by forced RLS and only removes aged/overflow rows.
+    # Login-throttle retention and anonymous OAuth DCR TTL pruning both bound
+    # durable rows. DELETE on auth_attempts stays tenant-scoped by forced RLS;
+    # DELETE on external_oauth_clients only reclaims expired DCR entries.
     _execute(
         connection,
-        "GRANT SELECT, INSERT, DELETE ON TABLE auth_attempts "
+        "GRANT SELECT, INSERT, DELETE ON TABLE auth_attempts, external_oauth_clients "
         f"TO {quoted_role}",
     )
     _execute(connection, f"GRANT INSERT ON TABLE audit_log TO {quoted_role}")

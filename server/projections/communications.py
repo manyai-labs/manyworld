@@ -1,6 +1,8 @@
 """Field-authorized communication thread and message read models."""
 from __future__ import annotations
 
+from collections import deque
+
 from communications.policy import AccessBasis, CommunicationPolicy, MessageField, Principal
 from communications.projections import public_communication_summary
 from engine.store import load_json
@@ -108,20 +110,30 @@ def build_message(
             if int(row["delivery_tick"]) <= int(as_of_tick)
         ]
     message["deliveries"] = deliveries
+    if basis is AccessBasis.OPERATOR_TRUTH:
+        disclosure_rows = store.query(
+            "SELECT d.case_id,d.granted_tick,a.authority_kind FROM comm_disclosures d "
+            "JOIN comm_disclosure_authorities a ON a.id=d.authority_id "
+            "WHERE d.message_id=? AND d.granted_tick<=? ORDER BY d.id",
+            (int(message_id), int(as_of_tick)),
+        )
+    elif principal.agent_id is not None:
+        disclosure_rows = store.query(
+            "SELECT d.case_id,d.granted_tick,a.authority_kind FROM comm_disclosures d "
+            "JOIN comm_disclosure_authorities a ON a.id=d.authority_id "
+            "WHERE d.message_id=? AND d.granted_tick<=? "
+            "AND d.grantee_agent_id=? ORDER BY d.id",
+            (int(message_id), int(as_of_tick), int(principal.agent_id)),
+        )
+    else:
+        disclosure_rows = []
     message["disclosures"] = [
         {
             "case_id": int(row["case_id"]),
             "granted_tick": int(row["granted_tick"]),
             "authority_kind": str(row["authority_kind"]),
         }
-        for row in store.query(
-            "SELECT d.case_id,d.granted_tick,a.authority_kind FROM comm_disclosures d "
-            "JOIN comm_disclosure_authorities a ON a.id=d.authority_id "
-            "WHERE d.message_id=? AND d.granted_tick<=? "
-            "AND (d.grantee_agent_id=? OR ?=1) ORDER BY d.id",
-            (int(message_id), int(as_of_tick), int(principal.agent_id or 0),
-             int(basis is AccessBasis.OPERATOR_TRUTH)),
-        )
+        for row in disclosure_rows
     ]
     return message
 
@@ -291,7 +303,8 @@ def build_unsealing_feed(
             "WHERE m.visibility<>'public' AND m.created_tick<=? "
             "AND m.deliver_at_tick<=? AND m.created_tick<=? "
             "AND EXISTS(SELECT 1 FROM comm_audiences a "
-            "WHERE a.message_id=m.id AND a.resolution_status<>'queued' AND a.resolved_tick<=?) "
+            "WHERE a.message_id=m.id AND a.resolution_status IN ('delivered','partial','published') "
+            "AND a.resolved_tick<=?) "
             + cursor_clause +
             f"ORDER BY {unseal_expr} DESC, m.id DESC "
             "LIMIT ?",
@@ -345,9 +358,9 @@ def build_unsealing_feed(
                     outgoing_edge_by_node[src] = edge
             root_key = ("message", str(message_id))
             depth_by_node: dict[tuple[str, str], int] = {root_key: 0}
-            queue = [root_key]
+            queue = deque([root_key])
             while queue:
-                current = queue.pop(0)
+                current = queue.popleft()
                 cur_depth = depth_by_node[current]
                 for nxt in outgoing.get(current, ()):
                     if nxt not in depth_by_node:

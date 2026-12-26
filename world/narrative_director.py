@@ -9,6 +9,7 @@ Strictly post-tick and read-only:
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 import hashlib
 from html import escape
@@ -344,12 +345,19 @@ def _message_for_memory(store: _ReadOnlyStore, memory_id: int) -> int | None:
     return int(value) if value is not None else None
 
 
+def _chunked(values: list[Any], size: int = 400):
+    for i in range(0, len(values), size):
+        yield values[i : i + size]
+
+
 def _node_allowed(
     store: _ReadOnlyStore,
     policy: CommunicationPolicy,
     principal: Principal,
     node: dict[str, Any],
     as_of_tick: int,
+    *,
+    memory_msg_map: dict[int, int] | None = None,
 ) -> bool:
     kind = str(node["kind"])
     obj_id = int(node["id"])
@@ -358,7 +366,11 @@ def _node_allowed(
             policy.can_read_field(principal, obj_id, MessageField.EXISTENCE, as_of_tick).allowed
         )
     if kind == "memory":
-        msg_id = _message_for_memory(store, obj_id)
+        msg_id = (
+            memory_msg_map.get(obj_id)
+            if memory_msg_map is not None
+            else _message_for_memory(store, obj_id)
+        )
         if msg_id is not None:
             return bool(
                 policy.can_read_field(principal, msg_id, MessageField.EXISTENCE, as_of_tick).allowed
@@ -409,13 +421,29 @@ def _causal_impact_summary(
             if key not in immutable_ticks or tk_int < immutable_ticks[key]:
                 immutable_ticks[key] = tk_int
 
+    memory_msg_map: dict[int, int] = {}
+    memory_node_ids = sorted(
+        {int(node["id"]) for node in raw["nodes"] if str(node["kind"]) == "memory"}
+    )
+    if memory_node_ids and _table_exists(store, "comm_deliveries"):
+        for chunk in _chunked(memory_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for mrow in store.query(
+                f"SELECT memory_id, message_id FROM comm_deliveries WHERE memory_id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                if mrow["message_id"] is not None:
+                    memory_msg_map.setdefault(int(mrow["memory_id"]), int(mrow["message_id"]))
+
     allowed_nodes: dict[tuple[str, str], dict[str, Any]] = {}
     for node in raw["nodes"]:
         key = (str(node["kind"]), str(node["id"]))
         eff_tick = immutable_ticks.get(key, int(node["tick"]))
         if eff_tick > cutoff:
             continue
-        if not _node_allowed(store, policy, principal, node, cutoff):
+        if not _node_allowed(
+            store, policy, principal, node, cutoff, memory_msg_map=memory_msg_map
+        ):
             continue
         allowed_nodes[key] = {**node, "tick": eff_tick}
 
@@ -451,9 +479,9 @@ def _causal_impact_summary(
     depth_by_node: dict[tuple[str, str], int] = {}
     if root_key in allowed_nodes:
         depth_by_node[root_key] = 0
-        queue = [root_key]
+        queue = deque([root_key])
         while queue:
-            cur = queue.pop(0)
+            cur = queue.popleft()
             for nxt in adj.get(cur, ()):
                 if nxt not in depth_by_node:
                     depth_by_node[nxt] = depth_by_node[cur] + 1
@@ -488,6 +516,95 @@ def _causal_impact_summary(
             int(n["id"]),
         ),
     )
+    txn_node_ids = sorted(
+        {int(n["id"]) for n in ordered_nodes if str(n["kind"]) == "ledger_transaction"}
+    )
+    event_node_ids = sorted(
+        {int(n["id"]) for n in ordered_nodes if str(n["kind"]) == "event"}
+    )
+    belief_node_ids = sorted(
+        {int(n["id"]) for n in ordered_nodes if str(n["kind"]) == "belief"}
+    )
+    proposal_node_ids = sorted(
+        {int(n["id"]) for n in ordered_nodes if str(n["kind"]) == "action_proposal"}
+    )
+    message_node_ids = sorted(
+        {int(n["id"]) for n in ordered_nodes if str(n["kind"]) == "message"}
+    )
+
+    txns_by_id: dict[int, Any] = {}
+    txn_flows_by_id: dict[int, tuple[int, int]] = {}
+    if txn_node_ids:
+        for chunk in _chunked(txn_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                f"SELECT id, kind, memo, currency_code FROM transactions WHERE id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                txns_by_id[int(r["id"])] = r
+            for r in store.query(
+                "SELECT le.txn_id, "
+                "COALESCE(SUM(CASE WHEN le.delta_cents > 0 "
+                "  AND a.id IS NOT NULL "
+                "  AND NOT (a.owner_type='bank' AND a.kind='reserve') "
+                "  THEN le.delta_cents ELSE 0 END), 0) AS non_reserve, "
+                "COALESCE(SUM(CASE WHEN le.delta_cents > 0 "
+                "  THEN le.delta_cents ELSE 0 END), 0) AS full_amt "
+                "FROM ledger_entries le LEFT JOIN accounts a ON a.id=le.account_id "
+                f"WHERE le.txn_id IN ({placeholders}) GROUP BY le.txn_id",
+                tuple(chunk),
+            ):
+                txn_flows_by_id[int(r["txn_id"])] = (
+                    int(r["non_reserve"] or 0),
+                    int(r["full_amt"] or 0),
+                )
+
+    events_by_id: dict[int, Any] = {}
+    if event_node_ids:
+        for chunk in _chunked(event_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                f"SELECT id, kind, importance FROM events WHERE id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                events_by_id[int(r["id"])] = r
+
+    beliefs_by_id: dict[int, Any] = {}
+    if belief_node_ids:
+        for chunk in _chunked(belief_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                "SELECT b.id, b.key, b.value, b.updated_tick, a.name AS agent_name "
+                "FROM beliefs b LEFT JOIN agents a ON a.id=b.agent_id "
+                f"WHERE b.id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                beliefs_by_id[int(r["id"])] = r
+
+    proposals_by_id: dict[int, Any] = {}
+    if proposal_node_ids:
+        for chunk in _chunked(proposal_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                "SELECT id, actor_id, action_type, validation_status "
+                f"FROM action_proposals WHERE id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                proposals_by_id[int(r["id"])] = r
+
+    messages_by_id: dict[int, Any] = {}
+    if message_node_ids:
+        for chunk in _chunked(message_node_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                "SELECT m.id, t.subject, a.name AS sender_name "
+                "FROM comm_messages m JOIN comm_threads t ON t.id=m.thread_id "
+                "LEFT JOIN agents a ON a.id=m.sender_agent_id "
+                f"WHERE m.id IN ({placeholders})",
+                tuple(chunk),
+            ):
+                messages_by_id[int(r["id"])] = r
+
     chain_steps: list[dict[str, Any]] = []
     for node in ordered_nodes:
         kind = str(node["kind"])
@@ -510,10 +627,12 @@ def _causal_impact_summary(
 
         if kind == "ledger_transaction":
             txn_ids.add(obj_id)
-            amt, cur = _txn_flow_cents(store, obj_id)
+            trow = txns_by_id.get(obj_id)
+            cur = str(trow["currency_code"] or "USD").upper() if trow is not None else "USD"
+            non_reserve, full_amt = txn_flows_by_id.get(obj_id, (0, 0))
+            amt = non_reserve if non_reserve > 0 else full_amt
             ledger_flow_cents += amt
             ledger_by_currency[cur] = ledger_by_currency.get(cur, 0) + amt
-            trow = store.query_one("SELECT kind, memo FROM transactions WHERE id=?", (obj_id,))
             label = str(trow["kind"]) if trow is not None else "ledger_transaction"
             memo = str(trow["memo"] or label) if trow is not None else label
             summary = f"{memo} ({cur} {amt / 100:,.2f})"
@@ -521,7 +640,7 @@ def _causal_impact_summary(
             extra["currency_code"] = cur
         elif kind == "event":
             event_ids.add(obj_id)
-            erow = store.query_one("SELECT kind, importance FROM events WHERE id=?", (obj_id,))
+            erow = events_by_id.get(obj_id)
             if erow is not None:
                 ev_kind = str(erow["kind"])
                 label = ev_kind
@@ -529,11 +648,7 @@ def _causal_impact_summary(
                 if ev_kind in SALIENT_EVENT_KINDS and ev_kind not in institutional_events:
                     institutional_events.append(ev_kind)
         elif kind == "belief":
-            brow = store.query_one(
-                "SELECT b.key, b.value, b.updated_tick, a.name AS agent_name "
-                "FROM beliefs b LEFT JOIN agents a ON a.id=b.agent_id WHERE b.id=?",
-                (obj_id,),
-            )
+            brow = beliefs_by_id.get(obj_id)
             if brow is not None:
                 bkey = str(brow["key"])
                 who = str(brow["agent_name"] or f"Belief #{obj_id}")
@@ -545,20 +660,12 @@ def _causal_impact_summary(
                 else:
                     summary = f"{who}: {bkey}"
         elif kind == "action_proposal":
-            prow = store.query_one(
-                "SELECT actor_id, action_type, validation_status FROM action_proposals WHERE id=?",
-                (obj_id,),
-            )
+            prow = proposals_by_id.get(obj_id)
             if prow is not None:
                 label = str(prow["action_type"])
                 summary = f"Agent {prow['actor_id']} {label} ({prow['validation_status']})"
         elif kind == "message":
-            mrow = store.query_one(
-                "SELECT t.subject, a.name AS sender_name "
-                "FROM comm_messages m JOIN comm_threads t ON t.id=m.thread_id "
-                "LEFT JOIN agents a ON a.id=m.sender_agent_id WHERE m.id=?",
-                (obj_id,),
-            )
+            mrow = messages_by_id.get(obj_id)
             if mrow is not None:
                 subj_ok = policy.can_read_field(principal, obj_id, MessageField.SUBJECT, cutoff).allowed
                 part_ok = policy.can_read_field(principal, obj_id, MessageField.PARTICIPANTS, cutoff).allowed
@@ -715,127 +822,208 @@ def _build_external_leaderboard(
         "ORDER BY c.id",
         (int(as_of_tick),),
     )
+    if not rows:
+        return []
     acct_cols = _table_columns(store, "accounts")
     has_acct_currency = "currency_code" in acct_cols
+    actor_ids = sorted({int(r["actor_id"]) for r in rows})
+    connection_ids = sorted({str(r["connection_id"]) for r in rows})
+    as_of = int(as_of_tick)
+
+    primary_currency_by_actor: dict[int, str] = {}
+    if has_acct_currency:
+        for chunk in _chunked(actor_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                "SELECT owner_id, currency_code FROM accounts "
+                f"WHERE owner_type='agent' AND owner_id IN ({placeholders}) AND kind='checking' "
+                "ORDER BY owner_id, id",
+                tuple(chunk),
+            ):
+                primary_currency_by_actor.setdefault(
+                    int(r["owner_id"]), str(r["currency_code"] or "USD").upper()
+                )
+
+    balances_by_actor: dict[int, list[tuple[str, str, int]]] = {}
+    initial_cash_by_actor_cur: dict[tuple[int, str], int] = {}
+    equity_by_actor: dict[int, tuple[int, int]] = {}
+    debt_by_actor: dict[int, int] = {}
+    compute_spend_by_actor_cur: dict[tuple[int, str], int] = {}
+    compute_spend_by_actor_any: dict[int, int] = {}
+    skill_xp_by_actor: dict[int, int] = {}
+    attendance_by_conn: dict[str, dict[str, int]] = {}
+
+    has_shares = _table_exists(store, "shares")
+    has_skills = _table_exists(store, "agent_skills")
+    has_attendance = _table_exists(store, "external_turn_attendance")
+
+    for chunk in _chunked(actor_ids):
+        placeholders = ",".join("?" for _ in chunk)
+        if has_acct_currency:
+            for r in store.query(
+                "SELECT a.owner_id, a.kind, a.currency_code, COALESCE(SUM(le.delta_cents), 0) AS bal "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) "
+                "AND a.currency_code IS NOT NULL "
+                "AND a.kind IN ('checking','savings','fx') AND le.tick <= ? "
+                "GROUP BY a.owner_id, a.kind, a.currency_code",
+                (*chunk, as_of),
+            ):
+                balances_by_actor.setdefault(int(r["owner_id"]), []).append(
+                    (str(r["kind"]), str(r["currency_code"]), int(r["bal"] or 0))
+                )
+            for r in store.query(
+                "SELECT a.owner_id, a.currency_code, COALESCE(SUM(le.delta_cents), 0) AS bal "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                "JOIN agents ag ON ag.id = a.owner_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) "
+                "AND a.currency_code IS NOT NULL "
+                "AND a.kind IN ('checking','savings','fx') "
+                "AND le.tick <= COALESCE(ag.arrived_tick, 0) "
+                "GROUP BY a.owner_id, a.currency_code",
+                tuple(chunk),
+            ):
+                initial_cash_by_actor_cur[(int(r["owner_id"]), str(r["currency_code"]))] = int(
+                    r["bal"] or 0
+                )
+            for r in store.query(
+                "SELECT a.owner_id, UPPER(COALESCE(a.currency_code, 'USD')) AS ccode, "
+                "COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) AS spend "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) AND le.tick <= ? "
+                "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
+                "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?)) "
+                "GROUP BY a.owner_id, UPPER(COALESCE(a.currency_code, 'USD'))",
+                (*chunk, as_of, SYS_COMPUTE, SYS_EDUCATION),
+            ):
+                compute_spend_by_actor_cur[(int(r["owner_id"]), str(r["ccode"]))] = int(
+                    r["spend"] or 0
+                )
+        else:
+            for r in store.query(
+                "SELECT a.owner_id, a.kind, COALESCE(SUM(le.delta_cents), 0) AS bal "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) "
+                "AND a.kind IN ('checking','savings','fx') AND le.tick <= ? "
+                "GROUP BY a.owner_id, a.kind",
+                (*chunk, as_of),
+            ):
+                balances_by_actor.setdefault(int(r["owner_id"]), []).append(
+                    (str(r["kind"]), "USD", int(r["bal"] or 0))
+                )
+            for r in store.query(
+                "SELECT a.owner_id, COALESCE(SUM(le.delta_cents), 0) AS bal "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                "JOIN agents ag ON ag.id = a.owner_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) "
+                "AND a.kind IN ('checking','savings','fx') "
+                "AND le.tick <= COALESCE(ag.arrived_tick, 0) "
+                "GROUP BY a.owner_id",
+                tuple(chunk),
+            ):
+                initial_cash_by_actor_cur[(int(r["owner_id"]), "USD")] = int(r["bal"] or 0)
+            for r in store.query(
+                "SELECT a.owner_id, "
+                "COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) AS spend "
+                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
+                f"WHERE a.owner_type='agent' AND a.owner_id IN ({placeholders}) AND le.tick <= ? "
+                "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
+                "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?)) "
+                "GROUP BY a.owner_id",
+                (*chunk, as_of, SYS_COMPUTE, SYS_EDUCATION),
+            ):
+                compute_spend_by_actor_any[int(r["owner_id"])] = int(r["spend"] or 0)
+
+        if has_shares:
+            for r in store.query(
+                "SELECT s.holder_id, s.qty, "
+                "(SELECT t.price_cents FROM trades t WHERE t.firm_id = s.firm_id AND t.tick <= ? "
+                " ORDER BY t.id DESC LIMIT 1) AS mark_price "
+                "FROM shares s JOIN firms f ON f.id = s.firm_id "
+                f"WHERE s.holder_type='agent' AND s.holder_id IN ({placeholders}) "
+                "AND s.qty > 0 AND f.status != 'bankrupt'",
+                (as_of, *chunk),
+            ):
+                aid = int(r["holder_id"])
+                qty = int(r["qty"])
+                mark = r["mark_price"]
+                prev_mkt, prev_untraded = equity_by_actor.get(aid, (0, 0))
+                if mark is None:
+                    equity_by_actor[aid] = (prev_mkt, prev_untraded + qty)
+                else:
+                    equity_by_actor[aid] = (prev_mkt + qty * int(mark), prev_untraded)
+
+        for r in store.query(
+            "SELECT borrower_id, COALESCE(SUM(outstanding_cents), 0) AS debt FROM loans "
+            f"WHERE borrower_type='agent' AND borrower_id IN ({placeholders}) AND status='active' "
+            "GROUP BY borrower_id",
+            tuple(chunk),
+        ):
+            debt_by_actor[int(r["borrower_id"])] = int(r["debt"] or 0)
+
+        if has_skills:
+            for r in store.query(
+                "SELECT agent_id, COALESCE(SUM(xp), 0) AS xp FROM agent_skills "
+                f"WHERE agent_id IN ({placeholders}) GROUP BY agent_id",
+                tuple(chunk),
+            ):
+                skill_xp_by_actor[int(r["agent_id"])] = int(r["xp"] or 0)
+
+    if has_attendance:
+        for chunk in _chunked(connection_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for r in store.query(
+                "SELECT eta.connection_id, eta.attendance_status, COUNT(*) AS cnt "
+                "FROM external_turn_attendance eta "
+                "JOIN external_agent_connections c ON c.id = eta.connection_id "
+                "JOIN agents a ON a.id = c.actor_id "
+                f"WHERE eta.connection_id IN ({placeholders}) "
+                "AND eta.target_tick > COALESCE(a.arrived_tick, 0) AND eta.target_tick <= ? "
+                "GROUP BY eta.connection_id, eta.attendance_status",
+                (*chunk, as_of),
+            ):
+                attendance_by_conn.setdefault(str(r["connection_id"]), {})[
+                    str(r["attendance_status"])
+                ] = int(r["cnt"])
+
     entries: list[dict[str, Any]] = []
     for row in rows:
         actor_id = int(row["actor_id"])
         connection_id = str(row["connection_id"])
         arrived_tick = int(row["arrived_tick"] or 0)
         alive = bool(row["alive"])
-        primary_currency = _agent_primary_currency(store, actor_id)
-        checking = int(
-            store.scalar(
-                "SELECT COALESCE(SUM(le.delta_cents), 0) FROM ledger_entries le "
-                "JOIN accounts a ON a.id = le.account_id "
-                "WHERE a.owner_type='agent' AND a.owner_id=? AND a.kind='checking' "
-                "AND a.currency_code=? AND le.tick <= ?",
-                (actor_id, primary_currency, int(as_of_tick)),
-                default=0,
-            )
-            or 0
-        )
-        savings = int(
-            store.scalar(
-                "SELECT COALESCE(SUM(le.delta_cents), 0) FROM ledger_entries le "
-                "JOIN accounts a ON a.id = le.account_id "
-                "WHERE a.owner_type='agent' AND a.owner_id=? AND a.kind='savings' "
-                "AND a.currency_code=? AND le.tick <= ?",
-                (actor_id, primary_currency, int(as_of_tick)),
-                default=0,
-            )
-            or 0
-        )
-        fx = int(
-            store.scalar(
-                "SELECT COALESCE(SUM(le.delta_cents), 0) FROM ledger_entries le "
-                "JOIN accounts a ON a.id = le.account_id "
-                "WHERE a.owner_type='agent' AND a.owner_id=? AND a.kind='fx' "
-                "AND a.currency_code=? AND le.tick <= ?",
-                (actor_id, primary_currency, int(as_of_tick)),
-                default=0,
-            )
-            or 0
-        )
-        fx_other_currencies = {
-            str(r["currency_code"]): int(r["bal"] or 0)
-            for r in store.query(
-                "SELECT a.currency_code, COALESCE(SUM(le.delta_cents), 0) AS bal "
-                "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
-                "WHERE a.owner_type='agent' AND a.owner_id=? AND a.currency_code <> ? "
-                "AND a.kind IN ('checking','savings','fx') AND le.tick <= ? "
-                "GROUP BY a.currency_code",
-                (actor_id, primary_currency, int(as_of_tick)),
-            )
-            if int(r["bal"] or 0) != 0
-        }
-        equity, untraded_shares = _agent_equity_at_tick(store, actor_id, int(as_of_tick))
-        debt = int(
-            store.scalar(
-                "SELECT COALESCE(SUM(outstanding_cents), 0) FROM loans "
-                "WHERE borrower_type='agent' AND borrower_id=? AND status='active'",
-                (actor_id,),
-                default=0,
-            )
-            or 0
-        )
-        initial_nw = _agent_cash_at_tick(
-            store, actor_id, arrived_tick, currency_code=primary_currency
-        )
+        primary_currency = primary_currency_by_actor.get(actor_id, "USD")
+        checking = 0
+        savings = 0
+        fx = 0
+        fx_other_raw: dict[str, int] = {}
+        for kind, cur_code, bal in balances_by_actor.get(actor_id, ()):
+            if cur_code == primary_currency:
+                if kind == "checking":
+                    checking += bal
+                elif kind == "savings":
+                    savings += bal
+                elif kind == "fx":
+                    fx += bal
+            else:
+                fx_other_raw[cur_code] = fx_other_raw.get(cur_code, 0) + bal
+        fx_other_currencies = {k: v for k, v in fx_other_raw.items() if v != 0}
+        equity, untraded_shares = equity_by_actor.get(actor_id, (0, 0))
+        debt = debt_by_actor.get(actor_id, 0)
+        initial_nw = initial_cash_by_actor_cur.get((actor_id, primary_currency), 0)
         final_nw = checking + savings + fx + equity - debt
         delta_nw = final_nw - initial_nw
 
         if has_acct_currency:
-            compute_spend = int(
-                store.scalar(
-                    "SELECT COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) "
-                    "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
-                    "WHERE a.owner_type='agent' AND a.owner_id=? "
-                    "AND UPPER(COALESCE(a.currency_code, 'USD'))=? AND le.tick <= ? "
-                    "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
-                    "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?))",
-                    (actor_id, primary_currency, int(as_of_tick), SYS_COMPUTE, SYS_EDUCATION),
-                    default=0,
-                )
-                or 0
-            )
+            compute_spend = compute_spend_by_actor_cur.get((actor_id, primary_currency), 0)
         else:
-            compute_spend = int(
-                store.scalar(
-                    "SELECT COALESCE(SUM(CASE WHEN le.delta_cents < 0 THEN -le.delta_cents ELSE 0 END), 0) "
-                    "FROM ledger_entries le JOIN accounts a ON a.id = le.account_id "
-                    "WHERE a.owner_type='agent' AND a.owner_id=? AND le.tick <= ? "
-                    "AND EXISTS (SELECT 1 FROM ledger_entries le2 JOIN accounts a2 ON a2.id=le2.account_id "
-                    "            WHERE le2.txn_id=le.txn_id AND a2.label IN (?, ?))",
-                    (actor_id, int(as_of_tick), SYS_COMPUTE, SYS_EDUCATION),
-                    default=0,
-                )
-                or 0
-            )
-        skill_xp = 0
-        if _table_exists(store, "agent_skills"):
-            skill_xp = int(
-                store.scalar(
-                    "SELECT COALESCE(SUM(xp), 0) FROM agent_skills WHERE agent_id=?",
-                    (actor_id,),
-                    default=0,
-                )
-                or 0
-            )
-        turns_attended = 0
-        turns_total = 0
-        if _table_exists(store, "external_turn_attendance"):
-            att_rows = store.query(
-                "SELECT attendance_status, COUNT(*) AS cnt FROM external_turn_attendance "
-                "WHERE connection_id=? AND target_tick > ? AND target_tick <= ? "
-                "GROUP BY attendance_status",
-                (connection_id, arrived_tick, int(as_of_tick)),
-            )
-            counts = {str(r["attendance_status"]): int(r["cnt"]) for r in att_rows}
-            turns_attended = counts.get("submitted", 0)
-            turns_total = sum(counts.values())
+            compute_spend = compute_spend_by_actor_any.get(actor_id, 0)
+        skill_xp = skill_xp_by_actor.get(actor_id, 0)
+        counts = attendance_by_conn.get(connection_id, {})
+        turns_attended = counts.get("submitted", 0)
+        turns_total = sum(counts.values())
         attendance_bps = (turns_attended * 10_000) // turns_total if turns_total > 0 else 0
-        survival_days = max(0, int(as_of_tick) - arrived_tick) if alive else 0
+        survival_days = max(0, as_of - arrived_tick) if alive else 0
         cognitive_roi_bps = (
             int((delta_nw * 10_000) // compute_spend)
             if compute_spend > 0
@@ -1158,9 +1346,48 @@ def _build_macro_weather(
         bank_cols = _table_columns(store, "banks")
         select_failed = ", failed_tick" if "failed_tick" in bank_cols else ", NULL AS failed_tick"
         select_currency = ", currency_code" if "currency_code" in bank_cols else ", NULL AS currency_code"
-        for row in store.query(
+        bank_rows = store.query(
             f"SELECT id, name, status, reserve_account_id{select_failed}{select_currency} FROM banks ORDER BY id"
-        ):
+        )
+        reserve_acct_ids = sorted({int(r["reserve_account_id"]) for r in bank_rows})
+        bank_ids = sorted({int(r["id"]) for r in bank_rows})
+        reserve_acct_currencies: dict[int, str] = {}
+        if "currency_code" in acct_cols:
+            missing_cur_accts = sorted({
+                int(r["reserve_account_id"])
+                for r in bank_rows
+                if not r["currency_code"]
+            })
+            for chunk in _chunked(missing_cur_accts):
+                placeholders = ",".join("?" for _ in chunk)
+                for ar in store.query(
+                    f"SELECT id, currency_code FROM accounts WHERE id IN ({placeholders})",
+                    tuple(chunk),
+                ):
+                    if ar["currency_code"]:
+                        reserve_acct_currencies[int(ar["id"])] = str(ar["currency_code"])
+        reserves_by_acct: dict[int, int] = {}
+        for chunk in _chunked(reserve_acct_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for rr in store.query(
+                "SELECT account_id, COALESCE(SUM(delta_cents), 0) AS total "
+                f"FROM ledger_entries WHERE account_id IN ({placeholders}) AND tick<=? "
+                "GROUP BY account_id",
+                (*chunk, int(as_of_tick)),
+            ):
+                reserves_by_acct[int(rr["account_id"])] = int(rr["total"] or 0)
+        deposits_by_bank: dict[int, int] = {}
+        for chunk in _chunked(bank_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            for dr in store.query(
+                "SELECT a.bank_id, COALESCE(SUM(le.delta_cents), 0) AS total "
+                "FROM ledger_entries le JOIN accounts a ON a.id=le.account_id "
+                f"WHERE a.bank_id IN ({placeholders}) AND a.kind IN ('checking','savings') "
+                "AND le.tick<=? GROUP BY a.bank_id",
+                (*chunk, int(as_of_tick)),
+            ):
+                deposits_by_bank[int(dr["bank_id"])] = int(dr["total"] or 0)
+        for row in bank_rows:
             bank_id = int(row["id"])
             failed_tick = row["failed_tick"]
             if is_historical:
@@ -1172,33 +1399,10 @@ def _build_macro_weather(
             else:
                 status = str(row["status"] or "open")
             reserve_account_id = int(row["reserve_account_id"])
-            raw_bank_currency = row["currency_code"]
-            if not raw_bank_currency and "currency_code" in acct_cols:
-                raw_bank_currency = store.scalar(
-                    "SELECT currency_code FROM accounts WHERE id=?",
-                    (reserve_account_id,),
-                    default=None,
-                )
+            raw_bank_currency = row["currency_code"] or reserve_acct_currencies.get(reserve_account_id)
             bank_currency = str(raw_bank_currency or "USD").upper()
-            reserves = int(
-                store.scalar(
-                    "SELECT COALESCE(SUM(delta_cents), 0) FROM ledger_entries "
-                    "WHERE account_id=? AND tick<=?",
-                    (reserve_account_id, int(as_of_tick)),
-                    default=0,
-                )
-                or 0
-            )
-            deposits = int(
-                store.scalar(
-                    "SELECT COALESCE(SUM(le.delta_cents), 0) FROM ledger_entries le "
-                    "JOIN accounts a ON a.id=le.account_id "
-                    "WHERE a.bank_id=? AND a.kind IN ('checking','savings') AND le.tick<=?",
-                    (bank_id, int(as_of_tick)),
-                    default=0,
-                )
-                or 0
-            )
+            reserves = reserves_by_acct.get(reserve_account_id, 0)
+            deposits = deposits_by_bank.get(bank_id, 0)
             ratio_bps: int | None = (reserves * 10_000) // deposits if deposits > 0 else None
             if status != "open":
                 stress = "failed"
@@ -1343,7 +1547,8 @@ def build_daily_dossier(
                 "WHERE m.visibility <> 'public' AND m.created_tick <= ? "
                 "AND m.deliver_at_tick <= ? AND m.created_tick <= ? "
                 "AND EXISTS (SELECT 1 FROM comm_audiences ca WHERE ca.message_id = m.id "
-                "            AND ca.resolution_status <> 'queued' AND ca.resolved_tick <= ?) "
+                "            AND ca.resolution_status IN ('delivered','partial','published') "
+                "            AND ca.resolved_tick <= ?) "
                 f"ORDER BY {unseal_expr} DESC, m.id DESC LIMIT 80",
                 (int(lag), int(lag), tick, tick, cutoff, tick, int(lag), int(lag)),
             )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Mapping, Protocol, runtime_checkable
@@ -17,6 +18,10 @@ from hosted.supervisor import (
     WriterLeaseUnavailable,
 )
 from hosted.worker_client import WorkerResponseTooLarge
+from observability import get_logger, log_event as operational_log
+
+
+logger = get_logger("hosted.dispatcher")
 
 
 _RUN_ROUTE_RE = re.compile(
@@ -151,7 +156,14 @@ class MultiRunDispatcher:
 
         try:
             principal = await self._authenticate(scope)
-        except Exception:
+        except Exception as exc:
+            operational_log(
+                logger,
+                logging.ERROR,
+                "hosted.dispatcher.authenticate_failed",
+                scope_type=str(scope_type),
+                error_type=type(exc).__name__,
+            )
             principal = None
         if principal is None:
             if scope_type == "http":
@@ -264,7 +276,15 @@ class MultiRunDispatcher:
             except WorkerResponseTooLarge:
                 await self._http_error(send, 502, "upstream_response_too_large")
                 return
-            except Exception:
+            except Exception as exc:
+                operational_log(
+                    logger,
+                    logging.ERROR,
+                    "hosted.dispatcher.worker_proxy_failed",
+                    run_id=public_run_id,
+                    method=method,
+                    error_type=type(exc).__name__,
+                )
                 await self._http_error(send, 502, "upstream_unavailable")
                 return
             out_headers = [

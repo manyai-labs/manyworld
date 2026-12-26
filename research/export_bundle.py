@@ -15,6 +15,7 @@ from engine.payloads import unpack_payload
 from .export_storage import ExportBundleError, ExportLimits, ExportResourceLimitError, ExportResources
 from .export_validation import validate_parquet_tables
 from .hashing import (
+    VALID_HASH_CONTRACT_IDS,
     _contract_for_database,
     canonical_hashes,
     classified_tables,
@@ -355,7 +356,7 @@ def validate_bundle(path: str | Path, *, database: Any = None,
             with resources.sqlite_source(connection):
                 if contract_path is None:
                     contract_id = manifest.get("contract_id")
-                    if contract_id not in ({f"hash-contract-v{version}" for version in range(1, 11)} | {"hash-contract-v12", "hash-contract-v13", "hash-contract-v14"}):
+                    if not isinstance(contract_id, str) or contract_id not in VALID_HASH_CONTRACT_IDS:
                         raise ExportBundleError("research bundle hash contract is unsupported")
                     contract_path = Path(__file__).with_name(f"{contract_id}.json")
                 contract = load_hash_contract(contract_path)
