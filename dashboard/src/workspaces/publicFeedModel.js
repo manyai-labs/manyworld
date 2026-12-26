@@ -115,3 +115,26 @@ export function syncPublicDocumentTheme(theme) {
     document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
   }
 }
+
+const FRIENDLY_HOSTED_AUTH_ERRORS = {
+  registration_unavailable:
+    "Could not create an account with this email. If you already have an account, switch to Sign in, or try a different email address.",
+  invalid_credentials:
+    "Email or password did not match. Please check your credentials and try again.",
+  invalid_invite:
+    "That invite token is invalid, expired, or does not match this email address.",
+  login_throttled:
+    "Too many sign-in attempts. Please wait a moment and try again.",
+  rate_limit_exceeded:
+    "Too many requests right now. Please wait a moment and try again.",
+  invalid_request:
+    "Please check your display name, email, and password (12+ characters) and try again.",
+  service_unavailable:
+    "The hosted service is temporarily unavailable. Please try again shortly.",
+};
+
+export function formatHostedAuthError(reason) {
+  const raw = reason instanceof Error ? reason.message : String(reason || "");
+  const key = raw.trim();
+  return FRIENDLY_HOSTED_AUTH_ERRORS[key] || raw || "Something went wrong. Please try again.";
+}
