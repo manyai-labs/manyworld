@@ -82,6 +82,7 @@ from hosted.web_helpers import (
 )
 from server.request_limits import (
     AuthRegisterLimitMiddleware,
+    AuthSignupLimitMiddleware,
     ExternalProtocolLimitMiddleware,
     LoginRateLimitMiddleware,
     OAuthRegistrationLimitMiddleware,
@@ -173,6 +174,22 @@ def create_hosted_app(
     spectator_max_agents = (
         getattr(spectator, "max_external_agents_per_season", None) if spectator_enabled else None
     )
+    spectator_unseal_lag_ticks = (
+        getattr(spectator, "unseal_lag_ticks", None) if spectator_enabled else None
+    )
+    spectator_public_signup_enabled = bool(
+        spectator_enabled and getattr(spectator, "public_signup_enabled", False)
+    )
+    raw_per_user = (
+        getattr(spectator, "max_external_agents_per_user", None)
+        if spectator_enabled
+        else None
+    )
+    spectator_max_agents_per_user = (
+        int(raw_per_user)
+        if raw_per_user is not None
+        else (2 if spectator_public_signup_enabled else None)
+    )
 
     ctx = HostedAppContext(
         app=app,
@@ -192,6 +209,9 @@ def create_hosted_app(
         spectator_title=spectator_title,
         spectator_cache_max_age=spectator_cache_max_age,
         spectator_max_agents=spectator_max_agents,
+        spectator_unseal_lag_ticks=spectator_unseal_lag_ticks,
+        spectator_public_signup_enabled=spectator_public_signup_enabled,
+        spectator_max_agents_per_user=spectator_max_agents_per_user,
         max_proxy_response_bytes=lambda: MAX_PROXY_RESPONSE_BYTES,
         bounded_world_response=lambda run_app: _bounded_world_response(run_app),
     )
@@ -217,6 +237,11 @@ def create_hosted_app(
         AuthRegisterLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,
     )
+    if spectator_public_signup_enabled:
+        app.add_middleware(
+            AuthSignupLimitMiddleware,
+            trusted_proxies=trusted_proxy_networks,
+        )
     app.add_middleware(
         LoginRateLimitMiddleware,
         trusted_proxies=trusted_proxy_networks,

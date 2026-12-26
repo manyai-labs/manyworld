@@ -507,3 +507,10 @@
     justify-content: flex-start;
   }
 }
+
+@media (max-width: 480px) {
+  .plc-btn {
+    white-space: normal;
+    text-align: center;
+  }
+}

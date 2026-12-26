@@ -68,6 +68,21 @@ def _page(rows: Any, limit: int) -> dict[str, Any]:
     }
 
 
+def parse_spectator_unseal_lag_header(
+    raw: str | None, *, trusted_gateway: bool
+) -> int | None:
+    """Parse the trusted hosted spectator unseal-lag header (projection-only)."""
+    if not trusted_gateway or raw is None:
+        return None
+    text = str(raw).strip()
+    if not text or not (text.isascii() and text.isdigit()):
+        return None
+    value = int(text)
+    if 1 <= value <= 100_000:
+        return value
+    return None
+
+
 @dataclass
 class V2RouteContext:
     app: Any
@@ -97,6 +112,7 @@ class V2RouteContext:
         truth: bool = False,
         owner_id: str = "local-operator",
         as_of_tick: int | None = None,
+        unseal_lag_override: int | None = None,
     ) -> tuple[Principal, Any]:
         if getattr(self.controller, "hosted_safe", False):
             if truth:
@@ -133,12 +149,20 @@ class V2RouteContext:
                 ),
                 None,
             )
-        return (
-            ordinary_principal_for_store(
-                self.store, getattr(self.world, "config", None), as_of_tick=as_of_tick
-            ),
-            None,
+        ordinary = ordinary_principal_for_store(
+            self.store, getattr(self.world, "config", None), as_of_tick=as_of_tick
         )
+        if unseal_lag_override is not None and 1 <= int(unseal_lag_override) <= 100_000:
+            effective_lag = (
+                max(int(ordinary.unseal_lag_ticks), int(unseal_lag_override))
+                if ordinary.unseal_lag_ticks is not None
+                else int(unseal_lag_override)
+            )
+            ordinary = Principal(
+                ordinary.principal_id,
+                unseal_lag_ticks=effective_lag,
+            )
+        return ordinary, None
 
     def projection_tick(self, tick: str | int | None, fork_id: str | None) -> int:
         try:

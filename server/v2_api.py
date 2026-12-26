@@ -21,6 +21,7 @@ from server.projections.legal_relief import monetary_relief_as_of
 from server.projections.population import PopulationProjectionError
 from server.v2_routes_analytics import install_v2_analytics_routes
 from server.v2_routes_broadcast import install_v2_broadcast_routes
+from server.v2_routes_feed import install_v2_feed_routes
 from server.v2_routes_workspaces import install_v2_workspace_routes
 from server.v2_schemas import (
     ForkBody,
@@ -104,6 +105,7 @@ def install_v2_routes(
     )
 
     install_v2_broadcast_routes(router, ctx)
+    install_v2_feed_routes(router, ctx)
     install_v2_workspace_routes(router, ctx)
     install_v2_analytics_routes(router, ctx)
 

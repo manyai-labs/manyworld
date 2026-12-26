@@ -203,8 +203,22 @@ def install_run_routes(app: FastAPI, ctx: HostedAppContext) -> None:
             query_items.append(("limit", "100"))
         _validate_proxy_query(request, query_items)
         handle = await ctx.run_handle(tenant_id, run_id)
+        extra_headers = (
+            {"x-ae-spectator-unseal-lag": str(ctx.spectator_unseal_lag_ticks)}
+            if (
+                ctx.spectator_enabled
+                and ctx.spectator_unseal_lag_ticks is not None
+                and tenant_id == ctx.spectator_tenant_id
+                and run_id == ctx.spectator_run_id
+            )
+            else None
+        )
         upstream_status, payload = await ctx.fetch_world_json(
-            handle, upstream_path, query_items, method=request.method
+            handle,
+            upstream_path,
+            query_items,
+            method=request.method,
+            extra_headers=extra_headers,
         )
         if request.method == "HEAD":
             return Response(status_code=upstream_status, media_type="application/json")
@@ -227,8 +241,22 @@ def install_run_routes(app: FastAPI, ctx: HostedAppContext) -> None:
         ]
         _validate_proxy_query(request, query_items)
         handle = await ctx.run_handle(tenant_id, run_id)
+        extra_headers = (
+            {"x-ae-spectator-unseal-lag": str(ctx.spectator_unseal_lag_ticks)}
+            if (
+                ctx.spectator_enabled
+                and ctx.spectator_unseal_lag_ticks is not None
+                and tenant_id == ctx.spectator_tenant_id
+                and run_id == ctx.spectator_run_id
+            )
+            else None
+        )
         upstream_status, data = await ctx.fetch_world_json(
-            handle, "/api/v2/season/dossier", query_items, method="GET"
+            handle,
+            "/api/v2/season/dossier",
+            query_items,
+            method="GET",
+            extra_headers=extra_headers,
         )
         if upstream_status != 200 or not isinstance(data, dict):
             raise _generic_error(502, "upstream_unavailable")
@@ -325,7 +353,14 @@ def _install_spectator_routes(app: FastAPI, ctx: HostedAppContext) -> None:
             if key.lower() in _FORBIDDEN_SPECTATOR_QUERY_KEYS:
                 raise _generic_error(403, "spectator_forbidden_query")
         handle = await ctx.run_handle(spec_tid, spec_rid)
-        return await ctx.fetch_world_json(handle, upstream_path, query_items, method=method)
+        extra_headers = (
+            {"x-ae-spectator-unseal-lag": str(ctx.spectator_unseal_lag_ticks)}
+            if ctx.spectator_unseal_lag_ticks is not None
+            else None
+        )
+        return await ctx.fetch_world_json(
+            handle, upstream_path, query_items, method=method, extra_headers=extra_headers
+        )
 
     @app.api_route("/api/v2/public/season", methods=["GET", "HEAD"])
     async def public_season_broadcast(request: Request) -> Response:

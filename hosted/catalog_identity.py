@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Mapping
 from uuid import UUID, uuid4
 
 from .catalog_models import (
@@ -12,6 +12,7 @@ from .catalog_models import (
     SessionRecord,
     TenantRecord,
     UserRecord,
+    _append_chained_audit,
     _email,
     _hash,
     _one,
@@ -176,6 +177,93 @@ class _CatalogIdentityMixin:
             password_hash=str(_row_value(row, "password_hash")),
             disabled_at=_row_value(row, "disabled_at"),
             created_at=_optional_row_value(row, "created_at"),
+        )
+
+    def register_public_season_user(
+        self,
+        tenant_id: UUID | str,
+        *,
+        email: str,
+        display_name: str,
+        password_hash: str,
+        registered_at: datetime,
+        audit_event: str = "auth.public_signup.completed",
+        audit_details: Mapping[str, Any] | None = None,
+        user_id: UUID | None = None,
+    ) -> tuple[UserRecord, MembershipRecord] | None:
+        """Atomically create a new public-season user and active agent_owner membership.
+
+        Never modifies or overwrites an existing user or membership; returns None if
+        the tenant is inactive or the email is already registered.
+        """
+
+        tenant = _uuid(tenant_id, label="tenant id")
+        user = user_id or uuid4()
+        normalized_email = _email(email)
+        clean_name = display_name.strip()
+        if not clean_name or not password_hash:
+            raise ValueError("user display name and password hash must not be empty")
+        with self.tenant_transaction(tenant) as connection:
+            row = _one(connection.execute(
+                "WITH active_tenant AS ("
+                " SELECT id FROM tenants WHERE id = %s AND status = 'active'"
+                "), inserted_user AS ("
+                " INSERT INTO users (id, email_normalized, display_name, password_hash)"
+                " SELECT %s, %s, %s, %s FROM active_tenant"
+                " WHERE NOT EXISTS ("
+                "   SELECT 1 FROM users AS existing WHERE existing.email_normalized = %s"
+                " )"
+                " ON CONFLICT (email_normalized) DO NOTHING"
+                " RETURNING id, email_normalized, display_name, password_hash, disabled_at, created_at"
+                "), activated AS ("
+                " INSERT INTO memberships (tenant_id, user_id, role, status)"
+                " SELECT active_tenant.id, inserted_user.id, 'agent_owner', 'active'"
+                " FROM active_tenant CROSS JOIN inserted_user"
+                " ON CONFLICT (tenant_id, user_id) DO NOTHING"
+                " RETURNING tenant_id, user_id, role, status"
+                ") SELECT u.id, u.email_normalized, u.display_name, u.password_hash,"
+                " u.disabled_at, u.created_at, a.tenant_id AS membership_tenant_id,"
+                " a.user_id AS membership_user_id, a.role AS membership_role,"
+                " a.status AS membership_status"
+                " FROM inserted_user AS u CROSS JOIN activated AS a",
+                (
+                    str(tenant),
+                    str(user),
+                    normalized_email,
+                    clean_name,
+                    password_hash,
+                    normalized_email,
+                ),
+            ))
+            if row is None:
+                return None
+            resolved_user_id = _uuid(_row_value(row, "id"), label="user id")
+            _append_chained_audit(
+                connection,
+                tenant_id=tenant,
+                actor_user_id=resolved_user_id,
+                action=audit_event,
+                target_type="user",
+                target_id=str(resolved_user_id),
+                request_id=None,
+                details=audit_details or {},
+                created_at=registered_at,
+            )
+        return (
+            UserRecord(
+                id=resolved_user_id,
+                email_normalized=str(_row_value(row, "email_normalized")),
+                display_name=str(_row_value(row, "display_name")),
+                password_hash=str(_row_value(row, "password_hash")),
+                disabled_at=_row_value(row, "disabled_at"),
+                created_at=_optional_row_value(row, "created_at"),
+            ),
+            MembershipRecord(
+                tenant_id=_uuid(_row_value(row, "membership_tenant_id"), label="tenant id"),
+                user_id=_uuid(_row_value(row, "membership_user_id"), label="user id"),
+                role=str(_row_value(row, "membership_role")),
+                status=str(_row_value(row, "membership_status")),
+            ),
         )
 
     def get_membership(self, tenant_id: UUID | str, user_id: UUID | str) -> MembershipRecord | None:

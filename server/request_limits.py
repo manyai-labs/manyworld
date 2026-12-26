@@ -261,6 +261,20 @@ class AuthRegisterLimitMiddleware(OAuthRegistrationLimitMiddleware):
             trusted_proxies=trusted_proxies)
 
 
+class AuthSignupLimitMiddleware(OAuthRegistrationLimitMiddleware):
+    """Dedicated per-IP and global sliding-window rate limiter for POST /auth/signup."""
+
+    protected_path = "/auth/signup"
+
+    def __init__(self, app, *, global_limit=300, client_limit=30,
+                 window_seconds=3600, clock=time.monotonic,
+                 trusted_proxies: Sequence[str] | Iterable[str] | str | None = ()):
+        super().__init__(
+            app, global_limit=global_limit, client_limit=client_limit,
+            window_seconds=window_seconds, clock=clock,
+            trusted_proxies=trusted_proxies)
+
+
 class ExternalProtocolLimitMiddleware(OAuthRegistrationLimitMiddleware):
     """Per-IP and global sliding-window rate limiter for external agent/OAuth protocol routes."""
 

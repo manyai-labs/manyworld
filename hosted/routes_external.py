@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import inspect
 import logging
 from typing import Any
 from uuid import UUID
@@ -28,6 +29,26 @@ from hosted.web_helpers import (
     _public_external_agent,
     _uuid_attribute,
 )
+
+
+def _supported_quota_kwargs(
+    fn: Any, *, max_agents_per_run: int | None, max_agents_per_user: int | None
+) -> dict[str, int]:
+    extra: dict[str, int] = {}
+    if max_agents_per_run is None and max_agents_per_user is None:
+        return extra
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return extra
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+    if max_agents_per_run is not None and (has_var_kw or "max_agents_per_run" in sig.parameters):
+        extra["max_agents_per_run"] = int(max_agents_per_run)
+    if max_agents_per_user is not None and (has_var_kw or "max_agents_per_user" in sig.parameters):
+        extra["max_agents_per_user"] = int(max_agents_per_user)
+    return extra
 
 
 def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
@@ -130,22 +151,39 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
             and tenant_id == ctx.spectator_tenant_id
             and body.run_id == ctx.spectator_run_id
         )
+        enforce_user_quota = (
+            ctx.spectator_enabled
+            and ctx.spectator_max_agents_per_user is not None
+            and principal.role != ROLE_ADMIN
+            and tenant_id == ctx.spectator_tenant_id
+            and body.run_id == ctx.spectator_run_id
+        )
         created: dict[str, Any] | None = None
 
         async def _create_agent_inner() -> dict[str, Any]:
             nonlocal created
-            if enforce_season_quota:
-                assert ctx.spectator_max_agents is not None
+            if enforce_season_quota or enforce_user_quota:
                 existing_agents = await _invoke(
                     ctx.catalog.list_external_agents_for_run, tenant_id, body.run_id
                 )
-                active_count = sum(
-                    1
+                active_agents = [
+                    rec
                     for rec in existing_agents
                     if str(_attribute(rec, "status", default="")) != "revoked"
-                )
-                if active_count >= int(ctx.spectator_max_agents):
-                    raise _generic_error(409, "season_agent_quota_reached")
+                ]
+                if enforce_season_quota:
+                    assert ctx.spectator_max_agents is not None
+                    if len(active_agents) >= int(ctx.spectator_max_agents):
+                        raise _generic_error(409, "season_agent_quota_reached")
+                if enforce_user_quota:
+                    assert ctx.spectator_max_agents_per_user is not None
+                    owned_count = sum(
+                        1
+                        for rec in active_agents
+                        if _uuid_attribute(rec, "owner_user_id") == principal.user_id
+                    )
+                    if owned_count >= int(ctx.spectator_max_agents_per_user):
+                        raise _generic_error(409, "user_agent_quota_reached")
             try:
                 created, audience = await ctx.call_external(
                     handle,
@@ -165,6 +203,13 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                 expires_at = datetime.fromisoformat(
                     str(credential["expires_at"]).replace("Z", "+00:00")
                 )
+                quota_kwargs = _supported_quota_kwargs(
+                    ctx.catalog.create_external_agent_with_credential,
+                    max_agents_per_run=ctx.spectator_max_agents if enforce_season_quota else None,
+                    max_agents_per_user=(
+                        ctx.spectator_max_agents_per_user if enforce_user_quota else None
+                    ),
+                )
                 record, _credential_record = await _invoke(
                     ctx.catalog.create_external_agent_with_credential,
                     tenant_id,
@@ -180,12 +225,13 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                     token_hash=_hash_external_credential(str(credential["token"])),
                     credential_expires_at=expires_at,
                     audience=audience,
+                    **quota_kwargs,
                 )
             except HTTPException:
                 raise
             except ExternalAgentError as exc:
                 raise _generic_error(exc.status_code, exc.code) from None
-            except CatalogConflict:
+            except CatalogConflict as exc:
                 if created is not None:
                     try:
                         await ctx.call_external(
@@ -207,6 +253,9 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                             run_id=str(body.run_id),
                             connection_id=str(created["connection"]["id"]),
                         )
+                conflict_code = str(exc)
+                if conflict_code in {"season_agent_quota_reached", "user_agent_quota_reached"}:
+                    raise _generic_error(409, conflict_code) from None
                 raise _generic_error(409, "external_agent_conflict") from None
             except Exception as exc:
                 ctx.log_error(
@@ -243,7 +292,7 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                 "credential": credential,
             }
 
-        if enforce_season_quota:
+        if enforce_season_quota or enforce_user_quota:
             async with ctx.external_mutation_locks(body.run_id):
                 return await _create_agent_inner()
         return await _create_agent_inner()
@@ -292,30 +341,57 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                     raise _generic_error(404, "not_found")
                 record_run_id = _uuid_attribute(record, "run_id")
                 prior_status = str(_attribute(record, "status", default=""))
-                enforce_reactivation_quota = (
+                is_reactivating_spectator = (
                     ctx.spectator_enabled
-                    and ctx.spectator_max_agents is not None
                     and tenant_id == ctx.spectator_tenant_id
                     and record_run_id == ctx.spectator_run_id
                     and prior_status == "revoked"
                     and body.status != "revoked"
                 )
+                enforce_season_reactivation = (
+                    is_reactivating_spectator and ctx.spectator_max_agents is not None
+                )
+                enforce_user_reactivation = (
+                    is_reactivating_spectator
+                    and ctx.spectator_max_agents_per_user is not None
+                    and principal.role != ROLE_ADMIN
+                )
                 handle = await ctx.run_handle(tenant_id, record_run_id)
                 if body.status not in {"revoked", "suspended"}:
                     await ctx.admit_run_write(handle)
 
-                if enforce_reactivation_quota:
-                    assert ctx.spectator_max_agents is not None
+                if enforce_season_reactivation or enforce_user_reactivation:
                     existing_agents = await _invoke(
                         ctx.catalog.list_external_agents_for_run, tenant_id, record_run_id
                     )
-                    active_count = sum(
-                        1
+                    active_agents = [
+                        rec
                         for rec in existing_agents
                         if str(_attribute(rec, "status", default="")) != "revoked"
-                    )
-                    if active_count >= int(ctx.spectator_max_agents):
-                        raise _generic_error(409, "season_agent_quota_reached")
+                    ]
+                    if enforce_season_reactivation:
+                        assert ctx.spectator_max_agents is not None
+                        if len(active_agents) >= int(ctx.spectator_max_agents):
+                            raise _generic_error(409, "season_agent_quota_reached")
+                    if enforce_user_reactivation:
+                        assert ctx.spectator_max_agents_per_user is not None
+                        record_owner_id = _uuid_attribute(record, "owner_user_id")
+                        owned_count = sum(
+                            1
+                            for rec in active_agents
+                            if _uuid_attribute(rec, "owner_user_id") == record_owner_id
+                        )
+                        if owned_count >= int(ctx.spectator_max_agents_per_user):
+                            raise _generic_error(409, "user_agent_quota_reached")
+                status_quota_kwargs = _supported_quota_kwargs(
+                    ctx.catalog.set_external_agent_status,
+                    max_agents_per_run=(
+                        ctx.spectator_max_agents if enforce_season_reactivation else None
+                    ),
+                    max_agents_per_user=(
+                        ctx.spectator_max_agents_per_user if enforce_user_reactivation else None
+                    ),
+                )
                 await ctx.call_external(
                     handle,
                     "update_connection",
@@ -331,12 +407,37 @@ def install_external_agent_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                     connection_id,
                     owner_user_id=principal.user_id,
                     status=body.status,
+                    **status_quota_kwargs,
                     admin=principal.role == ROLE_ADMIN,
                 )
                 if updated is None:
                     raise _generic_error(404, "not_found")
             except HTTPException:
                 raise
+            except CatalogConflict as exc:
+                try:
+                    await ctx.call_external(
+                        handle,
+                        "update_connection",
+                        str(_uuid_attribute(record, "run_connection_id", "id")),
+                        owner_id=str(principal.user_id),
+                        tenant_id=str(tenant_id),
+                        status=prior_status,
+                        admin=True,
+                    )
+                except Exception as rollback_exc:
+                    ctx.log_error(
+                        "hosted.external.update_conflict_rollback_failed",
+                        request=request,
+                        exc=rollback_exc,
+                        level=logging.CRITICAL,
+                        tenant_id=str(tenant_id),
+                        connection_id=str(connection_id),
+                    )
+                conflict_code = str(exc)
+                if conflict_code in {"season_agent_quota_reached", "user_agent_quota_reached"}:
+                    raise _generic_error(409, conflict_code) from None
+                raise _generic_error(409, "external_agent_conflict") from None
             except Exception as exc:
                 ctx.log_error(
                     "hosted.external.update_failed",

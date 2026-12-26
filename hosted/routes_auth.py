@@ -17,6 +17,7 @@ from hosted.schemas import (
     InviteRegistrationBody,
     LoginBody,
     MemberUpdateBody,
+    PublicSignupBody,
     RevokeInviteBody,
 )
 from hosted.security import (
@@ -152,7 +153,9 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
             "api_base": "/api/v2",
             "csrf_cookie_name": CSRF_COOKIE_NAME,
             "csrf_header_name": CSRF_HEADER_NAME,
-            "registration": "invite_only",
+            "registration": (
+                "public_season" if ctx.spectator_public_signup_enabled else "invite_only"
+            ),
             "profiles": profile_names,
             "capabilities": {
                 "run_controls": ["start", "pause", "stop", "step", "speed", "snapshot"],
@@ -165,8 +168,25 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                 "season_title": ctx.spectator_title,
                 "broadcast_path": "/api/v2/public/season",
                 "dossier_html_path": "/api/v2/public/season/dossier.html",
+                "feed_path": "/api/v2/public/season/world/v2/season/feed",
+                "agent_profile_prefix": "/api/v2/public/season/world/v2/season/agents",
                 "world_proxy_prefix": "/api/v2/public/season/world",
                 "cache_max_age_seconds": ctx.spectator_cache_max_age,
+                "unseal_lag_ticks": ctx.spectator_unseal_lag_ticks,
+                "max_external_agents_per_season": ctx.spectator_max_agents,
+            }
+        if (
+            ctx.spectator_public_signup_enabled
+            and ctx.spectator_tenant_id is not None
+            and ctx.spectator_run_id is not None
+        ):
+            payload["public_signup"] = {
+                "enabled": True,
+                "tenant_id": str(ctx.spectator_tenant_id),
+                "run_id": str(ctx.spectator_run_id),
+                "role": ROLE_AGENT_OWNER,
+                "max_agents_per_user": ctx.spectator_max_agents_per_user,
+                "max_agents_per_season": ctx.spectator_max_agents,
             }
         return payload
 
@@ -208,6 +228,94 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
             "tenant_id": str(tenant_id),
             "role": str(_attribute(membership, "role", default="observer")),
         }
+
+    @app.post("/auth/signup", status_code=201)
+    async def public_season_signup(body: PublicSignupBody, request: Request) -> Response:
+        if (
+            not ctx.spectator_public_signup_enabled
+            or ctx.spectator_tenant_id is None
+            or ctx.spectator_run_id is None
+        ):
+            raise _generic_error(404, "not_found")
+        _reject_cross_site_session_start(request)
+        tenant_id = ctx.spectator_tenant_id
+        client_host = client_ip_from_scope(request.scope, ctx.trusted_proxy_networks)
+        register_with_session_fn = getattr(
+            ctx.auth, "register_public_season_with_session", None
+        )
+        register_fn = getattr(ctx.auth, "register_public_season", None)
+        if register_with_session_fn is None and register_fn is None:
+            raise _generic_error(503, "service_unavailable")
+        try:
+            now = ctx.clock()
+            if register_with_session_fn is not None:
+                user, credentials = await _invoke(
+                    register_with_session_fn,
+                    tenant_id=tenant_id,
+                    email=body.email,
+                    display_name=body.display_name,
+                    password=body.password,
+                    now=now,
+                )
+                user_id = _uuid_attribute(user, "user_id", "id")
+            else:
+                assert register_fn is not None
+                user = await _invoke(
+                    register_fn,
+                    tenant_id=tenant_id,
+                    email=body.email,
+                    display_name=body.display_name,
+                    password=body.password,
+                    now=now,
+                )
+                user_id = _uuid_attribute(user, "user_id", "id")
+                credentials = await _invoke(
+                    ctx.auth.login,
+                    tenant_id=tenant_id,
+                    email=body.email,
+                    password=body.password,
+                    client_key=client_host,
+                    now=ctx.clock(),
+                )
+            session_token, csrf_token, expires_at = _credentials(credentials)
+        except AuthFailure as exc:
+            ctx.metrics.auth_rejections.labels("signup").inc()
+            if exc.code == "login_throttled":
+                headers = (
+                    {"Retry-After": str(max(1, int(exc.retry_after_seconds)))}
+                    if exc.retry_after_seconds
+                    else None
+                )
+                err = _generic_error(429, "login_throttled")
+                err.headers = headers
+                raise err from None
+            raise _generic_error(409, "registration_unavailable") from None
+        except (SecurityValidationError, ValueError, TypeError):
+            ctx.metrics.auth_rejections.labels("signup").inc()
+            raise _generic_error(400, "invalid_request") from None
+        except HTTPException:
+            raise
+        except Exception as exc:
+            ctx.log_error(
+                "hosted.auth.signup_unexpected_error",
+                request=request,
+                exc=exc,
+                tenant_id=str(tenant_id),
+            )
+            raise _generic_error(503, "service_unavailable") from None
+        response = JSONResponse(
+            status_code=201,
+            content={
+                "tenant_id": str(tenant_id),
+                "run_id": str(ctx.spectator_run_id),
+                "user_id": str(user_id),
+                "role": ROLE_AGENT_OWNER,
+                "expires_at": expires_at.isoformat() if expires_at else None,
+            },
+        )
+        response.headers.append("Set-Cookie", build_session_cookie(session_token))
+        response.headers.append("Set-Cookie", build_csrf_cookie(csrf_token))
+        return response
 
     @app.post("/auth/login")
     async def login(body: LoginBody, request: Request) -> Response:

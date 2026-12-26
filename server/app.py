@@ -57,11 +57,15 @@ def create_app(
     *,
     served_ticks: int | None = None,
     hosted_safe: bool = False,
+    allow_spectator_unseal_header: bool = False,
     passport_repository: Any = None,
     operator_workspace: Any = None,
 ) -> FastAPI:
     controller = RunController(
-        world, served_ticks=served_ticks, hosted_safe=hosted_safe
+        world,
+        served_ticks=served_ticks,
+        hosted_safe=hosted_safe,
+        allow_spectator_unseal_header=allow_spectator_unseal_header,
     )
     store = world.store
     app = FastAPI(title="Manyworld Observatory", lifespan=controller.lifespan)

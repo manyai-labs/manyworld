@@ -66,8 +66,8 @@
 .mw-bar { min-height: 80px; justify-content: space-between; font-size: 15px; }
 .mw-brand { font-size: 26px; font-weight: 800; letter-spacing: -.065em; gap: 9px; }
 .mw[data-night="true"] .mw-brand img { filter: brightness(1.65) saturate(.65); }
-.mw-bar nav { gap: clamp(20px, 2.5vw, 48px); }
-.mw-bar nav a, .mw-github { min-height: 44px; }
+.mw-bar nav { gap: clamp(14px, 1.8vw, 34px); }
+.mw-bar nav a, .mw-github { min-height: 44px; white-space: nowrap; }
 .mw-bar nav a:hover, .mw-github:hover, .mw-footer a:hover, .mw-back:hover { color: var(--blue); }
 .mw-header-actions { gap: clamp(18px, 2vw, 38px); }
 .mw-github { gap: 9px; }
@@ -505,9 +505,16 @@
   color: var(--muted);
 }
 
+@media (max-width: 1360px) {
+  .mw { --gutter: clamp(20px, 4vw, 56px); }
+  .mw-bar { font-size: 14px; gap: 14px; }
+  .mw-brand { font-size: 22px; }
+  .mw-bar nav { gap: clamp(10px, 1.25vw, 22px); }
+  .mw-header-actions { gap: 14px; }
+  .mw-entry { padding: 0 14px; font-size: 14px; }
+}
 @media (max-width: 1240px) {
-  .mw { --gutter: 5vw; }
-  .mw-bar nav { gap: 18px; }
+  .mw { --gutter: 4vw; }
   .mw-hero-inner { padding-top: 50px; }
   .mw-scene { background-position: 54% 20%; }
   .mw-deck { max-width: 36vw; }
