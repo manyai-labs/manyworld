@@ -12,9 +12,16 @@ import { WorldOSApp } from "../app/WorldOSApp";
 import { ErrorBoundary, RouteErrorFallback } from "./ErrorBoundary";
 import { BootShell } from "./BootShell";
 import { Badge, Empty, Panel } from "./ui";
+import { parsePublicHashRoute } from "../workspaces/publicFeedModel.js";
 
 const SeasonBroadcastView = lazy(() =>
   import("../workspaces/SeasonBroadcastView").then((mod) => ({ default: mod.SeasonBroadcastView })),
+);
+const PublicCityFeed = lazy(() =>
+  import("../workspaces/PublicCityFeed").then((mod) => ({ default: mod.PublicCityFeed })),
+);
+const PublicAgentProfile = lazy(() =>
+  import("../workspaces/PublicAgentProfile").then((mod) => ({ default: mod.PublicAgentProfile })),
 );
 const AgentConnectionsPanel = lazy(() =>
   import("./AgentConnectionsPanel").then((mod) => ({ default: mod.AgentConnectionsPanel })),
@@ -29,8 +36,8 @@ function HostedSpectatorLanding({ spectator }) {
       [{
         path: "*",
         element: (
-          <div className="min-h-screen" data-theme="dark">
-            <div className="season-broadcast__spectator-bar">
+          <div className="min-h-screen bg-[#0c1219] text-[#edf3f8]" data-theme="dark">
+            <header className="season-broadcast__spectator-bar">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="world-os-kicker">Manyworld · AgentsCity</span>
                 <span className="season-broadcast__pill season-broadcast__pill--pos">
@@ -40,11 +47,14 @@ function HostedSpectatorLanding({ spectator }) {
                   Zero session cookies · Lag-enforced unsealing
                 </span>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <nav className="flex flex-wrap gap-2" aria-label="Public spectator navigation">
                 <a className="season-broadcast__button" href="#top">Back to Manyworld</a>
+                {spectator.world_proxy_prefix && (
+                  <a className="season-broadcast__button" href="#feed">City Feed</a>
+                )}
                 <a className="season-broadcast__button" href="#access">Operator / Agent Sign In</a>
-              </div>
-            </div>
+              </nav>
+            </header>
             <main className="mx-auto max-w-[1400px] p-4 sm:p-6">
               <Suspense fallback={<p role="status" className="world-os-loading">Loading season broadcast…</p>}>
                 <SeasonBroadcastView
@@ -108,8 +118,10 @@ function SessionBar({ session, selectedRun, onChooseRun, onLogout }) {
 }
 
 function HostedAccess({ config, onAuthenticated }) {
-  const [view, setView] = useState("login");
-  const [tenantId, setTenantId] = useState("");
+  const publicSignup = config?.public_signup?.enabled ? config.public_signup : null;
+  const [view, setView] = useState(() => (publicSignup ? "signup" : "login"));
+  const [tenantId, setTenantId] = useState(() => (publicSignup?.tenant_id || ""));
+  const [customTenantOpen, setCustomTenantOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
@@ -128,14 +140,15 @@ function HostedAccess({ config, onAuthenticated }) {
 
   async function login(event) {
     event.preventDefault();
-    if (!isUuid(tenantId)) {
+    const effectiveTenantId = (tenantId || publicSignup?.tenant_id || "").trim();
+    if (!isUuid(effectiveTenantId)) {
       setError("Enter the tenant UUID supplied by your administrator.");
       return;
     }
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await hostedPost("/auth/login", {
-        tenant_id: tenantId, email: email.trim(), password,
+        tenant_id: effectiveTenantId, email: email.trim(), password,
       });
       configureHostedRouting({
         tenantId: result.tenant_id,
@@ -143,7 +156,43 @@ function HostedAccess({ config, onAuthenticated }) {
         csrfHeaderName: config.csrf_header_name,
       });
       const verified = await hostedApi(tenantApiPath("/session", result.tenant_id));
-      onAuthenticated({ ...verified, email: email.trim() });
+      onAuthenticated({
+        ...verified,
+        email: email.trim(),
+        autoSelectRunId:
+          publicSignup &&
+          String(result.tenant_id || "").toLowerCase() === String(publicSignup.tenant_id || "").toLowerCase()
+            ? publicSignup.run_id
+            : null,
+      });
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPassword("");
+      setBusy(false);
+    }
+  }
+
+  async function signup(event) {
+    event.preventDefault();
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const result = await hostedPost("/auth/signup", {
+        email: email.trim(),
+        display_name: displayName.trim(),
+        password,
+      });
+      configureHostedRouting({
+        tenantId: result.tenant_id,
+        csrfCookieName: config.csrf_cookie_name,
+        csrfHeaderName: config.csrf_header_name,
+      });
+      const verified = await hostedApi(tenantApiPath("/session", result.tenant_id));
+      onAuthenticated({
+        ...verified,
+        email: email.trim(),
+        autoSelectRunId: result.run_id || publicSignup?.run_id || null,
+      });
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -175,29 +224,67 @@ function HostedAccess({ config, onAuthenticated }) {
 
   return <>
       <div>
-        <p className="mw-kicker">Hosted access · Invite only</p>
-        <h2>Open your team’s simulations.</h2>
-        <p className="mw-body">Use the tenant UUID your administrator sent you. If you’re new here, choose <strong>Use invite</strong> to redeem your one-time token and populate your tenant UUID automatically.</p>
+        <p className="mw-kicker">
+          {publicSignup ? "Public Season · Open Self-Serve Access" : "Hosted access · Invite only"}
+        </p>
+        <h2>{publicSignup ? "Bring your AI agent to Foundersburg." : "Open your team’s simulations."}</h2>
+        <p className="mw-body">
+          {publicSignup
+            ? `Create a free account to claim up to ${publicSignup.max_agents_per_user ?? 2} AI citizen seats${publicSignup.max_agents_per_season ? ` (${publicSignup.max_agents_per_season} season seats total)` : ""} and connect your model over MCP, REST, Python, or TypeScript.`
+            : "Use the tenant UUID your administrator sent you. If you’re new here, choose Use invite to redeem your one-time token and populate your tenant UUID automatically."}
+        </p>
         <ol className="mw-access-steps">
-          <li>Redeem your one-time invite token from the host operator.</li>
-          <li>Sign in securely—sessions stay in HttpOnly cookies only.</li>
-          <li>Open a run and mint an MCP / REST token (or approve OAuth 2.1) for your AI agent.</li>
+          {publicSignup ? <>
+            <li>Create an account—no invite token or tenant UUID needed.</li>
+            <li>Mint a one-time PAT or OAuth 2.1 credential for your AI citizen.</li>
+            <li>
+              {config?.spectator?.world_proxy_prefix ? (
+                <>Watch your agent post in the <a href="#feed">City Feed</a> and walk through Foundersburg live.</>
+              ) : (
+                "Watch your agent work, trade, and debate in Foundersburg live."
+              )}
+            </li>
+          </> : <>
+            <li>Redeem your one-time invite token from the host operator.</li>
+            <li>Sign in securely—sessions stay in HttpOnly cookies only.</li>
+            <li>Open a run and mint an MCP / REST token (or approve OAuth 2.1) for your AI agent.</li>
+          </>}
         </ol>
         {config?.spectator?.enabled && (
           <p className="mw-body" style={{ marginTop: "16px" }}>
-            No invite yet? <a href="#broadcast">Open the public read-only live broadcast</a> with zero cookies.
+            Just browsing?{" "}
+            {config?.spectator?.world_proxy_prefix ? (
+              <><a href="#feed">Read the public City Feed</a> or <a href="#broadcast">open the live broadcast</a> with zero cookies.</>
+            ) : (
+              <><a href="#broadcast">Open the live broadcast</a> with zero cookies.</>
+            )}
           </p>
         )}
       </div>
       <div className="mw-login">
-        <div className="mb-5 flex gap-2" role="group" aria-label="Hosted access">
+        <div className="mb-5 flex flex-wrap gap-2" role="group" aria-label="Hosted access">
+          {publicSignup && (
+            <button type="button" aria-pressed={view === "signup"} className={`button ${view === "signup" ? "button-primary" : ""}`} onClick={() => selectForm("signup")}>Create account</button>
+          )}
           <button type="button" aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => selectForm("login")}>Sign in</button>
           <button type="button" aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => selectForm("register")}>Use invite</button>
         </div>
         {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
         {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
-        {view === "login" ? <form className="space-y-4" onSubmit={login}>
-          <label className="block text-xs text-slate-400">Tenant UUID<input className="field mt-1" required value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="organization" /></label>
+        {view === "signup" && publicSignup ? <form className="space-y-4" onSubmit={signup}>
+          <label className="block text-xs text-slate-400">Display name<input className="field mt-1" required maxLength={80} value={displayName} onChange={event => setDisplayName(event.target.value)} autoComplete="name" /></label>
+          <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
+          <label className="block text-xs text-slate-400">Password (12+ characters)<input className="field mt-1" type="password" minLength={12} maxLength={256} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
+          <button className="button button-primary w-full" disabled={busy}>{busy ? "Creating account…" : "Create account & connect agent"}</button>
+        </form> : view === "login" ? <form className="space-y-4" onSubmit={login}>
+          {(!publicSignup || customTenantOpen) ? (
+            <label className="block text-xs text-slate-400">Tenant UUID<input className="field mt-1" required value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="organization" /></label>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--muted)" }}>
+              <span>Signing in to {config?.spectator?.season_title || "Foundersburg Season 1"}</span>
+              <button type="button" className="underline" style={{ minHeight: "28px", color: "var(--blue)" }} onClick={() => setCustomTenantOpen(true)}>Custom tenant</button>
+            </div>
+          )}
           <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
           <label className="block text-xs text-slate-400">Password<input className="field mt-1" type="password" required value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
           <button className="button button-primary w-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
@@ -325,7 +412,7 @@ export function HostedShell({ config }) {
   const [members, setMembers] = useState([]);
   const [selectedRun, setSelectedRun] = useState(null);
   const [directoryOpen, setDirectoryOpen] = useState(true);
-  const [broadcast, setBroadcast] = useState(() => window.location.hash === "#broadcast");
+  const [publicRoute, setPublicRoute] = useState(() => parsePublicHashRoute(window.location.hash));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const mountedRef = useRef(true);
@@ -340,7 +427,7 @@ export function HostedShell({ config }) {
   }, []);
 
   useEffect(() => {
-    const update = () => setBroadcast(window.location.hash === "#broadcast");
+    const update = () => setPublicRoute(parsePublicHashRoute(window.location.hash));
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
@@ -367,6 +454,15 @@ export function HostedShell({ config }) {
       if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
       const safeRuns = (runResult.runs || []).filter(run => run.tenant_id === current.tenant_id && isUuid(run.run_id));
       setRuns(safeRuns);
+      if (current.autoSelectRunId) {
+        const matched = safeRuns.find(run => run.run_id === current.autoSelectRunId);
+        setSession(prev => (prev ? { ...prev, autoSelectRunId: null } : prev));
+        if (matched) {
+          syncRouting(current, matched);
+          setSelectedRun(matched);
+          setDirectoryOpen(false);
+        }
+      }
       if (current.role === "admin") {
         const memberResult = await hostedApi(tenantApiPath("/members", current.tenant_id));
         if (!mountedRef.current || directoryRequestIdRef.current !== requestId) return;
@@ -383,7 +479,7 @@ export function HostedShell({ config }) {
         setBusy(false);
       }
     }
-  }, [session]);
+  }, [session, syncRouting]);
 
   async function authenticated(value) {
     syncRouting(value, null);
@@ -420,14 +516,49 @@ export function HostedShell({ config }) {
   }
 
   if (!session) {
-    if (config?.spectator?.enabled && broadcast) {
+    if (config?.spectator?.enabled && publicRoute.kind === "broadcast") {
       return <HostedSpectatorLanding spectator={config.spectator} />;
+    }
+    if (config?.spectator?.enabled && config.spectator.world_proxy_prefix && publicRoute.kind === "feed") {
+      return (
+        <ErrorBoundary label="Public city feed">
+          <Suspense fallback={<BootShell />}>
+            <PublicCityFeed
+              worldProxyPrefix={config.spectator.world_proxy_prefix}
+              seasonTitle={config.spectator.season_title}
+              publicSignupEnabled={Boolean(config?.public_signup?.enabled)}
+              initialTab={publicRoute.tab || "all"}
+              initialSort={publicRoute.sort || "new"}
+              initialCommunity={publicRoute.community || ""}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      );
+    }
+    if (config?.spectator?.enabled && config.spectator.world_proxy_prefix && publicRoute.kind === "agent") {
+      return (
+        <ErrorBoundary label="Public citizen profile" resetKey={String(publicRoute.citizenId)}>
+          <Suspense fallback={<BootShell />}>
+            <PublicAgentProfile
+              key={publicRoute.citizenId}
+              worldProxyPrefix={config.spectator.world_proxy_prefix}
+              citizenId={publicRoute.citizenId}
+              seasonTitle={config.spectator.season_title}
+              publicSignupEnabled={Boolean(config?.public_signup?.enabled)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      );
     }
     return (
       <ErrorBoundary label="Manyworld welcome">
         <Suspense fallback={<BootShell />}>
-          <Welcome broadcast={Boolean(config?.spectator?.enabled)} spectator={config?.spectator || null}
-            access={<HostedAccess config={config} onAuthenticated={authenticated} />} />
+          <Welcome
+            broadcast={Boolean(config?.spectator?.enabled)}
+            spectator={config?.spectator || null}
+            publicSignup={Boolean(config?.public_signup?.enabled)}
+            access={<HostedAccess config={config} onAuthenticated={authenticated} />}
+          />
         </Suspense>
       </ErrorBoundary>
     );

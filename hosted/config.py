@@ -178,12 +178,17 @@ class HostedSpectatorConfig:
     global_rate_limit_per_minute: int = 1_200
     cache_max_age_seconds: int = 10
     max_external_agents_per_season: int | None = None
+    unseal_lag_ticks: int | None = None
+    public_signup_enabled: bool = False
+    max_external_agents_per_user: int | None = None
 
     def __post_init__(self) -> None:
         from uuid import UUID
 
         if not isinstance(self.enabled, bool):
             raise ValueError("hosted spectator.enabled must be a boolean")
+        if not isinstance(self.public_signup_enabled, bool):
+            raise ValueError("hosted spectator.public_signup_enabled must be a boolean")
         _bounded_int(self.rate_limit_per_minute, "spectator rate_limit_per_minute", 1, 100_000)
         _bounded_int(
             self.global_rate_limit_per_minute, "spectator global_rate_limit_per_minute", 1, 1_000_000
@@ -196,6 +201,22 @@ class HostedSpectatorConfig:
                 0,
                 10_000,
             )
+        if self.unseal_lag_ticks is not None:
+            _bounded_int(
+                self.unseal_lag_ticks,
+                "spectator unseal_lag_ticks",
+                1,
+                100_000,
+            )
+        if self.max_external_agents_per_user is not None:
+            _bounded_int(
+                self.max_external_agents_per_user,
+                "spectator max_external_agents_per_user",
+                1,
+                100,
+            )
+        if self.public_signup_enabled and not self.enabled:
+            raise ValueError("spectator public_signup_enabled requires spectator.enabled=true")
         if not isinstance(self.season_title, str) or not (1 <= len(self.season_title.strip()) <= 160):
             raise ValueError("spectator season_title must be 1 to 160 characters")
         if self.enabled:
@@ -294,6 +315,9 @@ class HostedConfig:
                 "global_rate_limit_per_minute": self.spectator.global_rate_limit_per_minute,
                 "cache_max_age_seconds": self.spectator.cache_max_age_seconds,
                 "max_external_agents_per_season": self.spectator.max_external_agents_per_season,
+                "unseal_lag_ticks": self.spectator.unseal_lag_ticks,
+                "public_signup_enabled": self.spectator.public_signup_enabled,
+                "max_external_agents_per_user": self.spectator.max_external_agents_per_user,
             },
         }
 
@@ -564,6 +588,12 @@ def load_hosted_config(path: str | Path, *, environ: Mapping[str, str] | None = 
                 "cache_max_age_seconds_env",
                 "max_external_agents_per_season",
                 "max_external_agents_per_season_env",
+                "unseal_lag_ticks",
+                "unseal_lag_ticks_env",
+                "public_signup_enabled",
+                "public_signup_enabled_env",
+                "max_external_agents_per_user",
+                "max_external_agents_per_user_env",
             },
             label="spectator config",
         )
@@ -784,6 +814,9 @@ def _parse_spectator_config(
         "global_rate_limit_per_minute",
         "cache_max_age_seconds",
         "max_external_agents_per_season",
+        "unseal_lag_ticks",
+        "public_signup_enabled",
+        "max_external_agents_per_user",
     ):
         env_key = f"{field_name}_env"
         if field_name in spec_map and env_key in spec_map:
@@ -887,6 +920,48 @@ def _parse_spectator_config(
     else:
         max_external_agents = spec_map.get("max_external_agents_per_season")
 
+    if "unseal_lag_ticks_env" in spec_map:
+        unseal_lag_ticks = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["unseal_lag_ticks_env"],
+                label="spectator unseal_lag_ticks_env",
+            ),
+            default=None,
+            label="spectator unseal_lag_ticks",
+        )
+    else:
+        unseal_lag_ticks = spec_map.get("unseal_lag_ticks")
+
+    if "public_signup_enabled_env" in spec_map:
+        public_signup_enabled = _parse_optional_env_bool(
+            _optional_env_value(
+                environment,
+                spec_map["public_signup_enabled_env"],
+                label="spectator public_signup_enabled_env",
+            ),
+            default=False,
+            label="spectator public_signup_enabled",
+        )
+    else:
+        public_signup_enabled = _boolean(
+            spec_map.get("public_signup_enabled", False),
+            label="spectator public_signup_enabled",
+        )
+
+    if "max_external_agents_per_user_env" in spec_map:
+        max_agents_per_user = _parse_optional_env_int(
+            _optional_env_value(
+                environment,
+                spec_map["max_external_agents_per_user_env"],
+                label="spectator max_external_agents_per_user_env",
+            ),
+            default=None,
+            label="spectator max_external_agents_per_user",
+        )
+    else:
+        max_agents_per_user = spec_map.get("max_external_agents_per_user")
+
     return HostedSpectatorConfig(
         enabled=enabled,
         tenant_id=tenant_id,
@@ -896,6 +971,9 @@ def _parse_spectator_config(
         global_rate_limit_per_minute=global_rate_limit,
         cache_max_age_seconds=cache_max_age,
         max_external_agents_per_season=max_external_agents,
+        unseal_lag_ticks=unseal_lag_ticks,
+        public_signup_enabled=public_signup_enabled,
+        max_external_agents_per_user=max_agents_per_user,
     )
 
 

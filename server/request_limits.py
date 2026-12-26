@@ -248,9 +248,9 @@ class SpectatorRateLimitMiddleware(OAuthRegistrationLimitMiddleware):
 
 
 class AuthRegisterLimitMiddleware(OAuthRegistrationLimitMiddleware):
-    """Per-IP and global sliding-window rate limiter for POST /auth/register."""
+    """Per-IP and global sliding-window rate limiter for POST /auth/register and /auth/signup."""
 
-    protected_path = "/auth/register"
+    protected_paths = ("/auth/register", "/auth/signup")
 
     def __init__(self, app, *, global_limit=300, client_limit=30,
                  window_seconds=3600, clock=time.monotonic,
@@ -259,6 +259,12 @@ class AuthRegisterLimitMiddleware(OAuthRegistrationLimitMiddleware):
             app, global_limit=global_limit, client_limit=client_limit,
             window_seconds=window_seconds, clock=clock,
             trusted_proxies=trusted_proxies)
+
+    def _protected(self, scope) -> bool:
+        return (
+            scope.get("method") == "POST"
+            and scope.get("path", "").rstrip("/") in self.protected_paths
+        )
 
 
 class ExternalProtocolLimitMiddleware(OAuthRegistrationLimitMiddleware):

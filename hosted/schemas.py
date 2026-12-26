@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class TenantAuthService(Protocol):
@@ -67,6 +67,19 @@ class InviteRegistrationBody(_StrictBody):
     email: str = Field(min_length=3, max_length=320)
     display_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=12, max_length=1024)
+
+
+class PublicSignupBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
+    email: str = Field(min_length=3, max_length=320)
+    display_name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=12, max_length=256)
+
+    @field_validator("email", "display_name", mode="before")
+    @classmethod
+    def _strip_identity_fields(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 class LoginBody(_StrictBody):

@@ -300,7 +300,7 @@ def build_inprocess_handle(
     check_storage: Callable[[str], None],
     schedule_snapshot: Callable[[RunHandle, str], None],
 ) -> RunHandle:
-    app = create_app(world, hosted_safe=True)
+    app = create_app(world, hosted_safe=True, allow_spectator_unseal_header=True)
     install_hosted_living_civ_routes(app, world)
     controller = app.state.run_controller
     handle = RunHandle(

@@ -45,6 +45,8 @@ class _CatalogExternalMixin:
         audience: str = "agent-economy",
         external_agent_id: UUID | None = None,
         credential_id: UUID | None = None,
+        max_agents_per_run: int | None = None,
+        max_agents_per_user: int | None = None,
     ) -> tuple[ExternalAgentRecord, ExternalCredentialRecord]:
         """Create one owner-scoped connection, PAT, binding, and audit atomically."""
 
@@ -99,8 +101,18 @@ class _CatalogExternalMixin:
                 "AND run_id=%s AND status<>'revoked'",
                 (str(tenant), str(run)),
             )), "count", 0))
+            if max_agents_per_run is not None and active >= int(max_agents_per_run):
+                raise CatalogConflict("season_agent_quota_reached")
             if active >= quota:
                 raise CatalogConflict("external-agent quota exceeded")
+            if max_agents_per_user is not None:
+                owned = int(_row_value(_one(connection.execute(
+                    "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
+                    "AND run_id=%s AND owner_user_id=%s AND status<>'revoked'",
+                    (str(tenant), str(run), str(owner)),
+                )), "count", 0))
+                if owned >= int(max_agents_per_user):
+                    raise CatalogConflict("user_agent_quota_reached")
             row = _one(connection.execute(
                 "WITH created_agent AS ("
                 " INSERT INTO external_agents(id,tenant_id,owner_user_id,run_id,run_connection_id,"
@@ -468,6 +480,8 @@ class _CatalogExternalMixin:
         owner_user_id: UUID | str,
         status: str,
         admin: bool = False,
+        max_agents_per_run: int | None = None,
+        max_agents_per_user: int | None = None,
     ) -> ExternalAgentRecord | None:
         tenant = _uuid(tenant_id, label="tenant id")
         agent = _uuid(external_agent_id, label="external agent id")
@@ -475,6 +489,39 @@ class _CatalogExternalMixin:
         if status not in {"active", "suspended", "revoked"}:
             raise ValueError("invalid external-agent status")
         with self.tenant_transaction(tenant) as connection:
+            existing = _one(connection.execute(
+                "SELECT run_id, owner_user_id, status FROM external_agents "
+                "WHERE tenant_id=%s AND id=%s AND (%s OR owner_user_id=%s) FOR UPDATE",
+                (str(tenant), str(agent), bool(admin), str(owner)),
+            ))
+            if existing is None:
+                return None
+            prior_status = str(_row_value(existing, "status", 2))
+            if prior_status == "revoked" and status != "revoked":
+                run = _uuid(_row_value(existing, "run_id", 0), label="run id")
+                record_owner = _uuid(
+                    _row_value(existing, "owner_user_id", 1), label="owner user id"
+                )
+                connection.execute(
+                    "SELECT pg_advisory_xact_lock(%s)",
+                    (_scope_advisory_lock_key("external-agent", tenant, run),),
+                )
+                if max_agents_per_run is not None:
+                    active = int(_row_value(_one(connection.execute(
+                        "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
+                        "AND run_id=%s AND status<>'revoked'",
+                        (str(tenant), str(run)),
+                    )), "count", 0))
+                    if active >= int(max_agents_per_run):
+                        raise CatalogConflict("season_agent_quota_reached")
+                if max_agents_per_user is not None:
+                    owned = int(_row_value(_one(connection.execute(
+                        "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
+                        "AND run_id=%s AND owner_user_id=%s AND status<>'revoked'",
+                        (str(tenant), str(run), str(record_owner)),
+                    )), "count", 0))
+                    if owned >= int(max_agents_per_user):
+                        raise CatalogConflict("user_agent_quota_reached")
             row = _one(connection.execute(
                 "UPDATE external_agents SET status=%s,updated_at=clock_timestamp() "
                 "WHERE tenant_id=%s AND id=%s AND (%s OR owner_user_id=%s) RETURNING *",

@@ -37,10 +37,19 @@ logger = get_logger("server")
 class RunController:
     """Own the live world's task, transitions, and dashboard notifications."""
 
-    def __init__(self, world: World, *, served_ticks: int | None = None,
-                 hosted_safe: bool = False) -> None:
+    def __init__(
+        self,
+        world: World,
+        *,
+        served_ticks: int | None = None,
+        hosted_safe: bool = False,
+        allow_spectator_unseal_header: bool = False,
+    ) -> None:
         self.world = world
         self.world._shared_store_server = True
+        self.allow_spectator_unseal_header = bool(
+            hosted_safe and allow_spectator_unseal_header
+        )
         self.store = world.store
         self.hub = WebSocketHub()
         self.projection_cache = ProjectionSnapshotCache()

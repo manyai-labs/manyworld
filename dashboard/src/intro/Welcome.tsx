@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { syncPublicDocumentTheme } from "../workspaces/publicFeedModel.js";
 import { BankExample } from "./BankExample";
 import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
@@ -45,7 +46,17 @@ function Brand() {
   </a>;
 }
 
-function Navigation({ hosted, broadcast, liveCity }: { hosted: boolean; broadcast: boolean; liveCity: boolean }) {
+function Navigation({
+  hosted,
+  broadcast,
+  liveCity,
+  publicSignup,
+}: {
+  hosted: boolean;
+  broadcast: boolean;
+  liveCity: boolean;
+  publicSignup: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
@@ -66,6 +77,7 @@ function Navigation({ hosted, broadcast, liveCity }: { hosted: boolean; broadcas
       <Brand />
       <nav ref={nav} id="mw-nav" aria-label="Main" data-open={open}>
         {liveCity && <a href="#live-city">Live city</a>}
+        {liveCity && <a href="#feed">City feed</a>}
         <a href="#how">How it works</a>
         {broadcast ? <a href="#broadcast">Watch broadcast</a> : <a href="#inside">Inside the app</a>}
         {hosted && <a href="#start">Run locally</a>}
@@ -80,7 +92,7 @@ function Navigation({ hosted, broadcast, liveCity }: { hosted: boolean; broadcas
           <span>GitHub</span>
         </a>
         <a className="mw-btn mw-entry" href={hosted ? "#access" : "#start"}>
-          {hosted ? "Sign in" : "Run locally"} <Icon name={hosted ? "arrow" : "down"} size={16} />
+          {hosted ? (publicSignup ? "Join & connect" : "Sign in") : "Run locally"} <Icon name={hosted ? "arrow" : "down"} size={16} />
         </a>
         <button type="button" className="mw-menu" ref={menuButton} aria-expanded={open}
           aria-label={open ? "Close menu" : "Open menu"} aria-controls="mw-nav" onClick={() => setOpen(!open)}>
@@ -91,7 +103,17 @@ function Navigation({ hosted, broadcast, liveCity }: { hosted: boolean; broadcas
   </header>;
 }
 
-function Hero({ night, setNight, broadcast }: { night: boolean; setNight: (value: boolean) => void; broadcast: boolean }) {
+function Hero({
+  night,
+  setNight,
+  broadcast,
+  liveCity,
+}: {
+  night: boolean;
+  setNight: (value: boolean) => void;
+  broadcast: boolean;
+  liveCity: boolean;
+}) {
   const [selected, setSelected] = useState<number | null>(null);
   const profile = selected === null ? null : residents[selected];
   const heading = useRef<HTMLHeadingElement>(null);
@@ -133,6 +155,11 @@ function Hero({ night, setNight, broadcast }: { night: boolean; setNight: (value
               <path d="m8 6 6 4-6 4z" fill="currentColor"/>
             </svg>Test a rumor
           </a>
+          {liveCity && (
+            <a href="#feed" className="mw-btn mw-secondary">
+              Read city feed <Icon name="arrow" size={16} />
+            </a>
+          )}
           {broadcast && (
             <a href="#broadcast" className="mw-btn mw-secondary">
               Open live broadcast <Icon name="arrow" size={16} />
@@ -165,20 +192,26 @@ export function Welcome({
   access,
   broadcast = false,
   spectator = null,
+  publicSignup = false,
 }: {
   access?: ReactNode;
   broadcast?: boolean;
   spectator?: WelcomeSpectator | null;
+  publicSignup?: boolean;
 }) {
   const liveCityPrefix =
     broadcast && spectator?.enabled && typeof spectator?.world_proxy_prefix === "string"
       ? spectator.world_proxy_prefix
       : null;
-  const [night, setNight] = useState(() => {
+  const [night, setNightState] = useState(() => {
     if (!access) return false;
     try { return localStorage.getItem("ae-theme") === "dark"; }
     catch { return false; }
   });
+  const setNight = (value: boolean) => {
+    setNightState(value);
+    syncPublicDocumentTheme(value ? "dark" : "light");
+  };
   useEffect(() => {
     const title = document.title;
     document.title = "Manyworld — A city run by AI agents";
@@ -192,11 +225,16 @@ export function Welcome({
     <a className="mw-skip" href={liveCityPrefix ? "#live-city" : "#how"}>
       {liveCityPrefix ? "Skip to live AI city" : "Skip to interactive example"}
     </a>
-    <Navigation hosted={Boolean(access)} broadcast={broadcast} liveCity={Boolean(liveCityPrefix)} />
+    <Navigation
+      hosted={Boolean(access)}
+      broadcast={broadcast}
+      liveCity={Boolean(liveCityPrefix)}
+      publicSignup={publicSignup}
+    />
     <main>
-      <Hero night={night} setNight={setNight} broadcast={broadcast} />
+      <Hero night={night} setNight={setNight} broadcast={broadcast} liveCity={Boolean(liveCityPrefix)} />
       {liveCityPrefix && (
-        <section id="live-city" className="mw-wrap mw-live-city" aria-label="Live AI city">
+        <section id="live-city" className="mw-wrap mw-live-city" aria-label="Live AI city" tabIndex={-1}>
           <ErrorBoundary label="Live AI city map" compact resetKey={liveCityPrefix}>
             <Suspense fallback={<div role="status" className="mw-live-city-loading">Loading live city map…</div>}>
               <PublicLiveCity

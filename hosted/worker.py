@@ -197,7 +197,9 @@ def build_worker_app(
     should_exit: Callable[[], bool] | None = None,
 ) -> Any:
     """Wrap one isolated ``World`` ASGI app with authenticated control/event RPCs."""
-    app: FastAPI = create_app(world, hosted_safe=True)
+    app: FastAPI = create_app(
+        world, hosted_safe=True, allow_spectator_unseal_header=True
+    )
     install_hosted_living_civ_routes(app, world)
     controller = app.state.run_controller
     subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()

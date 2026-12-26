@@ -39,7 +39,7 @@ from server.projections.population import (
     population_counts,
     resident_presence_at,
 )
-from server.v2_schemas import V2RouteContext
+from server.v2_schemas import V2RouteContext, parse_spectator_unseal_lag_header
 
 
 def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
@@ -49,6 +49,13 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
     store = ctx.store
     controller = ctx.controller
     projection_cache = ctx.projection_cache
+
+    def _spectator_principal(as_of_tick: int, lag_header: str | None):
+        lag = parse_spectator_unseal_lag_header(
+            lag_header,
+            trusted_gateway=bool(getattr(controller, "allow_spectator_unseal_header", False)),
+        )
+        return ctx.projection_principal(as_of_tick=as_of_tick, unseal_lag_override=lag)
 
     @router.get("/mode")
     def local_mode():
@@ -190,9 +197,10 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
     def communication_summary(
         tick: str = Query("live"),
         fork_id: str | None = None,
+        x_ae_spectator_unseal_lag: str | None = Header(default=None),
     ):
         as_of_tick = ctx.projection_tick(tick, fork_id)
-        principal, _ = ctx.projection_principal(as_of_tick=as_of_tick)
+        principal, _ = _spectator_principal(as_of_tick, x_ae_spectator_unseal_lag)
         data = projection_cache.snapshot(
             store, principal, as_of_tick=as_of_tick, domains=("communications",)
         )["communications"]
@@ -209,6 +217,7 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
         truth: bool = False,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
+        x_ae_spectator_unseal_lag: str | None = Header(default=None),
     ):
         if truth or agent_id is not None or disclosure_case_id is not None:
             raise HTTPException(
@@ -216,7 +225,7 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
                 detail="unsealing feed only serves lag-authorized public disclosures",
             )
         as_of_tick = ctx.projection_tick(tick, fork_id)
-        principal, _ = ctx.projection_principal(as_of_tick=as_of_tick)
+        principal, _ = _spectator_principal(as_of_tick, x_ae_spectator_unseal_lag)
         run_lineage = lineage(store)
         cache_key = (
             run_lineage["run_id"],
@@ -256,33 +265,28 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
         truth: bool = False,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
+        x_ae_spectator_unseal_lag: str | None = Header(default=None),
     ):
         if truth or agent_id is not None or disclosure_case_id is not None:
             raise HTTPException(
                 status_code=403,
                 detail="season broadcast only serves lag-authorized public observer data",
             )
-        as_of_tick = ctx.projection_tick(tick, fork_id)
-        principal, _ = ctx.projection_principal(as_of_tick=as_of_tick)
-        run_lineage = lineage(store)
-        cache_key = (
-            "broadcast",
-            run_lineage["run_id"],
-            run_lineage["fork_id"],
-            int(as_of_tick),
-            int(story_limit),
-            int(leaderboard_limit),
-            bool(include_canonical_hash),
-            principal.unseal_lag_ticks,
-            int(store.conn.total_changes),
-        )
-        with ctx.season_cache_lock:
-            cached = ctx.season_cache.get(cache_key)
-            if cached is not None:
-                ctx.season_cache.move_to_end(cache_key)
-                return deepcopy(cached)
-
         def _build_broadcast_envelope() -> dict[str, Any]:
+            as_of_tick = ctx.projection_tick(tick, fork_id)
+            principal, _ = _spectator_principal(as_of_tick, x_ae_spectator_unseal_lag)
+            run_lineage = lineage(store)
+            changes = int(store.conn.total_changes)
+            cache_key = (
+                "broadcast", run_lineage["run_id"], run_lineage["fork_id"],
+                int(as_of_tick), int(story_limit), int(leaderboard_limit),
+                bool(include_canonical_hash), principal.unseal_lag_ticks, changes,
+            )
+            with ctx.season_cache_lock:
+                cached = ctx.season_cache.get(cache_key)
+                if cached is not None:
+                    ctx.season_cache.move_to_end(cache_key)
+                    return deepcopy(cached)
             data = ctx.build_season_broadcast_fn(
                 store,
                 as_of_tick=as_of_tick,
@@ -292,18 +296,18 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
                 include_canonical_hash=include_canonical_hash,
                 include_citizen_standings=not bool(controller.hosted_safe),
             )
-            return build_envelope(
+            envelope = build_envelope(
                 store, principal, "season.broadcast", data, as_of_tick=as_of_tick
             )
+            if int(store.conn.total_changes) == changes:
+                with ctx.season_cache_lock:
+                    ctx.season_cache[cache_key] = deepcopy(envelope)
+                    ctx.season_cache.move_to_end(cache_key)
+                    while len(ctx.season_cache) > 32:
+                        ctx.season_cache.popitem(last=False)
+            return envelope
 
-        envelope = await asyncio.to_thread(_build_broadcast_envelope)
-        if int(store.conn.total_changes) == cache_key[-1]:
-            with ctx.season_cache_lock:
-                ctx.season_cache[cache_key] = deepcopy(envelope)
-                ctx.season_cache.move_to_end(cache_key)
-                while len(ctx.season_cache) > 32:
-                    ctx.season_cache.popitem(last=False)
-        return envelope
+        return await asyncio.to_thread(_build_broadcast_envelope)
 
     @router.get("/season/dossier")
     async def season_dossier(
@@ -315,35 +319,28 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
         truth: bool = False,
         agent_id: int | None = Query(default=None, gt=0),
         disclosure_case_id: int | None = Query(default=None, gt=0),
+        x_ae_spectator_unseal_lag: str | None = Header(default=None),
     ):
         if truth or agent_id is not None or disclosure_case_id is not None:
             raise HTTPException(
                 status_code=403,
                 detail="daily unsealing dossier only serves lag-authorized public disclosures",
             )
-        as_of_tick = ctx.projection_tick(tick, fork_id)
-        principal, _ = ctx.projection_principal(as_of_tick=as_of_tick)
-        run_lineage = lineage(store)
-        cache_key = (
-            "dossier",
-            run_lineage["run_id"],
-            run_lineage["fork_id"],
-            int(as_of_tick),
-            int(limit),
-            str(format),
-            bool(include_canonical_hash),
-            principal.unseal_lag_ticks,
-            int(store.conn.total_changes),
-        )
-        with ctx.season_cache_lock:
-            cached = ctx.season_cache.get(cache_key)
-            if cached is not None:
-                ctx.season_cache.move_to_end(cache_key)
-                if format == "html":
-                    return HTMLResponse(content=str(cached))
-                return deepcopy(cached)
-
         def _build_dossier():
+            as_of_tick = ctx.projection_tick(tick, fork_id)
+            principal, _ = _spectator_principal(as_of_tick, x_ae_spectator_unseal_lag)
+            run_lineage = lineage(store)
+            changes = int(store.conn.total_changes)
+            cache_key = (
+                "dossier", run_lineage["run_id"], run_lineage["fork_id"],
+                int(as_of_tick), int(limit), str(format),
+                bool(include_canonical_hash), principal.unseal_lag_ticks, changes,
+            )
+            with ctx.season_cache_lock:
+                cached = ctx.season_cache.get(cache_key)
+                if cached is not None:
+                    ctx.season_cache.move_to_end(cache_key)
+                    return str(cached) if format == "html" else deepcopy(cached)
             data = ctx.build_daily_dossier_fn(
                 store,
                 as_of_tick=as_of_tick,
@@ -351,24 +348,25 @@ def install_v2_broadcast_routes(router: APIRouter, ctx: V2RouteContext) -> None:
                 limit=limit,
                 include_canonical_hash=include_canonical_hash,
             )
-            if format == "html":
-                return ctx.render_dossier_html_fn(data)
-            return build_envelope(
-                store, principal, "season.dossier", data, as_of_tick=as_of_tick
+            result = (
+                ctx.render_dossier_html_fn(data)
+                if format == "html"
+                else build_envelope(
+                    store, principal, "season.dossier", data, as_of_tick=as_of_tick
+                )
             )
+            if int(store.conn.total_changes) == changes:
+                with ctx.season_cache_lock:
+                    ctx.season_cache[cache_key] = (
+                        result if format == "html" else deepcopy(result)
+                    )
+                    ctx.season_cache.move_to_end(cache_key)
+                    while len(ctx.season_cache) > 32:
+                        ctx.season_cache.popitem(last=False)
+            return result
 
         result = await asyncio.to_thread(_build_dossier)
-        if int(store.conn.total_changes) == cache_key[-1]:
-            with ctx.season_cache_lock:
-                ctx.season_cache[cache_key] = (
-                    result if format == "html" else deepcopy(result)
-                )
-                ctx.season_cache.move_to_end(cache_key)
-                while len(ctx.season_cache) > 32:
-                    ctx.season_cache.popitem(last=False)
-        if format == "html":
-            return HTMLResponse(content=str(result))
-        return result
+        return HTMLResponse(content=str(result)) if format == "html" else result
 
     @router.get("/communications/threads")
     def communication_threads(

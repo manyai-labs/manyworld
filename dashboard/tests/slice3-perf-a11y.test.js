@@ -201,6 +201,6 @@ test("FE-2 & FE-9: LiveCity, CSS focus/contrast rules, HostedShell, AgentConnect
   assert.match(season, /<th scope="col">Citizen<\/th>/);
 
   const publicLive = src("components/PublicLiveCity.tsx");
-  assert.match(publicLive, /const CardHeading = variant === "broadcast" \? "h3" : "h4";/);
+  assert.match(publicLive, /const CardHeading = "h3";/);
   assert.match(publicLive, /<h2 className="plc-subtitle">/);
 });

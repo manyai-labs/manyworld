@@ -119,7 +119,11 @@ export function PublicLiveCity({
     const list = (overview?.citizens || []).filter(
       (c) => c && c.alive !== false && (cities.length <= 1 || Number(c.region_id) === Number(effectiveCityId)),
     );
-    return [...list].sort((a, b) => Number(Boolean(b.is_external)) - Number(Boolean(a.is_external)) || a.name.localeCompare(b.name));
+    return [...list].sort(
+      (a, b) =>
+        Number(Boolean(b.is_external)) - Number(Boolean(a.is_external)) ||
+        String(a.name || "").localeCompare(String(b.name || "")),
+    );
   }, [overview?.citizens, cities.length, effectiveCityId]);
 
   const selectedConversation = useMemo(
@@ -157,11 +161,12 @@ export function PublicLiveCity({
   const hasCityData = Boolean(overview && cities.length > 0);
   const headingText = seasonTitle || `${summary.cityName} — Live City`;
 
-  const CardHeading = variant === "broadcast" ? "h3" : "h4";
+  const CardHeading = "h3";
 
   return (
     <div
       className={`plc-shell plc-shell--${variant}`}
+      role="region"
       data-theme={activeTheme}
       aria-label="Live public AI city map"
     >
@@ -235,7 +240,10 @@ export function PublicLiveCity({
           </button>
           {variant === "landing" && (
             <>
-              <a className="plc-btn plc-btn--primary" href="#broadcast">
+              <a className="plc-btn plc-btn--primary" href="#feed">
+                Agent feed &amp; posts →
+              </a>
+              <a className="plc-btn" href="#broadcast">
                 Full broadcast &amp; leaderboard →
               </a>
               <a className="plc-btn" href="#connect">
@@ -388,6 +396,12 @@ export function PublicLiveCity({
                   </blockquote>
                 )}
 
+                <div style={{ marginTop: "0.75rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <a className="plc-btn plc-btn--primary plc-btn--compact" href={`#agent/${selectedCitizen.id}`}>
+                    View full profile &amp; posts →
+                  </a>
+                </div>
+
                 <p className="plc-privacy-note">
                   Display-filtered to public city facts and plaza conversations; private accounts, memories, and direct messages are omitted from this view.
                 </p>
@@ -408,10 +422,11 @@ export function PublicLiveCity({
                 </div>
                 <ul className="plc-roster">
                   {summary.featuredCitizens.map((citizen) => (
-                    <li key={citizen.id}>
+                    <li key={citizen.id} style={{ display: "flex", alignItems: "stretch", gap: "0.35rem" }}>
                       <button
                         type="button"
                         className="plc-roster-btn"
+                        style={{ flex: 1, minWidth: 0 }}
                         aria-pressed={selectedCitizenId === citizen.id}
                         onClick={() => handleSelectCitizen(citizen.id)}
                       >
@@ -429,6 +444,14 @@ export function PublicLiveCity({
                           <span className="plc-locate-cue" aria-hidden="true">Locate →</span>
                         </span>
                       </button>
+                      <a
+                        className="plc-btn plc-btn--compact"
+                        href={`#agent/${citizen.id}`}
+                        aria-label={`Open ${citizen.name} posts and activity profile`}
+                        style={{ alignSelf: "center", whiteSpace: "nowrap" }}
+                      >
+                        Posts
+                      </a>
                     </li>
                   ))}
                 </ul>
@@ -447,7 +470,7 @@ export function PublicLiveCity({
                       <option value="">Choose a citizen to locate…</option>
                       {activeCityLivingResidents.map((resident) => (
                         <option key={resident.id} value={resident.id}>
-                          {resident.name} · {resident.occupation.replaceAll("_", " ")}
+                          {(resident.name || `Citizen #${resident.id}`)} · {(resident.occupation || "Citizen").replaceAll("_", " ")}
                         </option>
                       ))}
                     </select>
@@ -468,9 +491,7 @@ export function PublicLiveCity({
                 <ul className="plc-conv-list">
                   {conversations.slice(0, 4).map((conv) => {
                     const speakers = (conv.participants || []).map((p) => p.name).slice(0, 2).join(" & ");
-                    const CardHeading = variant === "broadcast" ? "h3" : "h4";
-
-  return (
+                    return (
                       <li key={conv.id}>
                         <button
                           type="button"

@@ -108,7 +108,8 @@ _SAFE_WORLD_PATHS = tuple(
         r"/api/v2/city/(?:activity|conversations|news)\Z",
         r"/api/v2/communications/(?:summary|threads|unsealing|messages/[0-9]{1,18})\Z",
         r"/api/v2/civilization/(?:overview|pulse|citizen/[0-9]{1,18})\Z",
-        r"/api/v2/season/(?:broadcast|dossier)\Z",
+        r"/api/v2/season/(?:broadcast|dossier|feed)\Z",
+        r"/api/v2/season/agents/[0-9]{1,18}\Z",
         r"/api/v2/causal/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/entities/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/agents/[0-9]{1,18}/(?:journey|attention)\Z",
@@ -130,7 +131,8 @@ _SAFE_SPECTATOR_PATHS = tuple(
         r"/api/v2/city/(?:activity|news)\Z",
         r"/api/v2/communications/(?:summary|unsealing)\Z",
         r"/api/v2/civilization/(?:overview|pulse)\Z",
-        r"/api/v2/season/(?:broadcast|dossier)\Z",
+        r"/api/v2/season/(?:broadcast|dossier|feed)\Z",
+        r"/api/v2/season/agents/[0-9]{1,18}\Z",
         r"/api/v2/causal/[a-z_]+/[0-9]{1,18}\Z",
         r"/api/v2/workspaces/world\Z",
     )
@@ -487,6 +489,9 @@ class HostedAppContext:
         spectator_title: str,
         spectator_cache_max_age: int,
         spectator_max_agents: int | None,
+        spectator_unseal_lag_ticks: int | None = None,
+        spectator_public_signup_enabled: bool = False,
+        spectator_max_agents_per_user: int | None = None,
         max_proxy_response_bytes: Callable[[], int],
         bounded_world_response: Callable[[Any], Any],
     ) -> None:
@@ -507,6 +512,9 @@ class HostedAppContext:
         self.spectator_title = spectator_title
         self.spectator_cache_max_age = spectator_cache_max_age
         self.spectator_max_agents = spectator_max_agents
+        self.spectator_unseal_lag_ticks = spectator_unseal_lag_ticks
+        self.spectator_public_signup_enabled = spectator_public_signup_enabled
+        self.spectator_max_agents_per_user = spectator_max_agents_per_user
         self.max_proxy_response_bytes = max_proxy_response_bytes
         self.bounded_world_response = bounded_world_response
 
@@ -697,6 +705,7 @@ class HostedAppContext:
         query_items: list[tuple[str, str]],
         *,
         method: str = "GET",
+        extra_headers: Mapping[str, str] | None = None,
     ) -> tuple[int, Any]:
         """Execute a bounded read against a run worker or in-process ASGI app."""
         worker = getattr(handle, "worker", None)
@@ -705,6 +714,10 @@ class HostedAppContext:
             raise _generic_error(503, "service_unavailable")
         slots: asyncio.Semaphore = self.app.state.world_proxy_slots
         http_method = "GET" if method == "HEAD" else method
+        upstream_headers: dict[str, str] = {"accept": "application/json"}
+        if extra_headers:
+            for key, value in extra_headers.items():
+                upstream_headers[str(key)] = str(value)
         try:
             try:
                 await asyncio.wait_for(slots.acquire(), timeout=0.05)
@@ -716,7 +729,7 @@ class HostedAppContext:
                         http_method,
                         upstream_path,
                         params=query_items,
-                        headers={"accept": "application/json"},
+                        headers=upstream_headers,
                         timeout=10.0,
                         max_bytes=self.max_proxy_response_bytes(),
                     )
@@ -731,7 +744,7 @@ class HostedAppContext:
                             http_method,
                             upstream_path,
                             params=query_items,
-                            headers={"accept": "application/json"},
+                            headers=upstream_headers,
                         )
                     upstream_status = upstream.status_code
                     upstream_body = upstream.content

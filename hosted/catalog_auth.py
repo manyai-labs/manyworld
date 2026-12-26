@@ -275,6 +275,105 @@ class CatalogAuthService:
         auth_user = _auth_user(user)
         return auth_user
 
+    def _mint_session(
+        self,
+        tenant: UUID,
+        user_id: UUID,
+        *,
+        now: datetime,
+        audit_event: str,
+    ) -> SessionCredentials:
+        session_token = self._token()
+        csrf_token = self._token()
+        for _ in range(3):
+            if session_token != csrf_token:
+                break
+            csrf_token = self._token()
+        if session_token == csrf_token:
+            raise RuntimeError("secure random source repeated session and CSRF material")
+        expires = now + self.session_ttl
+        session = self.catalog.create_session(
+            tenant,
+            user_id,
+            token_hash=hash_opaque_token(session_token),
+            csrf_secret_hash=hash_opaque_token(csrf_token),
+            expires_at=expires,
+        )
+        try:
+            self._audit(tenant, audit_event, now, actor_user_id=user_id)
+        except Exception:
+            self.catalog.revoke_session(tenant, session.id)
+            raise
+        return SessionCredentials(session_token, csrf_token, expires)
+
+    def register_public_season(
+        self,
+        *,
+        tenant_id: UUID | str,
+        email: object,
+        display_name: object,
+        password: object,
+        now: datetime,
+    ) -> AuthUserRecord:
+        """Self-serve registration into a configured public season tenant as agent_owner."""
+        tenant = _tenant(tenant_id)
+        current = _utc(now, "now")
+        canonical_email = parse_email(email)
+        canonical_name = parse_display_name(display_name)
+        secret = parse_password(password)
+        # Always perform the scrypt hash work before checking tenant/user state
+        # so duplicate-email and inactive-tenant responses share uniform timing.
+        password_hash = hash_password(secret, random_bytes=self._password_random_bytes)
+        if not self._tenant_is_active(tenant):
+            raise AuthFailure("registration_unavailable")
+        register_fn = getattr(self.catalog, "register_public_season_user", None)
+        if register_fn is None:
+            raise AuthFailure("registration_unavailable")
+        result = register_fn(
+            tenant,
+            email=canonical_email,
+            display_name=canonical_name,
+            password_hash=password_hash,
+            registered_at=current,
+            audit_event="auth.public_signup.completed",
+            audit_details=redact_auth_audit_details({
+                "email_fingerprint": hashlib.sha256(canonical_email.encode("utf-8")).hexdigest(),
+                "role": "agent_owner",
+            }),
+            user_id=uuid4(),
+        )
+        if result is None:
+            raise AuthFailure("registration_unavailable")
+        user, _membership = result
+        return _auth_user(user)
+
+    def register_public_season_with_session(
+        self,
+        *,
+        tenant_id: UUID | str,
+        email: object,
+        display_name: object,
+        password: object,
+        now: datetime,
+    ) -> tuple[AuthUserRecord, SessionCredentials]:
+        """Register a public-season agent_owner and mint an initial session without re-hashing."""
+        tenant = _tenant(tenant_id)
+        current = _utc(now, "now")
+        auth_user = self.register_public_season(
+            tenant_id=tenant,
+            email=email,
+            display_name=display_name,
+            password=password,
+            now=current,
+        )
+        credentials = self._mint_session(
+            tenant,
+            UUID(auth_user.user_id),
+            now=current,
+            audit_event="auth.login.completed",
+        )
+        return auth_user, credentials
+
     def login(
         self,
         *,
@@ -360,28 +459,12 @@ class CatalogAuthService:
             occurred_at=current,
             user_id=user.id,
         )
-        session_token = self._token()
-        csrf_token = self._token()
-        for _ in range(3):
-            if session_token != csrf_token:
-                break
-            csrf_token = self._token()
-        if session_token == csrf_token:
-            raise RuntimeError("secure random source repeated session and CSRF material")
-        expires = current + self.session_ttl
-        session = self.catalog.create_session(
+        return self._mint_session(
             tenant,
             user.id,
-            token_hash=hash_opaque_token(session_token),
-            csrf_secret_hash=hash_opaque_token(csrf_token),
-            expires_at=expires,
+            now=current,
+            audit_event="auth.login.completed",
         )
-        try:
-            self._audit(tenant, "auth.login.completed", current, actor_user_id=user.id)
-        except Exception:
-            self.catalog.revoke_session(tenant, session.id)
-            raise
-        return SessionCredentials(session_token, csrf_token, expires)
 
     def authenticate_session(
         self, session_token: object, *, now: datetime
