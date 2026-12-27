@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { workspaceApi } from "../app/api";
 import { useModalFocus } from "./useModalFocus";
 import { HouseholdFinances } from "../workspaces/HouseholdFinances";
+import { fmtEnumLabel } from "../workspaces/livingCivTypes";
 
 type CitizenBioResponse = {
   profile: {
@@ -132,7 +133,7 @@ export function CitizenBiographyDrawer({
             </h2>
             {profile && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
-                <span className="lc-pill">{profile.occupation}</span>
+                <span className="lc-pill">{fmtEnumLabel(profile.occupation)}</span>
                 <span className="lc-pill lc-pill--accent" title={profile.assigned_model || undefined}>
                   {profile.assigned_model || routedModels?.[profile.model_tier] || `${profile.model_tier} AI`}
                 </span>
@@ -345,8 +346,8 @@ export function CitizenBiographyDrawer({
                   <div className="lc-card">
                     {bio.recent_events.slice(0, 8).map(ev => (
                       <div key={ev.id} style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", borderBottom: "1px solid var(--ae-divider)", padding: "4px 0" }}>
-                        <span style={{ color: "var(--ae-text-hi)", fontFamily: "var(--ae-font-mono)" }}>{ev.kind}</span>
-                        <span style={{ color: "var(--ae-text-3)" }}>Day {ev.tick} · {ev.phase}</span>
+                        <span style={{ color: "var(--ae-text-hi)" }}>{fmtEnumLabel(ev.kind)}</span>
+                        <span style={{ color: "var(--ae-text-3)" }}>Day {ev.tick} · {fmtEnumLabel(ev.phase)}</span>
                       </div>
                     ))}
                   </div>

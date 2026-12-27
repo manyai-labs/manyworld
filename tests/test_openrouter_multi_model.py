@@ -702,6 +702,30 @@ def test_openrouter_6_model_local_end_to_end_conversations_and_overview(tmp_path
             assert any(
                 p.get("id") == "openrouter-free-multi" for p in overview["meta"]["presets"]
             )
+            inkling_preset = next(
+                (p for p in overview["meta"]["presets"] if p.get("id") == "local-inkling-360d"),
+                None,
+            )
+            assert inkling_preset is not None
+            assert inkling_preset["models"] == ["inkling-2-mini:latest"]
+
+            assert overview["universities"]
+            assert overview["universities"][0]["name"] == "Foundersburg University"
+            assert overview["universities"][0].get("operator_name")
+            assert len(overview.get("banks") or []) >= 2
+            assert all(
+                b.get("name") and b.get("status") for b in overview["banks"]
+            )
+
+            from world.narrative_director import build_season_broadcast
+
+            broadcast = build_season_broadcast(store, include_citizen_standings=True)
+            assert broadcast["citizen_standings"]
+            assert all(
+                row.get("model_cohort") in set(cohort_names)
+                and row.get("assigned_model") in EXPECTED_FREE_MODELS
+                for row in broadcast["citizen_standings"]
+            )
 
             small_overview = {
                 **overview,
@@ -1005,3 +1029,64 @@ def test_openrouter_free_multi_profile_enables_rpm_pacing_and_reasoning_timeouts
     for slow_provider in ("openrouter_flint", "openrouter_lfm3", "openrouter_free_auto"):
         assert float(llm["providers"][slow_provider]["timeout_s"]) >= 40
     assert validate_llm_config(yaml_cfg, require_secrets=True)["ready"] is True
+
+
+def test_classify_article_beat_avoids_education_false_positive_on_major_bill():
+    from engine.journalism import classify_article_beat
+
+    assert (
+        classify_article_beat(
+            "House Unveils AI Market Interoperability Act, Threatening Tech Giants with New Acquisition Disclosure and Competition Crackdown",
+            "A new bill introduced in the House would address major market concentration and require acquisition disclosure.",
+        )
+        == "politics"
+    )
+    assert (
+        classify_article_beat(
+            "Gita Diaz Discloses Meeting in Support of Bill 1",
+            "Lobbyist Gita Diaz disclosed a meeting activity supporting Bill 1.",
+        )
+        == "politics"
+    )
+    assert (
+        classify_article_beat(
+            "Foundersburg University Awards Finance Degrees to Three Graduates",
+            "Students completed the finance major curriculum and received scholarships.",
+        )
+        == "education"
+    )
+    assert (
+        classify_article_beat(
+            "Court Delivers Verdict in Wage Claim Lawsuit",
+            "The judge ruled for the claimant in the trial.",
+        )
+        == "courts"
+    )
+    assert (
+        classify_article_beat(
+            "General Hospital Expands Medical Clinic Capacity",
+            "Doctors reported improved patient health outcomes.",
+        )
+        == "health"
+    )
+    assert (
+        classify_article_beat(
+            "Stock Exchange Trading Volume Surges After IPO",
+            "Share prices rallied across listed equities.",
+        )
+        == "markets"
+    )
+    assert (
+        classify_article_beat(
+            "City Charters New Transit Corridor and Housing Ring",
+            "Construction began on new residential parcels.",
+        )
+        == "urban"
+    )
+    assert (
+        classify_article_beat(
+            "Quiet Day Across Local Shops",
+            "Merchants restocked daily staples.",
+        )
+        == "economy"
+    )

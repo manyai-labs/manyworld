@@ -54,9 +54,24 @@ export type StockRow = {
   employees: number;
 };
 
+export type BankRow = {
+  id: number;
+  name: string;
+  status: string;
+  region_id?: number | null;
+  city_name?: string;
+  currency_code?: string;
+  reserves_cents: number;
+  deposits_cents: number;
+  reserve_ratio_bps: number | null;
+  reserve_requirement_bps: number;
+  active_loans_count: number;
+};
+
 export type UniversityRow = {
   program_id: number;
   name: string;
+  operator_name?: string;
   major: string;
   seats: number;
   enrolled: number;
@@ -107,6 +122,7 @@ export type OverviewResponse = {
   active_conversations?: CivConversation[];
   model_iq_leaderboard: ModelTierRow[];
   model_cohorts?: ModelCohortRow[];
+  banks?: BankRow[];
   stock_market: StockRow[];
   universities: UniversityRow[];
 };
@@ -256,4 +272,14 @@ export function shortModelName(model: string | null | undefined): string {
 
 export function normalizeTickCopy(text: string): string {
   return text.replace(/\bTick\s+(\d+)\b/g, "Day $1");
+}
+
+export function fmtEnumLabel(raw: string | null | undefined): string {
+  const text = String(raw || "").trim();
+  if (!text) return "";
+  return text
+    .replace(/[_-]+/g, " ")
+    .split(/\s+/)
+    .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ""))
+    .join(" ");
 }

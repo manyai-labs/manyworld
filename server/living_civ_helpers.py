@@ -186,7 +186,7 @@ def _build_curated_presets() -> list[dict[str, Any]]:
             "id": "local-inkling-360d",
             "name": "Local Ollama (Inkling Mini)",
             "summary": "Zero-API-cost local inference loop on Ollama for long-horizon 360-day civilization runs.",
-            "models": ["inklin-mini-latest"],
+            "models": ["inkling-2-mini:latest"],
             "required_env": None,
             "env_configured": True,
             "cli_command": ".venv/bin/python run.py --config runs/local-inkling-360d.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
@@ -683,11 +683,21 @@ def _build_cities_stock_and_universities(
             tuition = (
                 int(row["required_minutes"]) // max(1, int(row["session_minutes"]))
             ) * int(row["fee_per_session_cents"])
+            school_key_raw = str(row["school_key"] or "").strip()
+            school_label = (
+                " ".join(
+                    part.capitalize()
+                    for part in school_key_raw.replace("-", " ").replace("_", " ").split()
+                )
+                if school_key_raw
+                else str(row["firm_name"])
+            )
             universities.append({
                 "program_id": pid,
                 "school_id": int(row["school_id"]),
-                "school_key": str(row["school_key"]),
-                "name": str(row["firm_name"]),
+                "school_key": school_key_raw,
+                "name": school_label,
+                "operator_name": str(row["firm_name"]),
                 "region_id": int(row["region_id"]) if row["region_id"] is not None else None,
                 "major": str(row["curriculum_key"]).removeprefix("major_"),
                 "seats": int(row["seats"]),
@@ -698,3 +708,61 @@ def _build_cities_stock_and_universities(
             })
 
     return cities, stock_market, universities
+
+
+def _build_banks(
+    store: Any, *, region_names: dict[int, str]
+) -> list[dict[str, Any]]:
+    """Build public bank summary rows for the Living Civilization Economy tab."""
+    if not _has_table(store, "banks"):
+        return []
+    banks: list[dict[str, Any]] = []
+    for row in store.query(
+        "SELECT b.id, b.name, b.status, b.region_id, b.currency_code, "
+        "b.reserve_requirement_bps, "
+        "COALESCE(ra.balance_cents, 0) AS reserves_cents "
+        "FROM banks b "
+        "LEFT JOIN accounts ra ON ra.id = b.reserve_account_id "
+        "ORDER BY b.id"
+    ):
+        bid = int(row["id"])
+        deposits = int(
+            store.scalar(
+                "SELECT COALESCE(SUM(balance_cents), 0) FROM accounts "
+                "WHERE bank_id=? AND kind IN ('checking', 'savings')",
+                (bid,),
+                default=0,
+            )
+        )
+        reserves = int(row["reserves_cents"] or 0)
+        ratio_bps = (
+            int(round((reserves * 10_000) / deposits))
+            if deposits > 0
+            else None
+        )
+        active_loans = (
+            int(
+                store.scalar(
+                    "SELECT COUNT(*) FROM loans WHERE bank_id=? AND status='active'",
+                    (bid,),
+                    default=0,
+                )
+            )
+            if _has_table(store, "loans")
+            else 0
+        )
+        rid = int(row["region_id"]) if row["region_id"] is not None else None
+        banks.append({
+            "id": bid,
+            "name": str(row["name"]),
+            "status": str(row["status"] or "open"),
+            "region_id": rid,
+            "city_name": region_names.get(rid, "") if rid is not None else "",
+            "currency_code": str(row["currency_code"] or "NSD"),
+            "reserves_cents": reserves,
+            "deposits_cents": deposits,
+            "reserve_ratio_bps": ratio_bps,
+            "reserve_requirement_bps": int(row["reserve_requirement_bps"] or 1000),
+            "active_loans_count": active_loans,
+        })
+    return banks

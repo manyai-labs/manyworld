@@ -3,6 +3,7 @@ import type { CivCitizen, CivConversation } from "../components/CivilizationMap"
 import type { UsePaginationResult } from "../hooks/usePagination";
 import {
   cohortColorDot,
+  fmtEnumLabel,
   fmtUsd,
   normalizeTickCopy,
   shortModelName,
@@ -523,6 +524,38 @@ export function LivingCivTabs({
             </div>
           </div>
 
+          {(data?.banks?.length || 0) > 0 && (
+            <div>
+              <h3 className="lc-section-title">
+                <span>Banks</span>
+                <span>{plural(data!.banks!.length, "bank")}</span>
+              </h3>
+              <div className="lc-table-wrap" tabIndex={0} role="region" aria-label="Banks table">
+                <table className="lc-table">
+                  <caption className="world-os-visually-hidden">Active banks and solvency ratios</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Bank</th>
+                      <th scope="col">Status</th>
+                      <th scope="col" className="lc-num">Reserve Ratio</th>
+                      <th scope="col" className="lc-num">Loans</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data!.banks!.map((b) => (
+                      <tr key={b.id}>
+                        <td style={{ fontWeight: 600, color: "var(--ae-text-hi)" }}>{b.name}</td>
+                        <td><span className={`lc-pill ${b.status === "open" ? "lc-pill--pos" : "lc-pill--neg"}`}>{fmtEnumLabel(b.status)}</span></td>
+                        <td className="lc-num">{b.deposits_cents > 0 && b.reserve_ratio_bps != null ? `${(b.reserve_ratio_bps / 100).toFixed(1)}%` : "No deposits"}</td>
+                        <td className="lc-num">{b.active_loans_count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {(data?.universities.length || 0) > 0 && (
             <div>
               <h3 className="lc-section-title">
@@ -547,8 +580,8 @@ export function LivingCivTabs({
                   <tbody>
                     {data!.universities.map((u) => (
                       <tr key={u.program_id}>
-                        <td style={{ fontWeight: 600, color: "var(--ae-text-hi)" }}>{u.name}</td>
-                        <td>{u.major}</td>
+                        <td style={{ fontWeight: 600, color: "var(--ae-text-hi)" }} title={u.operator_name ? `Operated by ${u.operator_name}` : undefined}>{u.name}</td>
+                        <td>{fmtEnumLabel(u.major)}</td>
                         <td className="lc-num">
                           {u.enrolled}/{u.seats}
                         </td>
@@ -633,7 +666,7 @@ export function LivingCivTabs({
                         {cit.name}
                       </button>
                       <div style={{ fontSize: "11px", color: "var(--ae-text-3)" }} title={cit.assigned_model || undefined}>
-                        {cit.occupation} · {cit.assigned_model || routedModels[cit.model_tier] || cit.model_tier}
+                        {fmtEnumLabel(cit.occupation)} · {cit.assigned_model || routedModels[cit.model_tier] || cit.model_tier}
                       </div>
                     </td>
                     <td>

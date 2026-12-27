@@ -15,10 +15,17 @@ _ARTICLE_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
 _BEAT_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("courts", ("court", "trial", "verdict", "lawsuit", "judge", "counsel", "precedent", "claim", "settlement")),
     ("health", ("hospital", "health", "clinic", "doctor", "sick", "medical", "insurance", "mortality")),
-    ("education", ("university", "school", "scholarship", "tuition", "graduate", "student", "degree", "major")),
-    ("politics", ("bill", "legislat", "senate", "house", "vote", "election", "promise", "tax", "policy", "mayor")),
+    ("education", ("university", "school", "scholarship", "tuition", "graduate", "student", "degree", "curriculum", "campus")),
+    ("politics", ("bill", "legislat\\w*", "senate", "house", "vote", "election", "promise", "tax", "policy", "mayor", "lobby\\w*")),
     ("urban", ("charter", "corridor", "parcel", "building", "construction", "housing", "city", "ring")),
     ("markets", ("stock", "share", "ipo", "exchange", "dividend", "trade", "fx", "bond")),
+)
+_BEAT_PATTERNS: tuple[tuple[str, tuple[re.Pattern[str], ...]], ...] = tuple(
+    (
+        beat,
+        tuple(re.compile(rf"\b{kw}\b" if "\\w" in kw else rf"\b{re.escape(kw)}s?\b") for kw in keywords),
+    )
+    for beat, keywords in _BEAT_KEYWORDS
 )
 
 
@@ -26,10 +33,14 @@ def classify_article_beat(headline: str, body: str, explicit_beat: str | None = 
     if explicit_beat and explicit_beat != "general":
         return str(explicit_beat)
     text = f"{headline} {body}".lower()
-    for beat, keywords in _BEAT_KEYWORDS:
-        if any(word in text for word in keywords):
-            return beat
-    return "economy"
+    best_beat = "economy"
+    best_score = 0
+    for beat, patterns in _BEAT_PATTERNS:
+        score = sum(1 for pat in patterns if pat.search(text))
+        if score > best_score:
+            best_score = score
+            best_beat = beat
+    return best_beat
 
 
 def audit_article_grounding(

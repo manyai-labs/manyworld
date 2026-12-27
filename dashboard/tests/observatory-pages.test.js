@@ -5,7 +5,7 @@ import test from "node:test";
 import { normalizeMarketsWorkspace } from "../src/workspaces/marketsWorkspaceModel.js";
 import { normalizeOrganizationsWorkspace } from "../src/workspaces/organizationsWorkspaceModel.js";
 import { normalizeSeasonBroadcast } from "../src/workspaces/seasonBroadcastModel.js";
-import { fmtPauseReason } from "../src/workspaces/livingCivTypes.ts";
+import { fmtEnumLabel, fmtPauseReason } from "../src/workspaces/livingCivTypes.ts";
 
 const worldWorkspaceSource = readFileSync(
   new URL("../src/workspaces/WorldWorkspace.tsx", import.meta.url), "utf8",
@@ -241,4 +241,23 @@ test("living civ pause banner formats embedded OpenRouter JSON errors cleanly an
     "utf8",
   );
   assert.match(overlaysSource, /modelCohorts/);
+
+  assert.equal(fmtEnumLabel("civil_servant"), "Civil Servant");
+  assert.equal(fmtEnumLabel("software_dev"), "Software Dev");
+  assert.equal(fmtEnumLabel("retail_worker"), "Retail Worker");
+  assert.equal(fmtEnumLabel("wage_earned"), "Wage Earned");
+  assert.equal(fmtEnumLabel("NIGHT_CLOSE"), "Night Close");
+
+  const tabsSource = readFileSync(
+    new URL("../src/workspaces/LivingCivTabs.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(tabsSource, /<span>Banks<\/span>/);
+  assert.match(tabsSource, /fmtEnumLabel/);
+
+  const seasonSource = readFileSync(
+    new URL("../src/workspaces/SeasonBroadcastView.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(seasonSource, /model_cohort/);
 });

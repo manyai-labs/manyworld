@@ -1088,6 +1088,7 @@ def _build_citizen_standings(
     reconciled: bool,
     has_active_tick: bool = False,
     limit: int = 15,
+    config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Build deterministic top-citizen cash standings from historical-safe ledger entries."""
     if not _table_exists(store, "agents") or not _table_exists(store, "ledger_entries"):
@@ -1191,6 +1192,40 @@ def _build_citizen_standings(
             best_rank_by_agent[aid] = key
             cash_by_agent[aid] = (cash, cur)
 
+    llm_cfg = (config or {}).get("llm") if isinstance((config or {}).get("llm"), dict) else {}
+    raw_cohorts = llm_cfg.get("citizen_model_cohorts") if isinstance(llm_cfg.get("citizen_model_cohorts"), list) else []
+    cohort_by_agent: dict[int, tuple[str, str]] = {}
+    cohort_name_by_model: dict[str, str] = {}
+    tier_model_by_key: dict[str, str] = {}
+    if raw_cohorts:
+        ordered_cit_ids = [
+            int(r["id"])
+            for r in store.query(
+                "SELECT id FROM agents WHERE kind='citizen' ORDER BY id"
+                if "kind" in cols
+                else "SELECT id FROM agents ORDER BY id"
+            )
+        ]
+        offset = 0
+        for cohort in raw_cohorts:
+            if not isinstance(cohort, dict):
+                continue
+            count = int(cohort.get("count") or 0)
+            cname = str(cohort.get("name") or "").strip()
+            primary = cohort.get("primary") if isinstance(cohort.get("primary"), dict) else {}
+            cmodel = str(primary.get("model") or "").strip()
+            if cname and cmodel:
+                cohort_name_by_model.setdefault(cmodel, cname)
+            if count > 0 and cname:
+                for cid in ordered_cit_ids[offset : offset + count]:
+                    cohort_by_agent[cid] = (cname, cmodel)
+                offset += count
+        tier_routes = llm_cfg.get("tier_routes") if isinstance(llm_cfg.get("tier_routes"), dict) else {}
+        for tkey, troute in tier_routes.items():
+            target = troute.get("primary") if isinstance(troute, dict) and isinstance(troute.get("primary"), dict) else troute
+            if isinstance(target, dict) and target.get("model"):
+                tier_model_by_key[str(tkey).strip().lower()] = str(target["model"]).strip()
+
     entries: list[dict[str, Any]] = []
     for row in agent_rows:
         aid = int(row["id"])
@@ -1198,7 +1233,18 @@ def _build_citizen_standings(
         cash, cur = cash_by_agent.get(aid, (0, fallback_cur))
         arrived = int(row["arrived_tick"] or 0)
         occ = None if suppress_mutable else str(row["occupation"] or row["role"] or row["kind"] or "citizen")
-        entries.append({
+        tier_val = None if suppress_mutable else str(row["model_tier"] or "local")
+        cohort_pair = cohort_by_agent.get(aid)
+        model_cohort: str | None = None
+        assigned_model: str | None = None
+        if cohort_pair is not None:
+            model_cohort, assigned_model = cohort_pair[0] or None, cohort_pair[1] or None
+        elif raw_cohorts and tier_val:
+            resolved_m = tier_model_by_key.get(tier_val.lower())
+            if resolved_m:
+                assigned_model = resolved_m
+                model_cohort = cohort_name_by_model.get(resolved_m)
+        entry_dict: dict[str, Any] = {
             "actor_id": aid,
             "display_name": str(row["name"] or f"Citizen {aid}"),
             "occupation": occ,
@@ -1206,9 +1252,14 @@ def _build_citizen_standings(
             "survival_days": max(0, tick - arrived),
             "cash_cents": cash,
             "currency_code": cur,
-            "compute_tier": None if suppress_mutable else str(row["model_tier"] or "local"),
+            "compute_tier": tier_val,
             "audit_status": "verified" if reconciled else "unreconciled",
-        })
+        }
+        if model_cohort is not None:
+            entry_dict["model_cohort"] = model_cohort
+        if assigned_model is not None:
+            entry_dict["assigned_model"] = assigned_model
+        entries.append(entry_dict)
     max_entries = max(1, int(limit))
     by_currency: dict[str, list[dict[str, Any]]] = {}
     for entry in entries:
@@ -1938,6 +1989,7 @@ def build_season_broadcast(
                 reconciled=reconciled,
                 has_active_tick=has_active_tick,
                 limit=min(15, leaderboard_limit),
+                config=config,
             )
             if include_citizen_standings
             else []

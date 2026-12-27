@@ -100,6 +100,8 @@ type CitizenStandingRow = {
   cash_cents: number;
   currency_code: string | null;
   compute_tier: string | null;
+  model_cohort?: string | null;
+  assigned_model?: string | null;
   audit_status: string;
 };
 
@@ -622,7 +624,7 @@ export function SeasonBroadcastView({
                         <th scope="col">#</th>
                         <th scope="col">Citizen</th>
                         <th scope="col">Verified Cash</th>
-                        <th scope="col">Tier</th>
+                        <th scope="col">{citizenStandings.some((r) => r.model_cohort || r.assigned_model) ? "Model" : "Tier"}</th>
                         <th scope="col">Survival</th>
                         <th scope="col">Audit</th>
                       </tr>
@@ -645,8 +647,8 @@ export function SeasonBroadcastView({
                             <strong>{formatCurrencyCents(row.cash_cents, row.currency_code)}</strong>
                           </td>
                           <td>
-                            <span className="season-broadcast__mono">
-                              {row.compute_tier || "—"}
+                            <span className="season-broadcast__mono" title={row.assigned_model || undefined}>
+                              {row.model_cohort || row.compute_tier || "—"}
                             </span>
                           </td>
                           <td>{row.survival_days}d</td>

@@ -10,6 +10,7 @@ from engine.store import load_json
 from server.living_civ_helpers import (
     _account_balances_by_agent,
     _active_model_tiers,
+    _build_banks,
     _build_cities_stock_and_universities,
     _build_communications,
     _build_curated_presets,
@@ -781,6 +782,7 @@ def build_civilization_overview(
         "active_conversations": active_conversations,
         "model_iq_leaderboard": leaderboard,
         "model_cohorts": model_cohorts,
+        "banks": _build_banks(store, region_names=region_names),
         "stock_market": stock_market,
         "universities": universities,
     }
