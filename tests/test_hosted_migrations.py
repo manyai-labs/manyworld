@@ -166,14 +166,14 @@ def test_migration_runner_is_ordered_atomic_and_idempotent():
     connection = MigrationConnection()
 
     first = migrate_connection(connection, runtime_role="agent_economy_app")
-    assert first.current_version == 3
-    assert first.applied_versions == (1, 2, 3)
+    assert first.current_version == 4
+    assert first.applied_versions == (1, 2, 3, 4)
     assert connection.commits == 1
     assert connection.rollbacks == 0
     assert "pg_advisory_xact_lock" in connection.calls[0][0]
 
     second = migrate_connection(connection, runtime_role="agent_economy_app")
-    assert second.current_version == 3
+    assert second.current_version == 4
     assert second.applied_versions == ()
     migration_script_calls = [sql for sql, _ in connection.calls if "CREATE TABLE tenants" in sql]
     assert len(migration_script_calls) == 1
@@ -252,7 +252,7 @@ def test_migration_runner_rejects_runtime_roles_that_bypass_rls(role):
 
 def test_unknown_or_changed_database_history_fails_closed():
     migration = load_migrations()[0]
-    future = MigrationConnection(initial_history=[(4, "future", "0" * 64)])
+    future = MigrationConnection(initial_history=[(5, "future", "0" * 64)])
     with pytest.raises(MigrationError, match="unknown future"):
         migrate_connection(future, runtime_role="agent_economy_app")
 

@@ -465,7 +465,7 @@ class UrbanDevelopment:
         self.snapshot(tick)
         return result
 
-    def transition(self, tick, project, status):
+    def transition(self, tick, project, status, *, hold_parcel_for_auction: bool = False):
         pid = int(project["id"])
         updates = {"status": status}
         if project["status"] == "building":
@@ -473,13 +473,15 @@ class UrbanDevelopment:
             updates["refund_transaction_id"] = self.ledger.transfer(
                 tick, project["escrow_account_id"], account, project["cost_cents"], kind="construction_refund", memo=f"project {pid}"
             )
-        if project["place_id"] is not None:
+        hold = hold_parcel_for_auction and project["status"] == "completed"
+        if project["place_id"] is not None and not hold:
             self.store.update("places", project["place_id"], active=0, closed_tick=tick)
             self.store.execute(
                 "UPDATE occupancy_leases SET status='cancelled',ended_tick=? WHERE place_id=? AND status='active'",
                 (tick, project["place_id"]),
             )
-        self.store.update("urban_parcels", project["parcel_id"], owner_firm_id=None)
+        if not hold:
+            self.store.update("urban_parcels", project["parcel_id"], owner_firm_id=None)
         event_kind = "construction_cancelled" if status == "cancelled" else "construction_demolished"
         event = self.store.log_event(
             tick,
@@ -492,14 +494,19 @@ class UrbanDevelopment:
         self.store.update("urban_construction_projects", pid, **updates)
         return {"ok": True, "project_id": pid, "status": status, "event_id": event}
 
-    def close_firm(self, tick, firm_id):
+    def close_firm(self, tick, firm_id, *, hold_parcel_for_auction: bool = False):
         if not self.enabled:
             return
         for p in self.store.query(
             "SELECT * FROM urban_construction_projects WHERE firm_id=? AND status IN ('building','completed') ORDER BY id",
             (firm_id,),
         ):
-            self.transition(tick, p, "cancelled" if p["status"] == "building" else "closed")
+            self.transition(
+                tick,
+                p,
+                "cancelled" if p["status"] == "building" else "closed",
+                hold_parcel_for_auction=hold_parcel_for_auction,
+            )
         self.snapshot(tick)
 
     def founder_death(self, tick, agent_id):

@@ -17,7 +17,7 @@ from typing import Optional
 from .bank_funding import FIRM_OPERATING_KINDS, FundingPolicy, ceiling_ratio, funding_requirements, lendable_capacity_cents
 from .ledger import Ledger, Leg, SYS_LOSS
 from .local_participation import is_local
-from .semantics import BANK_FUNDING_SEMANTICS_VERSION
+from .semantics import BANK_FUNDING_SEMANTICS_VERSION, DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
 from .store import Store, load_json
 
 
@@ -40,6 +40,7 @@ class Bank:
         if funding_policy is not None and self.engine_semantics_version < BANK_FUNDING_SEMANTICS_VERSION:
             raise ValueError("bank_funding requires Semantics 25")
         self.funding_policy = funding_policy
+        self.credit_bureau = None
 
     # ── queries ──────────────────────────────────────────────────────────────
     def get(self, bank_id: int):
@@ -114,6 +115,44 @@ class Bank:
             }, phase="EXECUTION", subject_type=borrower_type, subject_id=borrower_id,
                 importance=1.5)
             return None
+
+        if (
+            self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+            and borrower_type == "agent"
+            and self.credit_bureau is not None
+            and self.credit_bureau.enabled
+        ):
+            decision = self.credit_bureau.evaluate_loan_application(
+                tick,
+                int(borrower_id),
+                terms.rate_bps,
+                amount_cents=terms.amount_cents,
+                collateral=collateral,
+            )
+            if not decision["approved"]:
+                self.store.log_event(
+                    tick,
+                    "loan_denied_credit_bureau",
+                    {
+                        "bank_id": bank_id,
+                        "borrower_id": int(borrower_id),
+                        "reason": decision["reason"],
+                        "credit_score": decision["credit_score"],
+                        "cooldown_until_tick": decision["cooldown_until_tick"],
+                    },
+                    phase="EXECUTION",
+                    subject_type="agent",
+                    subject_id=int(borrower_id),
+                    importance=1.5,
+                )
+                return None
+            if decision["adjusted_rate_bps"] != terms.rate_bps:
+                terms = LoanTerms(
+                    amount_cents=terms.amount_cents,
+                    rate_bps=int(decision["adjusted_rate_bps"]),
+                    term_ticks=terms.term_ticks,
+                    payment_interval_ticks=terms.payment_interval_ticks,
+                )
 
         return self._originate(tick, bank_id, borrower_type, borrower_id, terms,
                                purpose, collateral, borrower_acct, reserve_acct)[0]
@@ -284,6 +323,35 @@ class Bank:
                 or not self._account_uses_bank_currency(bank, borrower_acct)):
             record("borrower_must_have_active_same_bank_deposit")
             return None
+        if (
+            self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+            and borrower_type == "agent"
+            and self.credit_bureau is not None
+            and self.credit_bureau.enabled
+        ):
+            decision = self.credit_bureau.evaluate_loan_application(
+                tick,
+                int(borrower_id),
+                terms.rate_bps,
+                amount_cents=terms.amount_cents,
+                collateral=collateral,
+            )
+            evidence.update(
+                credit_score=decision["credit_score"],
+                credit_spread_bps=decision["delta_bps"],
+                cooldown_until_tick=decision["cooldown_until_tick"],
+            )
+            if not decision["approved"]:
+                record(decision["reason"])
+                return None
+            if decision["adjusted_rate_bps"] != terms.rate_bps:
+                terms = LoanTerms(
+                    amount_cents=terms.amount_cents,
+                    rate_bps=int(decision["adjusted_rate_bps"]),
+                    term_ticks=terms.term_ticks,
+                    payment_interval_ticks=terms.payment_interval_ticks,
+                )
+                evidence["rate_bps"] = terms.rate_bps
         state = self.funding_snapshot(bank_id)
         evidence.update(state, borrower_account_id=borrower_acct,
                         borrower_cash_cents=account["balance_cents"])
@@ -411,6 +479,13 @@ class Bank:
             self.store.log_event(tick, "loan_arrears", payload, phase="NIGHT_CLOSE",
                 subject_type=loan["borrower_type"], subject_id=int(loan["borrower_id"]),
                 importance=1.5)
+            if (
+                self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                and loan["borrower_type"] == "agent"
+                and self.credit_bureau is not None
+                and self.credit_bureau.enabled
+            ):
+                self.credit_bureau.record_loan_payment(tick, int(loan["borrower_id"]), on_time=False)
             if missed >= 3:
                 self._default_loan(tick, loan)
             return
@@ -437,6 +512,15 @@ class Bank:
             self.store.log_event(tick, "loan_paid", {"loan_id": loan_id},
                                  phase="NIGHT_CLOSE", subject_type=loan["borrower_type"],
                                  subject_id=int(loan["borrower_id"]))
+        if (
+            self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+            and loan["borrower_type"] == "agent"
+            and self.credit_bureau is not None
+            and self.credit_bureau.enabled
+        ):
+            self.credit_bureau.record_loan_payment(
+                tick, int(loan["borrower_id"]), on_time=True, paid_off=(status == "paid")
+            )
 
     def _interest_due(self, loan) -> int:
         r = (int(loan["rate_bps"]) / 10000.0) * (int(loan["payment_interval_ticks"]) / 365.0)
@@ -499,6 +583,18 @@ class Bank:
         self.store.log_event(tick, "loan_default", payload,
             phase="NIGHT_CLOSE", subject_type=loan["borrower_type"],
             subject_id=int(loan["borrower_id"]), importance=3.0)
+        if (
+            self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+            and loan["borrower_type"] == "agent"
+            and self.credit_bureau is not None
+            and self.credit_bureau.enabled
+        ):
+            self.credit_bureau.record_loan_default(
+                tick,
+                int(loan["borrower_id"]),
+                loan_id=loan_id,
+                charged_off_cents=charged_off,
+            )
 
     # ── liquidity + failure (TECH-SPEC §9) ───────────────────────────────────
     def clearing_overdraft_cents(self, bank_id: int) -> int:

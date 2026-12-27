@@ -10,6 +10,8 @@ import json
 import re
 from typing import Any, Mapping
 
+from engine.semantics import DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+
 PROMPT_HARDENING_SEMANTICS_VERSION = 27
 
 
@@ -199,6 +201,20 @@ Semantics 29 Living Civilization actions (all monetary effects settle through th
   make_campaign_promise{target_rule,direction,summary,target_value?,promise_key?}
   (direction: increase|decrease|enact|oppose)."""
 
+S31_DISTRESS_CREDIT_GROWTH_SUFFIX = """
+Semantics 31 Distress, Credit & City Growth actions:
+- Distressed storefront auctions: bid_bankrupt_asset{auction_id,firm_id,bid_cents,request_key}
+  lets a solvent same-region, same-currency firm place an escrowed bid (>= min_next_bid_cents)
+  on a bankrupt firm's site from bankrupt_auctions. Outbid funds refund automatically; unsold sites
+  are reclaimed to vacant land.
+- Personal bankruptcy: file_personal_bankruptcy{request_key} discharges personal debt and rent
+  arrears when credit_profile.can_file_bankruptcy is true, preserving the exempt cash floor while
+  applying a credit-score penalty and borrowing cooldown.
+- Organic city growth: inspect city_pressures (housing_occupancy_bps, market_rent_multiplier_bps,
+  hospital_load_bps, university_load_bps, recommended_templates, expansion_signal) to build needed
+  housing/hospitals/universities/retail via construct_building, connect cities via build_corridor,
+  or found satellite cities via charter_city."""
+
 
 def render_cognition_and_civic_user_slices(
     context: Mapping[str, Any],
@@ -319,6 +335,8 @@ def assemble_domain_system_prompt(
             system += LIVING_CIVILIZATION_S30_ACTIONS_SUFFIX
         elif semantics_version >= 29:
             system += LIVING_CIVILIZATION_ACTIONS_SUFFIX
+        if semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            system += S31_DISTRESS_CREDIT_GROWTH_SUFFIX
 
     if context.get("population_boundary"):
         system += (
@@ -503,6 +521,7 @@ __all__ = [
     "LIVING_CIVILIZATION_S30_ACTIONS_SUFFIX",
     "NUMERIC_GROUNDING_SUFFIX",
     "PROMPT_HARDENING_SEMANTICS_VERSION",
+    "S31_DISTRESS_CREDIT_GROWTH_SUFFIX",
     "SEMANTICS7_INSTITUTIONAL_ACTIONS_SUFFIX",
     "STARTUP_ACTIONS_SUFFIX",
     "SYSTEM_PREFIX",

@@ -171,12 +171,13 @@ export function CivilizationMapArcsAndLabels({
             const isSelected = selectedBuildingId === b.id;
             const isHovered = hoveredBuildingId === b.id;
             const isBuilding = b.status === "building";
-            const isBankrupt = b.firm_status === "bankrupt";
+            const isAuction = b.status === "auction";
+            const isBankrupt = !isAuction && b.firm_status === "bankrupt";
             const isListed = b.firm_status === "listed";
             const isUniv = Boolean(b.is_university || t === "university");
 
             if (isRes && residentialClusterLabel && !isSelected && !isHovered && !isBuilding) return null;
-            if (!showLabels && !isSelected && !isHovered && !isBankrupt && !isListed && !isBuilding) return null;
+            if (!showLabels && !isSelected && !isHovered && !isAuction && !isBankrupt && !isListed && !isBuilding) return null;
 
             const label = shortBuildingLabel(b.display_name || b.name, t, isUniv);
             const yBase = pb.screenCenter.y - pb.heightPx - (isBuilding ? 46 : isUniv ? 44 : isListed ? 36 : 16);
@@ -190,6 +191,14 @@ export function CivilizationMapArcsAndLabels({
                     <rect x="-44" y="-9" width="88" height="16" rx="4" fill="#92400e" />
                     <text x="0" y="2.8" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="800">
                       {`BUILDING ${pct}%`}
+                    </text>
+                  </g>
+                )}
+                {!isBuilding && isAuction && (
+                  <g transform="translate(0, -19)">
+                    <rect x="-32" y="-9" width="64" height="16" rx="4" fill="#92400e" />
+                    <text x="0" y="2.8" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="800">
+                      AUCTION
                     </text>
                   </g>
                 )}
@@ -320,7 +329,9 @@ export function CivilizationBuildingPopover({
           <strong>{selectedBuilding.data.display_name || selectedBuilding.data.name}</strong>
           <div className="lc-card-meta">
             <span>{selectedBuilding.data.subtitle || selectedBuilding.data.building_type}</span>
-            {selectedBuilding.data.firm_status && (
+            {selectedBuilding.data.status === "auction" ? (
+              <span className="lc-pill lc-pill--caution">auction</span>
+            ) : selectedBuilding.data.firm_status && (
               <span className={`lc-pill ${selectedBuilding.data.firm_status === "bankrupt" ? "lc-pill--neg" : selectedBuilding.data.firm_status === "listed" ? "lc-pill--pos" : ""}`}>
                 {selectedBuilding.data.firm_status}
               </span>
@@ -336,6 +347,19 @@ export function CivilizationBuildingPopover({
             Progress: <strong>{Math.round((selectedBuilding.constructionProgress ?? 0.35) * 100)}%</strong>
             {selectedBuilding.data.completion_tick != null ? ` (Est. Day ${selectedBuilding.data.completion_tick})` : ""}
           </span>
+        )}
+        {selectedBuilding.data.status === "auction" && (
+          <>
+            {selectedBuilding.data.reserve_price_cents != null && (
+              <span>Reserve: <strong>{fmtMoneyShort(selectedBuilding.data.reserve_price_cents)}</strong></span>
+            )}
+            <span>
+              Top bid: <strong>{selectedBuilding.data.highest_bid_cents != null && selectedBuilding.data.highest_bid_cents > 0 ? fmtMoneyShort(selectedBuilding.data.highest_bid_cents) : "None yet"}</strong>
+            </span>
+            {selectedBuilding.data.auction_ends_tick != null && (
+              <span>Closes: <strong>Day {selectedBuilding.data.auction_ends_tick}</strong></span>
+            )}
+          </>
         )}
         {selectedBuilding.resTier && (
           <span>Density: <strong>{selectedBuilding.resTier}</strong></span>

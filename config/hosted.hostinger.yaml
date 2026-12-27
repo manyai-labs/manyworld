@@ -46,3 +46,4 @@ spectator:
   unseal_lag_ticks_env: AGENT_ECONOMY_SPECTATOR_UNSEAL_LAG_TICKS
   public_signup_enabled_env: AGENT_ECONOMY_SPECTATOR_PUBLIC_SIGNUP_ENABLED
   max_external_agents_per_user_env: AGENT_ECONOMY_SPECTATOR_MAX_EXTERNAL_AGENTS_PER_USER
+  unlimited_external_agents_env: AGENT_ECONOMY_SPECTATOR_UNLIMITED_AGENTS

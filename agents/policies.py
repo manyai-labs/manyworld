@@ -163,6 +163,197 @@ def _household_decision(context: dict) -> dict | None:
     return None
 
 
+def _personal_bankruptcy_decision(context: dict) -> dict | None:
+    """Semantics 31+ citizen personal bankruptcy when severely insolvent."""
+    living_civ = context.get("living_civilization")
+    if not isinstance(living_civ, dict):
+        return None
+    credit = living_civ.get("credit_profile")
+    if not isinstance(credit, dict) or not credit.get("can_file_bankruptcy"):
+        return None
+    agent = context.get("agent") or {}
+    state = context.get("state") or {}
+    agent_id = int(agent.get("id") or 0)
+    tick = int(context.get("tick") or 0)
+    cash = int(state.get("checking_balance") or 0) + int(state.get("savings_balance") or 0)
+    debt = int(state.get("debt") or 0)
+    arrears = int(credit.get("rent_arrears_cents") or 0)
+    sheltered = str(credit.get("shelter_status") or "housed") == "emergency_shelter"
+    if (debt > max(cash * 2, 100_000)) or (sheltered and (debt > 0 or arrears > 0)):
+        return _env(
+            None,
+            [{"type": "file_personal_bankruptcy", "request_key": f"pb-{agent_id}-{tick}"}],
+            [],
+            "filing personal bankruptcy to discharge unpayable debt and housing arrears",
+        )
+    return None
+
+
+def _founder_distress_and_growth_action(context: dict, firm: dict) -> tuple[dict, str] | None:
+    """Semantics 31+ founder actions: distressed storefront bids, construction, corridors, cities."""
+    living_civ = context.get("living_civilization")
+    if not isinstance(living_civ, dict):
+        return None
+    firm_id = int(firm.get("firm_id") or 0)
+    cash = int(firm.get("cash") or 0)
+    payroll = int(firm.get("payroll") or 0)
+    tick = int(context.get("tick") or 0)
+    region_id = firm.get("region_id")
+    currency = str(firm.get("currency_code") or "").upper()
+    if firm_id <= 0 or region_id is None:
+        return None
+
+    # 1) Bid on distressed storefront auctions in the same region and currency.
+    auctions = living_civ.get("bankrupt_auctions") or []
+    for auction in auctions:
+        if not isinstance(auction, dict):
+            continue
+        if int(auction.get("firm_id") or 0) == firm_id:
+            continue
+        if int(auction.get("highest_bidder_firm_id") or 0) == firm_id:
+            continue
+        if int(auction.get("region_id") or 0) != int(region_id):
+            continue
+        if currency and str(auction.get("currency_code") or "").upper() != currency:
+            continue
+        min_bid = int(auction.get("min_next_bid_cents") or 0)
+        if min_bid > 0 and min_bid <= cash // 3 and (cash - min_bid) >= payroll * 2:
+            return (
+                {
+                    "type": "bid_bankrupt_asset",
+                    "auction_id": int(auction["auction_id"]),
+                    "firm_id": firm_id,
+                    "bid_cents": min_bid,
+                    "request_key": f"bid-{firm_id}-{int(auction['auction_id'])}-{tick}",
+                },
+                "bidding on a distressed bankrupt storefront auction",
+            )
+
+    pressures = living_civ.get("city_pressures") or []
+    my_pressure = next(
+        (p for p in pressures if isinstance(p, dict) and int(p.get("region_id") or 0) == int(region_id)),
+        None,
+    )
+    if not isinstance(my_pressure, dict):
+        return None
+
+    # 2) Build needed housing/hospital/university/retail when city pressure calls for it.
+    recommended = list(my_pressure.get("recommended_templates") or [])
+    if recommended and not firm.get("has_active_urban_project"):
+        urban = living_civ.get("urban") or {}
+        open_parcels = list(urban.get("open_parcels") or [])
+        templates = {
+            str(t["template_key"]): t
+            for t in (urban.get("templates") or [])
+            if isinstance(t, dict) and t.get("template_key")
+        }
+        zone_compat = {
+            "housing": ("residential",),
+            "retail": ("commercial",),
+            "workplace": ("commercial",),
+            "hospital": ("civic", "commercial"),
+            "university": ("civic", "commercial"),
+        }
+        for tpl_key in recommended:
+            tpl = templates.get(str(tpl_key))
+            if tpl is None:
+                continue
+            cost = int(tpl.get("cost_cents") or 0)
+            if cost <= 0 or cash < cost * 2 + payroll * 2:
+                continue
+            allowed = zone_compat.get(str(tpl_key), (str(tpl.get("zone_key") or ""),))
+            parcel = next(
+                (p for p in open_parcels if isinstance(p, dict) and str(p.get("zone_key") or "") in allowed),
+                None,
+            )
+            if parcel is not None:
+                return (
+                    {
+                        "type": "construct_building",
+                        "firm_id": firm_id,
+                        "parcel_id": int(parcel["parcel_id"]),
+                        "template_key": str(tpl_key),
+                        "request_key": f"build-{firm_id}-{tpl_key}-{tick}",
+                    },
+                    f"constructing {tpl_key} to relieve city pressure",
+                )
+
+    signal = str(my_pressure.get("expansion_signal") or "stable")
+    cities_info = living_civ.get("cities") or {}
+    regions = list(cities_info.get("regions") or [])
+
+    # 3) Connect unlinked cities with a corridor when signaled.
+    if signal == "build_corridor":
+        corridor_cost = int(cities_info.get("corridor_cost_cents") or 150_000)
+        if cash >= corridor_cost * 2 + payroll * 2:
+            linked_peers: set[int] = set()
+            for corr in cities_info.get("corridors") or []:
+                if not isinstance(corr, dict):
+                    continue
+                o_id = int(corr.get("origin_region_id") or 0)
+                d_id = int(corr.get("destination_region_id") or 0)
+                if o_id == int(region_id) and d_id:
+                    linked_peers.add(d_id)
+                elif d_id == int(region_id) and o_id:
+                    linked_peers.add(o_id)
+            peer = next(
+                (
+                    r
+                    for r in regions
+                    if isinstance(r, dict)
+                    and int(r.get("region_id") or 0) not in {0, int(region_id)}
+                    and int(r.get("region_id") or 0) not in linked_peers
+                ),
+                None,
+            )
+            if peer is not None:
+                peer_id = int(peer["region_id"])
+                return (
+                    {
+                        "type": "build_corridor",
+                        "origin_region_id": int(region_id),
+                        "destination_region_id": peer_id,
+                        "firm_id": firm_id,
+                        "request_key": f"corridor-{firm_id}-{region_id}-{peer_id}-{tick}",
+                    },
+                    "funding an inter-city trade and transit corridor",
+                )
+
+    # 4) Charter a satellite city when crowding persists and capital is ample.
+    if signal == "charter_city" and len(regions) < 4:
+        charter_cost = int(cities_info.get("charter_cost_cents") or 250_000)
+        if cash >= charter_cost * 2 + payroll * 3:
+            candidates = (
+                (0.70, 0.35, "port-haven", "Port Haven"),
+                (0.55, 0.72, "oakridge", "Oakridge"),
+                (0.20, 0.75, "westfield", "Westfield"),
+            )
+            existing_keys = {str(r.get("region_key") or "") for r in regions if isinstance(r, dict)}
+            for cx, cy, rkey, rname in candidates:
+                if rkey in existing_keys:
+                    continue
+                too_close = any(
+                    ((cx - float(r.get("x") or 0.0)) ** 2 + (cy - float(r.get("y") or 0.0)) ** 2) < (0.09 * 0.09)
+                    for r in regions
+                    if isinstance(r, dict)
+                )
+                if not too_close:
+                    return (
+                        {
+                            "type": "charter_city",
+                            "region_key": rkey,
+                            "name": rname,
+                            "x": cx,
+                            "y": cy,
+                            "specialization": ["services", "commerce"],
+                            "firm_id": firm_id,
+                            "request_key": f"charter-{firm_id}-{rkey}-{tick}",
+                        },
+                        f"chartering satellite city {rname} to relieve urban crowding",
+                    )
+    return None
+
+
 def _daily_plan_decision(context: dict) -> dict | None:
     time = context.get("daily_time") or {}
     choices = time.get("eligible_actions") or []
@@ -386,6 +577,9 @@ def utility_citizen_decision(
     time_choice = _daily_plan_decision(context)
     if time_choice is not None:
         return time_choice
+    bankruptcy_choice = _personal_bankruptcy_decision(context)
+    if bankruptcy_choice is not None:
+        return bankruptcy_choice
 
     family = context.get("household_decisions") or {}
     rng = _rng(context)
@@ -698,6 +892,9 @@ def citizen_decision(context: dict, *, consumption_probe: dict | None = None) ->
     time_choice = _daily_plan_decision(context)
     if time_choice is not None:
         return time_choice
+    bankruptcy_choice = _personal_bankruptcy_decision(context)
+    if bankruptcy_choice is not None:
+        return bankruptcy_choice
     family = context.get("household_decisions") or {}
     rng = _rng(context)
     agent = context.get("agent", {})
@@ -1484,6 +1681,12 @@ def founder_decision(context: dict, *, consumption_probe: dict | None = None) ->
         if opportunities:
             actions.append(dict(opportunities[0]["action"]))
             reasons.append("shipping against a funded cross-border contract")
+
+    growth_pick = _founder_distress_and_growth_action(context, firm)
+    if growth_pick is not None:
+        growth_action, growth_reason = growth_pick
+        actions.append(growth_action)
+        reasons.append(growth_reason)
 
     disclosure = context.get("firm_disclosure_action")
     if not actions:

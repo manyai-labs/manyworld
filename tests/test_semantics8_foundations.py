@@ -59,7 +59,7 @@ def test_phase_lookup_rejects_unsupported_semantics(version: int) -> None:
 def test_fresh_store_applies_current_migration_history(tmp_path) -> None:
     store = Store(str(tmp_path / "fresh.db"))
     try:
-        assert SCHEMA_VERSION == 41
+        assert SCHEMA_VERSION == 42
         communication_tables = {
             row["name"] for row in store.query(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
@@ -104,6 +104,7 @@ def test_fresh_store_applies_current_migration_history(tmp_path) -> None:
             (39, "fiscal_policy_state", "applied"),
             (40, "call_auction_clears", "applied"),
             (41, "social_trust_and_hot_v2", "applied"),
+            (42, "distress_credit_and_growth", "applied"),
         ]
         news_columns = {
             row["name"] for row in store.query("PRAGMA table_info(news_articles)")
@@ -114,22 +115,22 @@ def test_fresh_store_applies_current_migration_history(tmp_path) -> None:
         assert history[1]["source_schema"] == 11
         assert history[1]["checksum_sha256"] == (
             migration_registry.registered_migrations()[0].checksum_sha256)
-        assert history[-11]["source_schema"] == 30
+        assert history[-12]["source_schema"] == 30
+        assert history[-12]["checksum_sha256"] == (
+            migration_registry.registered_migrations()[-12].checksum_sha256)
+        assert history[-11]["source_schema"] == 31
         assert history[-11]["checksum_sha256"] == (
             migration_registry.registered_migrations()[-11].checksum_sha256)
-        assert history[-10]["source_schema"] == 31
+        assert history[-10]["source_schema"] == 32
         assert history[-10]["checksum_sha256"] == (
             migration_registry.registered_migrations()[-10].checksum_sha256)
-        assert history[-9]["source_schema"] == 32
+        assert history[-9]["source_schema"] == 33
         assert history[-9]["checksum_sha256"] == (
             migration_registry.registered_migrations()[-9].checksum_sha256)
-        assert history[-8]["source_schema"] == 33
+        assert history[-8]["source_schema"] == 34
         assert history[-8]["checksum_sha256"] == (
             migration_registry.registered_migrations()[-8].checksum_sha256)
-        assert history[-7]["source_schema"] == 34
-        assert history[-7]["checksum_sha256"] == (
-            migration_registry.registered_migrations()[-7].checksum_sha256)
-        assert history[-1]["source_schema"] == 40
+        assert history[-1]["source_schema"] == 41
         assert history[-1]["checksum_sha256"] == (
             migration_registry.registered_migrations()[-1].checksum_sha256)
     finally:

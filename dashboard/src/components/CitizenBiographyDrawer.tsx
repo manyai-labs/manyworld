@@ -31,6 +31,15 @@ type CitizenBioResponse = {
     stock_value_cents: number;
     net_worth_cents: number;
   };
+  credit_profile?: {
+    credit_score: number;
+    shelter_status: string;
+    rent_arrears_cents: number;
+    arrears_ticks: number;
+    bankruptcy_count: number;
+    eviction_count: number;
+    bankruptcy_cooldown_until_tick: number;
+  } | null;
   portfolio?: Array<{ firm_id: number; firm_name: string; qty: number; value_cents: number | null; priced?: boolean }>;
   employment: { firm_id: number; firm_name: string; sector: string; wage_cents?: number } | null;
   founded_firms: Array<{ id: number; name: string; sector: string; status: string }>;
@@ -169,8 +178,8 @@ export function CitizenBiographyDrawer({
                 Locate
               </button>
             )}
-            <button type="button" className="lc-btn" onClick={onClose} aria-label="Close biography drawer">
-              Close · Esc
+            <button type="button" className="lc-btn" onClick={onClose}>
+              Close<span aria-hidden="true"> · Esc</span>
             </button>
           </div>
         </header>
@@ -203,6 +212,45 @@ export function CitizenBiographyDrawer({
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* Credit & Housing Standing (local operator projection) */}
+              {bio.credit_profile && (
+                <section aria-labelledby="lc-bio-credit-heading">
+                  <h3 id="lc-bio-credit-heading" className="lc-section-title">Credit &amp; Housing Standing</h3>
+                  <dl className="lc-bio-grid" style={{ margin: 0 }}>
+                    <div className="lc-kpi">
+                      <dt className="lc-kpi-label">Credit Score</dt>
+                      <dd className="lc-kpi-value" style={{ fontSize: "17px", margin: 0 }}>
+                        {Number.isFinite(bio.credit_profile.credit_score) ? bio.credit_profile.credit_score : "—"}
+                      </dd>
+                    </div>
+                    <div className="lc-kpi">
+                      <dt className="lc-kpi-label">Housing</dt>
+                      <dd className="lc-kpi-value" style={{ fontSize: "15px", margin: 0 }}>
+                        {fmtEnumLabel(bio.credit_profile.shelter_status) || "—"}
+                      </dd>
+                    </div>
+                    <div className="lc-kpi">
+                      <dt className="lc-kpi-label">Rent Arrears</dt>
+                      <dd className="lc-kpi-value" style={{ fontSize: "15px", margin: 0 }}>
+                        {fmtMoney(bio.credit_profile.rent_arrears_cents)}
+                      </dd>
+                    </div>
+                    <div className="lc-kpi">
+                      <dt className="lc-kpi-label">Bankruptcy Filings</dt>
+                      <dd className="lc-kpi-value" style={{ fontSize: "15px", margin: 0 }}>
+                        {Number.isFinite(bio.credit_profile.bankruptcy_count) ? bio.credit_profile.bankruptcy_count : "—"}
+                      </dd>
+                    </div>
+                    <div className="lc-kpi">
+                      <dt className="lc-kpi-label">Evictions</dt>
+                      <dd className="lc-kpi-value" style={{ fontSize: "15px", margin: 0 }}>
+                        {Number.isFinite(bio.credit_profile.eviction_count) ? bio.credit_profile.eviction_count : "—"}
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
               )}
 
               {/* Household Finances (local operator projection) */}

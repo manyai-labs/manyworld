@@ -12,6 +12,7 @@ from engine.ledger import (
     SYS_EXTERNAL,
 )
 from engine.semantics import (
+    DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION,
     PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
 )
 from engine.keyed_random import daily_draw, daily_seed, person_key
@@ -52,6 +53,10 @@ class _WorldPhasesMixin:
         self._accrue_savings_interest(tick)
         # Loan payments + defaults.
         e.bank.process_due_loans(tick)
+        # Semantics 31+: nightly credit recovery, rent arrears, and eviction/shelter state
+        # runs before lifecycle health hazards and routine shelter lease assignment.
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            e.credit_bureau.run_nightly(tick)
         # Payroll.
         if self.engine_semantics_version < 18:
             e.firms.process_payroll(tick)
@@ -271,6 +276,8 @@ class _WorldPhasesMixin:
             except HouseholdError as error:
                 raise ReconciliationError(f"tick {tick} FINALIZE: {error}") from error
         self.economy.urban.finalize(tick)
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            self.economy.distress.finalize(tick)
         from engine.education import EducationError
         try:
             with self.store.event_phase_override("FINALIZE"):
@@ -284,6 +291,8 @@ class _WorldPhasesMixin:
                 self.economy.city.finalize_housing(tick)
             except ProductionError as error:
                 raise ReconciliationError(f"tick {tick} FINALIZE: {error}") from error
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            self.economy.city_growth.snapshot(tick)
         # Tick-T metrics describe the completed day, including its settled actions.
         self.metrics.snapshot(tick)
         # Predictions resolve against completed-day state.
@@ -345,6 +354,11 @@ class _WorldPhasesMixin:
             try:
                 self.economy.households.check_invariants(tick)
             except HouseholdError as error:
+                raise ReconciliationError(f"tick {tick} {phase}: {error}") from error
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            try:
+                self.economy.distress.check_invariants()
+            except RuntimeError as error:
                 raise ReconciliationError(f"tick {tick} {phase}: {error}") from error
         self.economy.packs.run_phase_hook("on_reconcile", self.economy, tick, phase)
         ok, diag = self.economy.ledger.reconcile()

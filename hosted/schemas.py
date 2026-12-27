@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 
 class TenantAuthService(Protocol):
@@ -174,7 +174,7 @@ class HostedAgentCredentialBody(_StrictBody):
 
 
 class HostedAgentPolicyBody(_StrictBody):
-    max_external_agents_per_run: int = Field(ge=0, le=10_000)
+    max_external_agents_per_run: StrictInt | None = Field(..., ge=0, le=10_000)
 
 
 class HostedOAuthAuthorizeBody(_StrictBody):

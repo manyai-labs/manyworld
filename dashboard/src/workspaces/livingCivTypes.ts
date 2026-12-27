@@ -125,6 +125,35 @@ export type OverviewResponse = {
   banks?: BankRow[];
   stock_market: StockRow[];
   universities: UniversityRow[];
+  city_pressures?: Array<{
+    tick: number;
+    region_id: number;
+    region_key: string;
+    region_name: string;
+    population: number;
+    housing_occupancy_bps: number;
+    market_rent_multiplier_bps: number;
+    hospital_load_bps: number;
+    university_load_bps: number;
+    commercial_vacancy_bps: number;
+    outer_ring_index: number;
+    recommended_templates: string[];
+    expansion_signal: string;
+  }>;
+  bankrupt_auctions?: Array<{
+    auction_id: number;
+    firm_id: number;
+    firm_name: string;
+    sector: string;
+    region_id: number;
+    building_type: string;
+    zone_key: string;
+    currency_code: string;
+    reserve_price_cents: number;
+    highest_bid_cents: number;
+    min_next_bid_cents: number;
+    auction_ends_tick: number;
+  }>;
 };
 
 export type PulseResponse = {

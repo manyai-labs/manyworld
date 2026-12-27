@@ -46,7 +46,8 @@ export const CivilizationMapBuildings = memo(function CivilizationMapBuildings({
         const isSelected = selectedBuildingId === b.id;
         const isHovered = hoveredBuildingId === b.id;
         const isBuilding = b.status === "building";
-        const isBankrupt = b.firm_status === "bankrupt";
+        const isAuction = b.status === "auction";
+        const isBankrupt = !isAuction && b.firm_status === "bankrupt";
         const isUniv = Boolean(b.is_university || b.building_type === "university");
         const isHosp = b.building_type === "hospital";
         const isListed = b.firm_status === "listed";
@@ -102,7 +103,15 @@ export const CivilizationMapBuildings = memo(function CivilizationMapBuildings({
             role="button"
             tabIndex={0}
             aria-pressed={isSelected}
-            aria-label={`${labelText}${b.subtitle ? `, ${b.subtitle}` : ""}, ${b.occupant_count ?? 0} citizens`}
+            aria-label={`${labelText}${b.subtitle ? `, ${b.subtitle}` : ""}${
+              isAuction
+                ? `, in auction${b.auction_ends_tick != null ? `, closes day ${b.auction_ends_tick}` : ""}`
+                : isBuilding
+                  ? ", under construction"
+                  : isBankrupt
+                    ? ", bankrupt"
+                    : ""
+            }, ${b.occupant_count ?? 0} citizens`}
             style={{ cursor: "pointer" }}
             onMouseEnter={() => onHoverBuilding(b.id)}
             onMouseLeave={() => onHoverBuilding(cur => (cur === b.id ? null : cur))}
@@ -137,8 +146,8 @@ export const CivilizationMapBuildings = memo(function CivilizationMapBuildings({
             {h >= 18 && rows.map((z0, rIdx) => (
               <g key={`win-${rIdx}`} aria-hidden="true">
                 {[0.16, 0.44, 0.72].map((u0, cIdx) => {
-                  const litL = !isBankrupt && ((b.slot_index + rIdx + cIdx) % 3 !== 0);
-                  const litR = !isBankrupt && ((b.slot_index + rIdx + cIdx + 1) % 3 !== 0);
+                  const litL = !isBankrupt && !isAuction && ((b.slot_index + rIdx + cIdx) % 3 !== 0);
+                  const litR = !isBankrupt && !isAuction && ((b.slot_index + rIdx + cIdx + 1) % 3 !== 0);
                   return (
                     <g key={`wc-${cIdx}`}>
                       <polygon
@@ -157,11 +166,22 @@ export const CivilizationMapBuildings = memo(function CivilizationMapBuildings({
               </g>
             ))}
 
-            {isRetail && !isBankrupt && (
+            {isRetail && !isBankrupt && !isAuction && (
               <polygon
                 points={isoWindowQuad(b3, b2, h, 0.06, 0.94, 0.16, 0.34)}
                 fill={col.accent}
                 opacity="0.7"
+                aria-hidden="true"
+              />
+            )}
+
+            {isAuction && (
+              <polygon
+                points={isoWindowQuad(b3, b2, h, 0.0, 1.0, 0.1, 0.24)}
+                fill={theme === "dark" ? "#fbbf24" : "#78350f"}
+                stroke={theme === "dark" ? "#070e18" : "#ffffff"}
+                strokeWidth="0.9"
+                opacity="0.96"
                 aria-hidden="true"
               />
             )}

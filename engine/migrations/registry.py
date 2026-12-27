@@ -34,6 +34,7 @@ import engine.migrations.v038_reflexes_and_interrupt_masks as v038_reflexes_and_
 import engine.migrations.v039_fiscal_policy_state as v039_fiscal_policy_state
 import engine.migrations.v040_call_auction_clears as v040_call_auction_clears
 import engine.migrations.v041_social_trust_and_hot_v2 as v041_social_trust_and_hot_v2
+import engine.migrations.v042_distress_credit_and_growth as v042_distress_credit_and_growth
 
 
 class MigrationError(RuntimeError):
@@ -160,6 +161,11 @@ _MIGRATIONS = (
         v041_social_trust_and_hot_v2.SQL,
         verify=v041_social_trust_and_hot_v2.verify,
         apply_fn=v041_social_trust_and_hot_v2.apply,
+    ),
+    Migration.create(
+        42, v042_distress_credit_and_growth.NAME,
+        v042_distress_credit_and_growth.SQL,
+        verify=v042_distress_credit_and_growth.verify,
     ),
 )
 

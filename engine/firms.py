@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from collections.abc import Mapping
-from typing import Optional
+from typing import Any, Optional
 
 from .ledger import Ledger, Leg, SYS_COMMODITY, SYS_GOV
 from .store import Store, load_json
@@ -675,28 +675,102 @@ class Firms:
         firm = self.get(firm_id)
         if not firm or firm["status"] == "bankrupt":
             return
+        distress = getattr(self, "distress", None)
+        use_distress = bool(distress is not None and getattr(distress, "enabled", False))
+        asset_context: dict[str, Any] = {}
+        if use_distress:
+            proj = self.store.query_one(
+                "SELECT p.id AS project_id, p.parcel_id, p.place_id, p.cost_cents, p.template_key, "
+                "up.region_id, up.zone_key, up.x, up.y "
+                "FROM urban_construction_projects p "
+                "LEFT JOIN urban_parcels up ON up.id=p.parcel_id "
+                "WHERE p.firm_id=? AND p.status='completed' ORDER BY p.id DESC LIMIT 1",
+                (firm_id,),
+            )
+            if proj is not None:
+                asset_context = {
+                    "project_id": int(proj["project_id"]),
+                    "parcel_id": int(proj["parcel_id"]) if proj["parcel_id"] is not None else None,
+                    "place_id": int(proj["place_id"]) if proj["place_id"] is not None else None,
+                    "cost_cents": int(proj["cost_cents"] or 0),
+                    "building_type": str(proj["template_key"] or "workplace"),
+                    "region_id": int(proj["region_id"]) if proj["region_id"] is not None else firm["region_id"],
+                    "zone_key": str(proj["zone_key"] or "commercial"),
+                    "x": proj["x"],
+                    "y": proj["y"],
+                }
+            else:
+                parcel = self.store.query_one(
+                    "SELECT id, region_id, zone_key, x, y FROM urban_parcels "
+                    "WHERE owner_firm_id=? ORDER BY id DESC LIMIT 1",
+                    (firm_id,),
+                )
+                place = self.store.query_one(
+                    "SELECT id, region_id, x, y FROM places "
+                    "WHERE owner_type='firm' AND owner_id=? AND active=1 ORDER BY id DESC LIMIT 1",
+                    (firm_id,),
+                )
+                if parcel is not None or place is not None:
+                    asset_context = {
+                        "parcel_id": int(parcel["id"]) if parcel is not None else None,
+                        "place_id": int(place["id"]) if place is not None else None,
+                        "region_id": (
+                            int(parcel["region_id"])
+                            if parcel is not None and parcel["region_id"] is not None
+                            else (
+                                int(place["region_id"])
+                                if place is not None and place["region_id"] is not None
+                                else firm["region_id"]
+                            )
+                        ),
+                        "zone_key": str(parcel["zone_key"]) if parcel is not None else "commercial",
+                        "x": parcel["x"] if parcel is not None else (place["x"] if place is not None else None),
+                        "y": parcel["y"] if parcel is not None else (place["y"] if place is not None else None),
+                    }
         if getattr(self, "urban", None):
-            self.urban.close_firm(tick, firm_id)
+            self.urban.close_firm(tick, firm_id, hold_parcel_for_auction=use_distress)
         firm_acct = int(firm["account_id"])
         loans = self.store.query(
             "SELECT * FROM loans WHERE borrower_type='firm' AND borrower_id=? AND status='active' "
             "ORDER BY id", (firm_id,))
+        unpaid_loan_claims: list[dict[str, Any]] = []
         for loan in loans:
             bank = getattr(self, "bank", None)
             if bank is not None and bank.funding_policy is not None:
+                outstanding_before = int(loan["outstanding_cents"])
+                bank_row = self.store.query_one("SELECT reserve_account_id FROM banks WHERE id=?", (loan["bank_id"],))
+                res_before = self.ledger.balance(int(bank_row["reserve_account_id"])) if bank_row else 0
                 bank._default_loan(tick, loan, bankruptcy=True)
+                if use_distress and bank_row:
+                    recovered_now = max(0, self.ledger.balance(int(bank_row["reserve_account_id"])) - res_before)
+                    shortfall = max(0, outstanding_before - recovered_now)
+                    if shortfall > 0:
+                        unpaid_loan_claims.append({
+                            "bank_id": int(loan["bank_id"]),
+                            "loan_id": int(loan["id"]),
+                            "payout_account_id": int(bank_row["reserve_account_id"]),
+                            "shortfall_cents": shortfall,
+                        })
                 continue
             cash = self.ledger.balance(firm_acct)
-            if cash <= 0:
-                break
-            pay = min(cash, int(loan["outstanding_cents"]))
-            bank = self.store.query_one("SELECT reserve_account_id FROM banks WHERE id=?", (loan["bank_id"],))
-            if pay > 0 and bank:
-                self.ledger.transfer(tick, firm_acct, int(bank["reserve_account_id"]), pay,
+            outstanding_before = int(loan["outstanding_cents"])
+            pay = min(max(0, cash), outstanding_before)
+            bank_row = self.store.query_one("SELECT reserve_account_id FROM banks WHERE id=?", (loan["bank_id"],))
+            if pay > 0 and bank_row:
+                self.ledger.transfer(tick, firm_acct, int(bank_row["reserve_account_id"]), pay,
                                      kind="bankruptcy_recovery", memo=f"waterfall firm {firm_id}")
                 self.store.update("loans", int(loan["id"]),
-                                  outstanding_cents=int(loan["outstanding_cents"]) - pay,
+                                  outstanding_cents=outstanding_before - pay,
                                   status="default")
+            elif outstanding_before > 0 and use_distress:
+                self.store.update("loans", int(loan["id"]), status="default")
+            if use_distress and bank_row and outstanding_before - pay > 0:
+                unpaid_loan_claims.append({
+                    "bank_id": int(loan["bank_id"]),
+                    "loan_id": int(loan["id"]),
+                    "payout_account_id": int(bank_row["reserve_account_id"]),
+                    "shortfall_cents": outstanding_before - pay,
+                })
         # Terminate employment.
         self.store.execute(
             "UPDATE employments SET status='ended', end_tick=? WHERE firm_id=? AND status='active'",
@@ -718,6 +792,7 @@ class Firms:
         self.store.update("firms", firm_id, status="bankrupt", bankrupt_tick=tick,
                           shares_outstanding=0)
         self._invalidate_firm_cache(firm_id)
+        unpaid_wage_claims: list[dict[str, Any]] = []
         if self.engine_semantics_version >= 18:
             # After senior bank recovery, remaining cash can satisfy wages.
             if self.engine_semantics_version >= 20:
@@ -726,12 +801,65 @@ class Firms:
                 self.earned_wages.settle(tick, claim["id"])
             if self.engine_semantics_version >= 20:
                 self.earned_wages.e.legal_awards.collect_firm_cash_awards(tick, firm_id)
+            if use_distress:
+                firm_ccy = str(firm["currency_code"] or "USD").upper()
+                for wc in self.store.query(
+                    "SELECT * FROM wage_claims "
+                    "WHERE firm_id=? AND closed_tick IS NULL ORDER BY id",
+                    (firm_id,),
+                ):
+                    rem = self.earned_wages.outstanding(wc)
+                    if rem <= 0:
+                        continue
+                    holder_type, holder_id = ("agent", int(wc["employee_id"]))
+                    if hasattr(self.earned_wages, "holder"):
+                        h_row = self.earned_wages.holder(int(wc["id"]))
+                        if h_row is not None:
+                            holder_type = str(h_row["holder_type"])
+                            holder_id = int(h_row["holder_id"])
+                    if holder_type != "agent":
+                        continue
+                    holder_alive = self.store.scalar(
+                        "SELECT alive FROM agents WHERE id=?", (holder_id,), default=0
+                    )
+                    if not holder_alive:
+                        continue
+                    payout_acct = self.ledger.agent_checking_id(holder_id)
+                    if payout_acct is None:
+                        continue
+                    acct_ccy = str(
+                        self.store.scalar(
+                            "SELECT currency_code FROM accounts WHERE id=?",
+                            (int(payout_acct),),
+                            default="",
+                        )
+                        or ""
+                    ).upper()
+                    if acct_ccy != firm_ccy:
+                        continue
+                    unpaid_wage_claims.append({
+                        "claim_id": int(wc["id"]),
+                        "agent_id": holder_id,
+                        "payout_account_id": int(payout_acct),
+                        "shortfall_cents": rem,
+                    })
             self.earned_wages.write_off_firm(tick, firm_id)
             for claim in self.store.query("SELECT id FROM wage_claims WHERE firm_id=? AND closed_tick IS NULL ORDER BY id", (firm_id,)):
                 self.earned_wages._close_paid_exit(tick, claim["id"])
         self.store.log_event(tick, "bankruptcy", {
             "firm_id": firm_id, "name": firm["name"], "reason": reason},
             phase="NIGHT_CLOSE", subject_type="firm", subject_id=firm_id, importance=4.0)
+        if use_distress:
+            opened_id = distress.open_receivership(
+                tick,
+                firm_id,
+                reason=reason,
+                asset_context=asset_context,
+                unpaid_loan_claims=unpaid_loan_claims,
+                unpaid_wage_claims=unpaid_wage_claims,
+            )
+            if opened_id is None and getattr(self, "urban", None):
+                self.urban.close_firm(tick, firm_id, hold_parcel_for_auction=False)
 
     # ── IPO / listing (R4) ───────────────────────────────────────────────────
     def list_firm(self, tick: int, firm_id: int, ipo_price_cents: Optional[int],

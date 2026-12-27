@@ -181,6 +181,7 @@ class HostedSpectatorConfig:
     unseal_lag_ticks: int | None = None
     public_signup_enabled: bool = False
     max_external_agents_per_user: int | None = None
+    unlimited_external_agents: bool = False
 
     def __post_init__(self) -> None:
         from uuid import UUID
@@ -189,6 +190,8 @@ class HostedSpectatorConfig:
             raise ValueError("hosted spectator.enabled must be a boolean")
         if not isinstance(self.public_signup_enabled, bool):
             raise ValueError("hosted spectator.public_signup_enabled must be a boolean")
+        if not isinstance(self.unlimited_external_agents, bool):
+            raise ValueError("hosted spectator.unlimited_external_agents must be a boolean")
         _bounded_int(self.rate_limit_per_minute, "spectator rate_limit_per_minute", 1, 100_000)
         _bounded_int(
             self.global_rate_limit_per_minute, "spectator global_rate_limit_per_minute", 1, 1_000_000
@@ -318,6 +321,7 @@ class HostedConfig:
                 "unseal_lag_ticks": self.spectator.unseal_lag_ticks,
                 "public_signup_enabled": self.spectator.public_signup_enabled,
                 "max_external_agents_per_user": self.spectator.max_external_agents_per_user,
+                "unlimited_external_agents": self.spectator.unlimited_external_agents,
             },
         }
 
@@ -594,6 +598,8 @@ def load_hosted_config(path: str | Path, *, environ: Mapping[str, str] | None = 
                 "public_signup_enabled_env",
                 "max_external_agents_per_user",
                 "max_external_agents_per_user_env",
+                "unlimited_external_agents",
+                "unlimited_external_agents_env",
             },
             label="spectator config",
         )
@@ -817,6 +823,7 @@ def _parse_spectator_config(
         "unseal_lag_ticks",
         "public_signup_enabled",
         "max_external_agents_per_user",
+        "unlimited_external_agents",
     ):
         env_key = f"{field_name}_env"
         if field_name in spec_map and env_key in spec_map:
@@ -962,6 +969,22 @@ def _parse_spectator_config(
     else:
         max_agents_per_user = spec_map.get("max_external_agents_per_user")
 
+    if "unlimited_external_agents_env" in spec_map:
+        unlimited_external_agents = _parse_optional_env_bool(
+            _optional_env_value(
+                environment,
+                spec_map["unlimited_external_agents_env"],
+                label="spectator unlimited_external_agents_env",
+            ),
+            default=False,
+            label="spectator unlimited_external_agents",
+        )
+    else:
+        unlimited_external_agents = _boolean(
+            spec_map.get("unlimited_external_agents", False),
+            label="spectator unlimited_external_agents",
+        )
+
     return HostedSpectatorConfig(
         enabled=enabled,
         tenant_id=tenant_id,
@@ -974,6 +997,7 @@ def _parse_spectator_config(
         unseal_lag_ticks=unseal_lag_ticks,
         public_signup_enabled=public_signup_enabled,
         max_external_agents_per_user=max_agents_per_user,
+        unlimited_external_agents=unlimited_external_agents,
     )
 
 
@@ -989,6 +1013,7 @@ def default_hosted_profiles() -> dict[str, Path]:
         "agentscity-rehearsal-14d": root / "runs" / "agentscity-rehearsal-14d.yaml",
         "founding-town": root / "runs" / "founding-town.yaml",
         "founding-town-s30": root / "runs" / "founding-town-s30.yaml",
+        "founding-town-s31": root / "runs" / "founding-town-s31.yaml",
     }
 
 

@@ -47,6 +47,10 @@ export type CivBuilding = {
   last_price_cents?: number | null;
   is_university?: boolean;
   status: string;
+  auction_id?: number | null;
+  auction_ends_tick?: number | null;
+  reserve_price_cents?: number | null;
+  highest_bid_cents?: number | null;
   requested_tick?: number | null;
   completion_tick?: number | null;
   construction_progress?: number | null;
@@ -294,6 +298,11 @@ export function buildingColors(
   theme: "dark" | "light",
 ): { roof: string; left: string; right: string; accent: string } {
   const dark = theme === "dark";
+  if (b.status === "auction") {
+    return dark
+      ? { roof: "#593b1a", left: "#422b12", right: "#2e1d0c", accent: "#fbbf24" }
+      : { roof: "#e6c38d", left: "#c99f62", right: "#a67d43", accent: "#b45309" };
+  }
   if (b.firm_status === "bankrupt") {
     return dark
       ? { roof: "#3f262a", left: "#301d20", right: "#241417", accent: "#f87171" }
