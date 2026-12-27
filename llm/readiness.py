@@ -33,17 +33,60 @@ class ProviderConfigurationError(RuntimeError):
         super().__init__("LLM configuration is not ready: " + "; ".join(errors))
 
 
+_PROTECTED_EXTRA_HEADERS = frozenset({"authorization", "content-type"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def validate_extra_headers(raw: Any) -> list[str]:
+    """Validate optional provider extra_headers without leaking values."""
+    if raw is None:
+        return []
+    if not isinstance(raw, Mapping):
+        return ["extra_headers must be a mapping of string header names to string values"]
+    errors: list[str] = []
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key.strip():
+            errors.append("extra_headers keys must be non-empty strings")
+            continue
+        if any(ch in key for ch in ("\r", "\n", ":")):
+            errors.append(f"extra_headers contains invalid header name '{key.strip()[:40]}'")
+            continue
+        if key.strip().lower() in _PROTECTED_EXTRA_HEADERS:
+            errors.append(f"extra_headers cannot override protected header '{key.strip()}'")
+            continue
+        if not isinstance(value, str) or "\r" in value or "\n" in value:
+            errors.append(f"extra_headers value for '{key.strip()}' must be a single-line string")
+    return errors
+
+
 def openrouter_route_error(provider_config: dict, model: str) -> str | None:
-    """The owner's OpenRouter connection is reserved for the Jev pilot."""
-    kind = provider_config.get("kind")
-    urls = (provider_config.get("base_url", ""), provider_config.get("endpoint", ""))
-    hosts = {(urlsplit(str(url)).hostname or "").lower() for url in urls}
-    is_openrouter = (kind == "openrouter_decisions"
-                     or provider_config.get("api_key_env") == "OPENROUTER_API_KEY"
-                     or any(host == "openrouter.ai" or host.endswith(".openrouter.ai") for host in hosts))
-    if is_openrouter and (kind != "openrouter_decisions" or model != "typesafe/jev-1.13"):
-        return "OpenRouter is restricted to Jev 1.13 through the Decisions API; other model routes are disabled"
-    return None
+    """Validate OpenRouter routes: allow openai_compat chat models while pinning Jev Decisions."""
+    kind = str(provider_config.get("kind") or "").strip()
+    base_url = str(provider_config.get("base_url", "") or "").strip()
+    endpoint = str(provider_config.get("endpoint", "") or "").strip()
+    hosts = {(urlsplit(url).hostname or "").lower() for url in (base_url, endpoint) if url}
+    is_openrouter = (
+        kind == "openrouter_decisions"
+        or provider_config.get("api_key_env") == "OPENROUTER_API_KEY"
+        or any(host == "openrouter.ai" or host.endswith(".openrouter.ai") for host in hosts)
+    )
+    if not is_openrouter:
+        return None
+    if kind == "openrouter_decisions":
+        if model != "typesafe/jev-1.13":
+            return "OpenRouter Decisions is restricted to typesafe/jev-1.13; other model routes are disabled"
+        return None
+    if kind == "openai_compat":
+        if model == "typesafe/jev-1.13":
+            return "typesafe/jev-1.13 requires kind 'openrouter_decisions', not chat 'openai_compat'"
+        if base_url:
+            parsed = urlsplit(base_url)
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").lower()
+            if scheme != "https" and not (scheme == "http" and host in _LOOPBACK_HOSTS):
+                return "OpenRouter openai_compat base_url must use https (or loopback http for local tests)"
+        return None
+    return "OpenRouter routes require kind 'openai_compat' for chat models or 'openrouter_decisions' for typesafe/jev-1.13"
 
 
 def validate_llm_config(
@@ -248,6 +291,9 @@ def validate_llm_config(
                 errors.append(
                     f"provider '{provider}' has unknown api_mode '{api_mode or '<empty>'}' "
                     "(allowed: chat_completions, responses)")
+        if kind == "openai_compat" and "extra_headers" in pcfg:
+            for hdr_err in validate_extra_headers(pcfg.get("extra_headers")):
+                errors.append(f"provider '{provider}': {hdr_err}")
         if kind == "anthropic" and "auth_mode" in pcfg:
             auth_mode = str(pcfg.get("auth_mode", "")).strip().lower()
             if auth_mode not in {"x-api-key", "bearer"}:

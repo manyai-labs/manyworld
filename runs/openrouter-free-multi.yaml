@@ -1,0 +1,236 @@
+# Manyworld — OpenRouter 6-Model Free Living Civilization Profile
+#
+# Runs six verified $0.00 OpenRouter `:free` models concurrently across all 75
+# Foundersburg citizens (Semantics 29 Living Civilization) with independent
+# per-model provider lanes, free fallbacks, and active LLM-to-LLM conversations
+# and messaging:
+#   - nemotron-super-vl    (13 citizens): nvidia/nemotron-3.5-super-vl:free
+#   - nemotron-lightning   (13 citizens): nvidia/nemotron-3.5-lightning:free
+#   - nemotron-nano-omni   (13 citizens): nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+#   - flint-v1.1           (12 citizens): recursive/flint-v1.1:free
+#   - lfm3-1.7b            (12 citizens): liquid/lfm-3-1.7b:free
+#   - openrouter-free-auto (12 citizens): openrouter/free
+#
+# Setup:
+#   Add `OPENROUTER_API_KEY=...` to your local `.env` (from openrouter.ai/keys).
+#
+# Run:
+#   python -m arena up --config runs/openrouter-free-multi.yaml --models openrouter-free --port 8091
+#   python run.py --config runs/openrouter-free-multi.yaml --ticks 30 --serve --approve-live-inference
+extends: founding-town.yaml
+
+budget:
+  cap_usd: 5.0
+  oracle_reserve_usd: 0.5
+  report_reserve_usd: 0.25
+  conversation_pairs: 6
+  thresholds: [0.60, 0.80, 0.95]
+
+conversations:
+  turns: 3
+
+communications:
+  autonomous_scripted_enabled: false
+
+behavior:
+  act_every: 4
+  institutional_act_every: 3
+
+central_bank:
+  meeting_interval_ticks: 10
+
+lod_minds:
+  enabled: true
+  review_interval_ticks: 14
+
+cognition:
+  duration_ticks: 3650
+  stratify_cohorts: true
+
+political_model:
+  house_election_interval_ticks: 30
+  executive_election_interval_ticks: 60
+
+firms:
+  pay_interval_ticks: 15
+  sector_output_per_worker:
+    food: 8
+
+exchange:
+  order_ttl_ticks: 6
+
+education:
+  schools:
+    - school_key: foundersburg-university
+      firm_id: 10
+      curriculum_key: major_finance
+      version: 1
+      skill_key: finance
+      session_minutes: 60
+      required_minutes: 180
+      xp_numerator: 1
+      xp_denominator: 4
+      min_teacher_level: 0
+      learners_per_teacher: 6
+      seats: 12
+      fee_per_session_cents: 500
+      first_tick: 1
+      last_tick: 90
+
+llm:
+  concurrency: 12
+  max_in_flight: 12
+  logical_deadline_s: 180
+  provider_retries: 1
+  institutional_role_purposes: true
+  background_flash_purposes: []
+  decision_max_tokens: 3200
+  conversation_max_tokens: 2000
+  reporter_max_tokens: 2400
+  newsroom_max_tokens: 2400
+  persona_max_tokens: 2000
+  memory_max_tokens: 2000
+  require_preflight_live: false
+  providers:
+    openrouter_nemotron_vl:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 4
+      timeout_s: 45
+      healthcheck_path: /models
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+        reasoning:
+          enabled: false
+    openrouter_nemotron_lightning:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 4
+      timeout_s: 45
+      healthcheck_path: /models
+      send_response_format: false
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+        reasoning:
+          enabled: false
+    openrouter_nemotron_nano:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 4
+      timeout_s: 45
+      healthcheck_path: /models
+      send_response_format: false
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+        reasoning:
+          enabled: false
+    openrouter_flint:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 2
+      timeout_s: 35
+      preflight_max_tokens: 1500
+      healthcheck_path: /models
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+    openrouter_lfm3:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 2
+      timeout_s: 35
+      preflight_max_tokens: 1500
+      healthcheck_path: /models
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+    openrouter_free_auto:
+      kind: openai_compat
+      base_url: https://openrouter.ai/api/v1
+      api_key_env: OPENROUTER_API_KEY
+      prompt_cache_mode: provider_automatic
+      concurrency: 2
+      timeout_s: 35
+      preflight_max_tokens: 1500
+      healthcheck_path: /models
+      extra_headers:
+        HTTP-Referer: https://manyworld.local
+        X-OpenRouter-Title: Manyworld Living Civilization
+      request_defaults:
+        stream: false
+        temperature: 0.2
+  default_route: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+  tier_routes:
+    local:
+      primary:  {provider: openrouter_nemotron_lightning, model: nvidia/nemotron-3.5-lightning:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+    flash:
+      primary:  {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+      fallback: {provider: openrouter_nemotron_lightning, model: nvidia/nemotron-3.5-lightning:free}
+    premium:
+      primary:  {provider: openrouter_flint, model: recursive/flint-v1.1:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+  citizen_model_cohorts:
+    - name: nemotron-super-vl
+      count: 13
+      primary:  {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+      fallback: {provider: openrouter_nemotron_lightning, model: nvidia/nemotron-3.5-lightning:free}
+    - name: nemotron-lightning
+      count: 13
+      primary:  {provider: openrouter_nemotron_lightning, model: nvidia/nemotron-3.5-lightning:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+    - name: nemotron-nano-omni
+      count: 13
+      primary:  {provider: openrouter_nemotron_nano, model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+    - name: flint-v1.1
+      count: 12
+      primary:  {provider: openrouter_flint, model: recursive/flint-v1.1:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+    - name: lfm3-1.7b
+      count: 12
+      primary:  {provider: openrouter_lfm3, model: liquid/lfm-3-1.7b:free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+    - name: openrouter-free-auto
+      count: 12
+      primary:  {provider: openrouter_free_auto, model: openrouter/free}
+      fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
+  routes: {}
+  pricing:
+    "nvidia/nemotron-3.5-super-vl:free": {in: 0.0, out: 0.0, cache: 0.0}
+    "nvidia/nemotron-3.5-lightning:free": {in: 0.0, out: 0.0, cache: 0.0}
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {in: 0.0, out: 0.0, cache: 0.0}
+    "recursive/flint-v1.1:free": {in: 0.0, out: 0.0, cache: 0.0}
+    "liquid/lfm-3-1.7b:free": {in: 0.0, out: 0.0, cache: 0.0}
+    "openrouter/free": {in: 0.0, out: 0.0, cache: 0.0}
+
+checkpoint_every: 10
+speed_delay_s: 0.0

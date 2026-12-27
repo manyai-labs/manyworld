@@ -39,6 +39,7 @@ from .adapter_cli import (
 )
 from .cache_config import normalize_prompt_cache_mode
 from .decisions import finite_number
+from .readiness import validate_extra_headers
 
 
 __all__ = [
@@ -89,6 +90,15 @@ class OpenAICompatAdapter(Adapter):
                 f"expected one of {sorted(self.API_MODES)}"
             )
         self.request_defaults = dict(config.get("request_defaults", {}) or {})
+        raw_headers = config.get("extra_headers")
+        hdr_errors = validate_extra_headers(raw_headers)
+        if hdr_errors:
+            raise ValueError("; ".join(hdr_errors))
+        self.extra_headers: dict[str, str] = (
+            {str(k).strip(): str(v) for k, v in raw_headers.items()}
+            if isinstance(raw_headers, dict)
+            else {}
+        )
         # `prompt_cache_key` is the backwards-compatible alias for profiles
         # that predate the explicit provider cache contract.
         self.prompt_cache_mode = normalize_prompt_cache_mode(
@@ -158,6 +168,37 @@ class OpenAICompatAdapter(Adapter):
             self._retire_client(old_client, old_loop, loop)
         return self._client
 
+    def _extract_chat_choice(self, data: Any) -> dict[str, Any]:
+        """Fail closed on OpenRouter/OpenAI HTTP 200 error envelopes or empty choices."""
+        if not isinstance(data, dict):
+            raise AdapterHTTPError(
+                502, self.base_url, "provider returned non-object JSON payload"
+            )
+        if data.get("error") is not None:
+            err = data["error"]
+            status_code = 502
+            if isinstance(err, dict):
+                raw_code = err.get("code")
+                if isinstance(raw_code, int) and 400 <= raw_code <= 599:
+                    status_code = raw_code
+                detail = str(err.get("message") or err)
+            else:
+                detail = str(err)
+            raise AdapterHTTPError(status_code, self.base_url, detail[:500])
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise AdapterHTTPError(502, self.base_url, "provider returned empty choices")
+        choice = choices[0]
+        if str(choice.get("finish_reason") or "").lower() == "error" or choice.get("error") is not None:
+            err = choice.get("error")
+            detail = (
+                str(err.get("message") if isinstance(err, dict) else err)
+                if err is not None
+                else "provider choice terminated with finish_reason=error"
+            )
+            raise AdapterHTTPError(502, self.base_url, detail[:500])
+        return choice
+
     async def complete(self, model, messages, *, purpose="", context=None, max_tokens=700,
                        temperature=0.7, cache_key="") -> AdapterResult:
         if self.api_mode == "responses":
@@ -165,7 +206,7 @@ class OpenAICompatAdapter(Adapter):
                 model, messages, purpose=purpose, context=context,
                 max_tokens=max_tokens, temperature=temperature, cache_key=cache_key)
         import httpx
-        headers = {"Content-Type": "application/json"}
+        headers = {**self.extra_headers, "Content-Type": "application/json"}
         if not self.auth_none:
             headers["Authorization"] = f"Bearer {self.api_key}"
         body: dict[str, Any] = {
@@ -196,7 +237,7 @@ class OpenAICompatAdapter(Adapter):
             data = resp.json()
         except httpx.TimeoutException as exc:
             raise AdapterTimeoutError(self.base_url, self.timeout) from exc
-        choice = data["choices"][0]
+        choice = self._extract_chat_choice(data)
         message = choice.get("message") or {}
         content = message.get("content")
         if isinstance(content, list):
@@ -228,7 +269,7 @@ class OpenAICompatAdapter(Adapter):
                                   max_tokens=700, temperature=0.7, cache_key="") -> AdapterResult:
         """OpenAI/xAI Responses API (`/v1/responses`) wire path (`store: false`)."""
         import httpx
-        headers = {"Content-Type": "application/json"}
+        headers = {**self.extra_headers, "Content-Type": "application/json"}
         if not self.auth_none:
             headers["Authorization"] = f"Bearer {self.api_key}"
         instructions = "\n".join(
@@ -311,7 +352,7 @@ class OpenAICompatAdapter(Adapter):
 
     async def healthcheck(self, model: str) -> dict:
         import httpx
-        headers = {}
+        headers = dict(self.extra_headers)
         if not self.auth_none:
             headers["Authorization"] = f"Bearer {self.api_key}"
         timeout_s = min(self.timeout, 15.0)

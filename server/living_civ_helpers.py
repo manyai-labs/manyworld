@@ -61,6 +61,22 @@ def _tier_display_label(
     return default_label
 
 
+def _resolve_tier_route_model(config: dict[str, Any] | None, tier_key: str) -> str:
+    """Resolve the concrete tier/default model ID for citizens outside explicit cohort slots."""
+    llm = (config or {}).get("llm") or {}
+    tier_routes = llm.get("tier_routes") or {}
+    route = tier_routes.get(tier_key)
+    if isinstance(route, dict) and isinstance(route.get("primary"), dict):
+        route = route["primary"]
+    model = str(route.get("model") or "").strip() if isinstance(route, dict) else ""
+    if model:
+        return model
+    default_route = llm.get("default_route") or {}
+    if isinstance(default_route, dict) and default_route.get("model"):
+        return str(default_route["model"]).strip()
+    return "scripted"
+
+
 def _resolve_tier_model(config: dict[str, Any] | None, tier_key: str) -> str:
     llm = (config or {}).get("llm") or {}
     cohorts = llm.get("citizen_model_cohorts")
@@ -79,10 +95,55 @@ def _resolve_tier_model(config: dict[str, Any] | None, tier_key: str) -> str:
     return "scripted"
 
 
+def _citizen_cohort_map(
+    config: dict[str, Any] | None, ordered_citizen_ids: list[int]
+) -> dict[int, dict[str, str]]:
+    """Deterministically map citizen IDs to configured llm.citizen_model_cohorts."""
+    llm = (config or {}).get("llm") or {}
+    cohorts = llm.get("citizen_model_cohorts")
+    if not isinstance(cohorts, list) or not cohorts:
+        return {}
+    mapping: dict[int, dict[str, str]] = {}
+    offset = 0
+    for cohort in cohorts:
+        if not isinstance(cohort, dict):
+            continue
+        count = int(cohort.get("count") or 0)
+        if count <= 0:
+            continue
+        primary = cohort.get("primary") if isinstance(cohort.get("primary"), dict) else {}
+        info = {
+            "name": str(cohort.get("name") or "").strip(),
+            "provider": str(primary.get("provider") or "").strip(),
+            "model": str(primary.get("model") or "").strip(),
+        }
+        for aid in ordered_citizen_ids[offset : offset + count]:
+            mapping[int(aid)] = info
+        offset += count
+    return mapping
+
+
 def _build_curated_presets() -> list[dict[str, Any]]:
     has_venice = bool(os.environ.get("VENICE_API_KEY"))
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))
+    has_openrouter = bool(os.environ.get("OPENROUTER_API_KEY"))
     return [
+        {
+            "id": "openrouter-free-multi",
+            "name": "OpenRouter 6-Model Free Civilization",
+            "summary": "Six $0 OpenRouter free models running concurrently across Foundersburg citizens with LLM-to-LLM conversations and messaging.",
+            "models": [
+                "nvidia/nemotron-3.5-super-vl:free",
+                "nvidia/nemotron-3.5-lightning:free",
+                "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                "recursive/flint-v1.1:free",
+                "liquid/lfm-3-1.7b:free",
+                "openrouter/free",
+            ],
+            "required_env": "OPENROUTER_API_KEY",
+            "env_configured": has_openrouter,
+            "cli_command": ".venv/bin/python run.py --config runs/openrouter-free-multi.yaml --ticks 30 --serve --approve-live-inference --host 127.0.0.1 --port 8092",
+        },
         {
             "id": "venice-multi-model",
             "name": "Venice 3-Way Model-IQ",
@@ -212,7 +273,7 @@ def _build_communications(
             ):
                 aid = int(m["agent_id"])
                 info = agent_info.get(aid, {})
-                turns_by_conv.setdefault(int(m["conv_id"]), []).append({
+                turn_entry = {
                     "id": int(m["id"]),
                     "agent_id": aid,
                     "name": str(info.get("name") or f"Citizen #{aid}"),
@@ -222,7 +283,12 @@ def _build_communications(
                     "excerpt": _trim_quote(m["text"], 170),
                     "tick": int(m["tick"]),
                     "seq": int(m["seq"] or 0),
-                })
+                }
+                if info.get("assigned_model"):
+                    turn_entry["model"] = str(info["assigned_model"])
+                if info.get("model_cohort"):
+                    turn_entry["cohort"] = str(info["model_cohort"])
+                turns_by_conv.setdefault(int(m["conv_id"]), []).append(turn_entry)
         for c in convs:
             cid = int(c["id"])
             raw_pids = load_json(c["participant_ids"], [])
@@ -231,15 +297,20 @@ def _build_communications(
                 for p in raw_pids
                 if isinstance(p, (int, float)) or str(p).isdigit()
             ]
-            participants = [
-                {
+            participants = []
+            for pid in pids:
+                pinfo = agent_info.get(pid, {})
+                p_entry = {
                     "id": pid,
-                    "name": str(agent_info.get(pid, {}).get("name") or f"Citizen #{pid}"),
-                    "tier": str(agent_info.get(pid, {}).get("model_tier") or "local"),
-                    "occupation": str(agent_info.get(pid, {}).get("occupation") or "citizen"),
+                    "name": str(pinfo.get("name") or f"Citizen #{pid}"),
+                    "tier": str(pinfo.get("model_tier") or "local"),
+                    "occupation": str(pinfo.get("occupation") or "citizen"),
                 }
-                for pid in pids
-            ]
+                if pinfo.get("assigned_model"):
+                    p_entry["model"] = str(pinfo["assigned_model"])
+                if pinfo.get("model_cohort"):
+                    p_entry["cohort"] = str(pinfo["model_cohort"])
+                participants.append(p_entry)
             turns = turns_by_conv.get(cid, [])
             if not turns:
                 continue
@@ -326,17 +397,37 @@ def _build_communications(
             sid = int(r["sender_agent_id"])
             recs = recipients_by_msg.get(mid, [])
             part_ids = [sid] + [rid for rid in recs if rid != sid][:3]
-            participants = [
-                {
+            participants = []
+            for pid in part_ids:
+                pinfo = agent_info.get(pid, {})
+                p_entry = {
                     "id": pid,
-                    "name": str(agent_info.get(pid, {}).get("name") or f"Citizen #{pid}"),
-                    "tier": str(agent_info.get(pid, {}).get("model_tier") or "local"),
-                    "occupation": str(agent_info.get(pid, {}).get("occupation") or "citizen"),
+                    "name": str(pinfo.get("name") or f"Citizen #{pid}"),
+                    "tier": str(pinfo.get("model_tier") or "local"),
+                    "occupation": str(pinfo.get("occupation") or "citizen"),
                 }
-                for pid in part_ids
-            ]
+                if pinfo.get("assigned_model"):
+                    p_entry["model"] = str(pinfo["assigned_model"])
+                if pinfo.get("model_cohort"):
+                    p_entry["cohort"] = str(pinfo["model_cohort"])
+                participants.append(p_entry)
             s_info = agent_info.get(sid, {})
             body = str(r["body_text"] or "")
+            dm_turn = {
+                "id": mid,
+                "agent_id": sid,
+                "name": str(s_info.get("name") or f"Citizen #{sid}"),
+                "tier": str(s_info.get("model_tier") or "local"),
+                "occupation": str(s_info.get("occupation") or "citizen"),
+                "text": body,
+                "excerpt": _trim_quote(body, 170),
+                "tick": int(r["created_tick"]),
+                "seq": 0,
+            }
+            if s_info.get("assigned_model"):
+                dm_turn["model"] = str(s_info["assigned_model"])
+            if s_info.get("model_cohort"):
+                dm_turn["cohort"] = str(s_info["model_cohort"])
             items.append({
                 "id": f"dm:{mid}",
                 "sort_id": mid,
@@ -346,17 +437,7 @@ def _build_communications(
                 "visibility": str(r["visibility"] or "participants"),
                 "access_basis": r.get("access_basis"),
                 "participants": participants,
-                "turns": [{
-                    "id": mid,
-                    "agent_id": sid,
-                    "name": str(s_info.get("name") or f"Citizen #{sid}"),
-                    "tier": str(s_info.get("model_tier") or "local"),
-                    "occupation": str(s_info.get("occupation") or "citizen"),
-                    "text": body,
-                    "excerpt": _trim_quote(body, 170),
-                    "tick": int(r["created_tick"]),
-                    "seq": 0,
-                }],
+                "turns": [dm_turn],
                 "excerpt": _trim_quote(body, 170),
             })
 

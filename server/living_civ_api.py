@@ -193,6 +193,18 @@ def _sanitize_hosted_overview(
             tier_row["median_net_worth_cents"] = None
         sanitized_leaderboard.append(tier_row)
     clean["model_iq_leaderboard"] = sanitized_leaderboard
+
+    sanitized_cohorts: list[dict[str, Any]] = []
+    for raw_cohort in clean.get("model_cohorts") or []:
+        if not isinstance(raw_cohort, dict):
+            continue
+        cohort_row = dict(raw_cohort)
+        if int(cohort_row.get("citizens_living") or 0) < 3:
+            cohort_row["avg_cash_cents"] = None
+            cohort_row["avg_net_worth_cents"] = None
+            cohort_row["median_net_worth_cents"] = None
+        sanitized_cohorts.append(cohort_row)
+    clean["model_cohorts"] = sanitized_cohorts
     return clean
 
 

@@ -92,6 +92,106 @@ def _apply_venice_llm_defaults(llm: dict[str, Any]) -> None:
         pricing.setdefault(model_id, dict(meta["pricing"]))
 
 
+OPENROUTER_FREE_MODEL_CATALOG: dict[str, dict[str, Any]] = {
+    "nvidia/nemotron-3.5-super-vl:free": {
+        "cohort": "nemotron-super-vl",
+        "provider_lane": "openrouter_nemotron_vl",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": True,
+        "disable_reasoning": True,
+    },
+    "nvidia/nemotron-3.5-lightning:free": {
+        "cohort": "nemotron-lightning",
+        "provider_lane": "openrouter_nemotron_lightning",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": False,
+        "disable_reasoning": True,
+    },
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
+        "cohort": "nemotron-nano-omni",
+        "provider_lane": "openrouter_nemotron_nano",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": False,
+        "disable_reasoning": True,
+    },
+    "recursive/flint-v1.1:free": {
+        "cohort": "flint-v1.1",
+        "provider_lane": "openrouter_flint",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": True,
+        "disable_reasoning": False,
+    },
+    "liquid/lfm-3-1.7b:free": {
+        "cohort": "lfm3-1.7b",
+        "provider_lane": "openrouter_lfm3",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": True,
+        "disable_reasoning": False,
+    },
+    "openrouter/free": {
+        "cohort": "openrouter-free-auto",
+        "provider_lane": "openrouter_free_auto",
+        "pricing": {"in": 0.0, "out": 0.0, "cache": 0.0},
+        "supports_response_format": True,
+        "disable_reasoning": False,
+    },
+}
+
+
+def _openrouter_provider_spec(
+    openrouter_url: str,
+    *,
+    send_response_format: bool = True,
+    disable_reasoning: bool = False,
+    concurrency: int = 4,
+    timeout_s: int | None = None,
+) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "stream": False,
+        "temperature": 0.2,
+    }
+    if disable_reasoning:
+        defaults["reasoning"] = {"enabled": False}
+    resolved_timeout = int(timeout_s) if timeout_s is not None else (45 if disable_reasoning else 35)
+    spec: dict[str, Any] = {
+        "kind": "openai_compat",
+        "base_url": openrouter_url,
+        "api_key_env": "OPENROUTER_API_KEY",
+        "prompt_cache_mode": "provider_automatic",
+        "concurrency": int(concurrency),
+        "timeout_s": resolved_timeout,
+        "healthcheck_path": "/models",
+        "extra_headers": {
+            "HTTP-Referer": "https://manyworld.local",
+            "X-OpenRouter-Title": "Manyworld Living Civilization",
+        },
+        "request_defaults": defaults,
+    }
+    if not send_response_format:
+        spec["send_response_format"] = False
+    if not disable_reasoning:
+        spec["preflight_max_tokens"] = 1500
+    return spec
+
+
+def _apply_openrouter_llm_defaults(llm: dict[str, Any]) -> None:
+    llm["concurrency"] = max(1, int(llm.get("concurrency", 12)))
+    llm["max_in_flight"] = max(1, int(llm.get("max_in_flight", llm["concurrency"])))
+    llm["logical_deadline_s"] = max(180, int(llm.get("logical_deadline_s", 180)))
+    llm["provider_retries"] = max(1, int(llm.get("provider_retries", 1)))
+    llm["institutional_role_purposes"] = True
+    llm["background_flash_purposes"] = []
+    llm.setdefault("decision_max_tokens", 3200)
+    llm.setdefault("conversation_max_tokens", 2000)
+    llm.setdefault("reporter_max_tokens", 2400)
+    llm.setdefault("newsroom_max_tokens", 2400)
+    llm.setdefault("persona_max_tokens", 2000)
+    llm.setdefault("memory_max_tokens", 2000)
+    pricing = llm.setdefault("pricing", {})
+    for model_id, meta in OPENROUTER_FREE_MODEL_CATALOG.items():
+        pricing.setdefault(model_id, dict(meta["pricing"]))
+
+
 def build_founding_town_config(
     config_path: str | Path = DEFAULT_FOUNDING_CONFIG,
     *,
@@ -102,8 +202,10 @@ def build_founding_town_config(
     flash_model: str = "deepseek-chat",
     premium_model: str = "gpt-4o",
     venice_model: str = "deepseek-v4-1-flash-uncensored",
+    openrouter_model: str = "nvidia/nemotron-3.5-super-vl:free",
     ollama_url: str = "http://127.0.0.1:11434/v1",
     venice_url: str = "https://api.venice.ai/api/v1",
+    openrouter_url: str = "https://openrouter.ai/api/v1",
     seed: int | None = None,
     port: int | None = None,
 ) -> dict[str, Any]:
@@ -251,6 +353,96 @@ def build_founding_town_config(
             "premium": premium_route,
         }
         llm["routes"] = {}
+    elif models == "openrouter":
+        _apply_openrouter_llm_defaults(llm)
+        meta = OPENROUTER_FREE_MODEL_CATALOG.get(openrouter_model, {})
+        existing_providers = llm.get("providers") if isinstance(llm.get("providers"), dict) else {}
+        prev_conc = (
+            int(existing_providers["openrouter"]["concurrency"])
+            if isinstance(existing_providers.get("openrouter"), dict)
+            and existing_providers["openrouter"].get("concurrency") is not None
+            else 6
+        )
+        llm["providers"] = {
+            "openrouter": _openrouter_provider_spec(
+                openrouter_url,
+                send_response_format=bool(meta.get("supports_response_format", True)),
+                disable_reasoning=bool(meta.get("disable_reasoning", False)),
+                concurrency=prev_conc,
+            )
+        }
+        route = {"provider": "openrouter", "model": openrouter_model}
+        llm["default_route"] = dict(route)
+        llm["tier_routes"] = {
+            "local": dict(route),
+            "flash": dict(route),
+            "premium": dict(route),
+        }
+        llm["citizen_model_cohorts"] = []
+        llm["routes"] = {}
+        comms = cfg.setdefault("communications", {})
+        comms["autonomous_scripted_enabled"] = False
+    elif models == "openrouter-free":
+        _apply_openrouter_llm_defaults(llm)
+        existing_providers = llm.get("providers") if isinstance(llm.get("providers"), dict) else {}
+        providers: dict[str, Any] = {}
+        for _model_id, meta in OPENROUTER_FREE_MODEL_CATALOG.items():
+            lane = str(meta["provider_lane"])
+            prev = existing_providers.get(lane)
+            default_lane_conc = 4 if bool(meta["disable_reasoning"]) else 2
+            lane_conc = (
+                int(prev["concurrency"])
+                if isinstance(prev, dict) and prev.get("concurrency") is not None
+                else default_lane_conc
+            )
+            providers[lane] = _openrouter_provider_spec(
+                openrouter_url,
+                send_response_format=bool(meta["supports_response_format"]),
+                disable_reasoning=bool(meta["disable_reasoning"]),
+                concurrency=lane_conc,
+            )
+        llm["providers"] = providers
+
+        catalog_items = list(OPENROUTER_FREE_MODEL_CATALOG.items())
+        total_citizens = max(len(catalog_items), int((cfg.get("population") or {}).get("size", 75)))
+        base_count, remainder = divmod(total_citizens, len(catalog_items))
+        primary_backup = {
+            "provider": "openrouter_nemotron_vl",
+            "model": "nvidia/nemotron-3.5-super-vl:free",
+        }
+        alt_backup = {
+            "provider": "openrouter_nemotron_lightning",
+            "model": "nvidia/nemotron-3.5-lightning:free",
+        }
+        cohorts: list[dict[str, Any]] = []
+        for idx, (model_id, meta) in enumerate(catalog_items):
+            lane = str(meta["provider_lane"])
+            primary_route = {"provider": lane, "model": model_id}
+            fallback_route = dict(alt_backup if lane == primary_backup["provider"] else primary_backup)
+            cohorts.append({
+                "name": str(meta["cohort"]),
+                "count": base_count + (1 if idx < remainder else 0),
+                "primary": primary_route,
+                "fallback": fallback_route,
+            })
+
+        llm["default_route"] = dict(primary_backup)
+        llm["tier_routes"] = {
+            "local": {"primary": dict(alt_backup), "fallback": dict(primary_backup)},
+            "flash": {"primary": dict(primary_backup), "fallback": dict(alt_backup)},
+            "premium": {
+                "primary": {"provider": "openrouter_flint", "model": "recursive/flint-v1.1:free"},
+                "fallback": dict(primary_backup),
+            },
+        }
+        llm["citizen_model_cohorts"] = cohorts
+        llm["routes"] = {}
+        budget_cfg = cfg.setdefault("budget", {})
+        budget_cfg["conversation_pairs"] = max(6, int(budget_cfg.get("conversation_pairs", 6)))
+        conv_cfg = cfg.setdefault("conversations", {})
+        conv_cfg["turns"] = max(3, int(conv_cfg.get("turns", 3)))
+        comms = cfg.setdefault("communications", {})
+        comms["autonomous_scripted_enabled"] = False
     elif models == "mixed":
         llm["providers"] = {
             "ollama": {
@@ -294,7 +486,7 @@ def build_founding_town_config(
     return cfg
 
 
-def summarize_world_state(store, economy) -> dict[str, Any]:
+def summarize_world_state(store, economy, *, gateway=None) -> dict[str, Any]:
     """Build a concise civilization + model-tier snapshot from a run store."""
     ok, recon = economy.ledger.reconcile()
     regions = economy.regions.region_state() if economy.regions.enabled else []
@@ -307,6 +499,33 @@ def summarize_world_state(store, economy) -> dict[str, Any]:
         "WHERE a.alive=1 AND a.kind='citizen' "
         "GROUP BY COALESCE(cs.tier, 'local') ORDER BY tier"
     )
+    model_cohorts: list[dict[str, Any]] = []
+    if gateway is not None and hasattr(gateway, "citizen_model_assignment_status"):
+        cohort_rows = gateway.citizen_model_assignment_status()
+        if cohort_rows:
+            cash_by_agent = {
+                int(r["id"]): int(r["balance_cents"] or 0)
+                for r in store.query(
+                    "SELECT a.id, COALESCE(ac.balance_cents, 0) AS balance_cents "
+                    "FROM agents a LEFT JOIN accounts ac ON ac.id=a.checking_account_id "
+                    "WHERE a.alive=1 AND a.kind='citizen'"
+                )
+            }
+            for crow in cohort_rows:
+                living_ids = [aid for aid in crow["agent_ids"] if aid in cash_by_agent]
+                avg_cash = (
+                    int(round(sum(cash_by_agent[aid] for aid in living_ids) / len(living_ids)))
+                    if living_ids
+                    else 0
+                )
+                model_cohorts.append({
+                    "name": str(crow["name"]),
+                    "provider": str(crow["provider"]),
+                    "model": str(crow["model"]),
+                    "citizens": len(living_ids),
+                    "configured_count": int(crow["configured_count"]),
+                    "avg_cash_cents": avg_cash,
+                })
     return {
         "tick": int(store.tick),
         "living_citizens": int(
@@ -342,6 +561,7 @@ def summarize_world_state(store, economy) -> dict[str, Any]:
             }
             for r in tier_rows
         ],
+        "model_cohorts": model_cohorts,
     }
 
 
@@ -353,6 +573,9 @@ def cmd_up(args: argparse.Namespace) -> int:
 
     ollama_url = args.ollama_url or os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")
     venice_url = args.venice_url or os.environ.get("VENICE_BASE_URL", "https://api.venice.ai/api/v1")
+    openrouter_url = args.openrouter_url or os.environ.get(
+        "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
+    )
 
     cfg = build_founding_town_config(
         args.config,
@@ -363,8 +586,10 @@ def cmd_up(args: argparse.Namespace) -> int:
         flash_model=args.flash_model,
         premium_model=args.premium_model,
         venice_model=args.venice_model,
+        openrouter_model=args.openrouter_model,
         ollama_url=ollama_url,
         venice_url=venice_url,
+        openrouter_url=openrouter_url,
         seed=args.seed,
         port=args.port,
     )
@@ -388,7 +613,7 @@ def cmd_up(args: argparse.Namespace) -> int:
             ticks = max(0, int(args.ticks if args.ticks is not None else 10))
             if ticks > 0:
                 asyncio.run(world.run(max_ticks=ticks))
-            summary = summarize_world_state(store, world.economy)
+            summary = summarize_world_state(store, world.economy, gateway=world.gateway)
             summary["run_id"] = run_id
             summary["models_preset"] = args.models
             summary["model_mode"] = args.model_mode
@@ -401,11 +626,18 @@ def cmd_up(args: argparse.Namespace) -> int:
                     f"cities={summary['cities']} ({', '.join(summary['city_names'])}) "
                     f"ledger_ok={summary['ledger_reconciled']}"
                 )
-                for row in summary["model_tiers"]:
-                    print(
-                        f"  tier={row['tier']:8s} citizens={row['citizens']:3d} "
-                        f"avg_cash=${row['avg_cash_cents'] / 100:,.2f}"
-                    )
+                if summary.get("model_cohorts"):
+                    for row in summary["model_cohorts"]:
+                        print(
+                            f"  cohort={row['name']:20s} model={row['model']:50s} "
+                            f"citizens={row['citizens']:3d} avg_cash=${row['avg_cash_cents'] / 100:,.2f}"
+                        )
+                else:
+                    for row in summary["model_tiers"]:
+                        print(
+                            f"  tier={row['tier']:8s} citizens={row['citizens']:3d} "
+                            f"avg_cash=${row['avg_cash_cents'] / 100:,.2f}"
+                        )
             return 0 if summary["ledger_reconciled"] else 1
         finally:
             world.close()
@@ -541,9 +773,9 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
     p_up.add_argument("--citizens", type=int, default=None, help="Founding citizen count (e.g. 60-90)")
     p_up.add_argument(
         "--models",
-        choices=("scripted", "local", "venice", "venice-multi", "mixed"),
+        choices=("scripted", "local", "venice", "venice-multi", "openrouter", "openrouter-free", "mixed"),
         default="scripted",
-        help="Cognition backend: scripted (free default), local (Ollama), venice (single Venice model), venice-multi (Qwen+MiniMax+DeepSeek on Venice), or mixed (Ollama+DeepSeek+OpenAI)",
+        help="Cognition backend: scripted (free default), local (Ollama), venice (single Venice model), venice-multi (Qwen+MiniMax+DeepSeek on Venice), openrouter (single OpenRouter model), openrouter-free (6 free OpenRouter models), or mixed (Ollama+DeepSeek+OpenAI)",
     )
     p_up.add_argument(
         "--model-mode",
@@ -559,8 +791,14 @@ def register_civilization_commands(subparsers: argparse._SubParsersAction) -> No
         default="deepseek-v4-1-flash-uncensored",
         help="Venice AI model name (used when --models venice)",
     )
+    p_up.add_argument(
+        "--openrouter-model",
+        default="nvidia/nemotron-3.5-super-vl:free",
+        help="OpenRouter model slug (used when --models openrouter)",
+    )
     p_up.add_argument("--ollama-url", default=None, help="Ollama OpenAI-compatible base URL (defaults to OLLAMA_BASE_URL or http://127.0.0.1:11434/v1)")
     p_up.add_argument("--venice-url", default=None, help="Venice AI OpenAI-compatible base URL (defaults to VENICE_BASE_URL or https://api.venice.ai/api/v1)")
+    p_up.add_argument("--openrouter-url", default=None, help="OpenRouter OpenAI-compatible base URL (defaults to OPENROUTER_BASE_URL or https://openrouter.ai/api/v1)")
     p_up.add_argument("--seed", type=int, default=None, help="Deterministic RNG seed override")
     p_up.add_argument("--run-id", default=None, help="Optional run ID for a fresh world")
     p_up.add_argument("--resume", default=None, help="Resume an existing run ID")

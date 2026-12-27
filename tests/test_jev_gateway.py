@@ -67,21 +67,29 @@ def test_openrouter_rejects_other_models_but_keeps_recorded_replay_and_direct_pr
     from llm.readiness import openrouter_route_error
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "private-fixture-value")
-    config = {"llm": {"providers": {"old_router": {
-        "kind": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
+    config = {"engine_semantics_version": 16, "llm": {"providers": {"jev_router": {
+        "kind": "openrouter_decisions", "endpoint": "https://openrouter.ai/api/alpha/decisions",
         "api_key_env": "OPENROUTER_API_KEY"}},
-        "default_route": {"provider": "old_router", "model": "openai/gpt-4.1-mini"}}}
-    with pytest.raises(ProviderConfigurationError, match="restricted to Jev"):
+        "decision_policy": {
+            "version": "bounded-economic-choice-v1",
+            "primary": {"provider": "jev_router", "model": "openai/gpt-4.1-mini"},
+        }}}
+    with pytest.raises(ProviderConfigurationError, match="typesafe/jev-1.13"):
         Gateway(store, config)
-    config["replay"] = True
-    config["replay_source_path"] = store.path
-    gateway = Gateway(store, config)
+    chat_replay = {"replay": True, "replay_source_path": store.path, "llm": {
+        "providers": {"openrouter_chat": {
+            "kind": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
+            "api_key_env": "OPENROUTER_API_KEY"}},
+        "default_route": {"provider": "openrouter_chat", "model": "openai/gpt-4.1-mini"}}}
+    gateway = Gateway(store, chat_replay)
     try:
-        with pytest.raises(ProviderConfigurationError, match="restricted to Jev"):
-            asyncio.run(gateway._dispatch_completion("old_router", gateway.adapters["old_router"],
-                        "openai/gpt-4.1-mini", []))
+        with pytest.raises(ProviderConfigurationError, match="openrouter_decisions"):
+            asyncio.run(gateway._dispatch_completion("openrouter_chat", gateway.adapters["openrouter_chat"],
+                        "typesafe/jev-1.13", []))
     finally:
         gateway.close()
+    assert openrouter_route_error({"kind": "openai_compat", "base_url": "https://openrouter.ai/api/v1",
+                                   "api_key_env": "OPENROUTER_API_KEY"}, "openai/gpt-4.1-mini") is None
     assert openrouter_route_error({"kind": "openai_compat", "base_url": "https://api.deepseek.com"},
                                   "deepseek-flash") is None
     assert openrouter_route_error({"kind": "openai_compat", "base_url": "https://api.minimax.io/v1"},

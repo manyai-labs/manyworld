@@ -14,6 +14,7 @@ from server.living_civ_helpers import (
     _build_communications,
     _build_curated_presets,
     _cached_reconcile,
+    _citizen_cohort_map,
     _friendly_place_title,
     _has_table,
     _latest_firm_prices,
@@ -21,6 +22,7 @@ from server.living_civ_helpers import (
     _parcel_ring,
     _resolve_comm_principal,
     _resolve_tier_model,
+    _resolve_tier_route_model,
     _share_values_by_agent,
     _tier_display_label,
 )
@@ -376,20 +378,33 @@ def _build_citizens_and_leaderboard(
         "employer_id, model_tier, arrived_tick, died_tick "
         "FROM agents WHERE kind='citizen' ORDER BY id"
     )
+    cohort_by_agent = _citizen_cohort_map(
+        world_cfg, [int(r["id"]) for r in all_citizens_rows]
+    )
     agent_info_map: dict[int, dict[str, Any]] = {}
     for row in all_citizens_rows:
         aid = int(row["id"])
+        tier = plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"])
+        cohort_meta = cohort_by_agent.get(aid)
         agent_info_map[aid] = {
             "name": str(row["name"]),
             "occupation": str(row["occupation"] or "citizen"),
-            "model_tier": plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"]),
+            "model_tier": tier,
+            "assigned_model": (
+                cohort_meta["model"]
+                if cohort_meta and cohort_meta.get("model")
+                else _resolve_tier_route_model(world_cfg, tier)
+            ),
+            "model_cohort": cohort_meta["name"] if cohort_meta else None,
         }
     for row in store.query("SELECT id, name, occupation, model_tier FROM agents WHERE kind<>'citizen'"):
         aid = int(row["id"])
+        inst_tier = plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"])
         agent_info_map[aid] = {
             "name": str(row["name"]),
             "occupation": str(row["occupation"] or "staff"),
-            "model_tier": plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"]),
+            "model_tier": inst_tier,
+            "assigned_model": _resolve_tier_route_model(world_cfg, inst_tier),
         }
 
     active_conversations = _build_communications(
@@ -425,6 +440,7 @@ def _build_citizens_and_leaderboard(
 
     citizens: list[dict[str, Any]] = []
     tier_buckets: dict[str, list[dict[str, Any]]] = {"local": [], "flash": [], "premium": []}
+    cohort_buckets: dict[str, list[dict[str, Any]]] = {}
     place_occupants: dict[int, list[int]] = {}
 
     for row in all_citizens_rows:
@@ -478,6 +494,12 @@ def _build_citizens_and_leaderboard(
         if bool(row["alive"]) and current_pid is not None:
             place_occupants.setdefault(current_pid, []).append(aid)
 
+        cohort_meta = cohort_by_agent.get(aid)
+        assigned_model = (
+            cohort_meta["model"]
+            if cohort_meta and cohort_meta.get("model")
+            else _resolve_tier_route_model(world_cfg, tier)
+        )
         entry = {
             "id": aid,
             "name": str(row["name"]),
@@ -491,6 +513,8 @@ def _build_citizens_and_leaderboard(
             "region_id": rid,
             "city_name": region_names.get(rid, f"City #{rid}"),
             "model_tier": tier,
+            "assigned_model": assigned_model,
+            "model_cohort": cohort_meta["name"] if cohort_meta else None,
             "cash_cents": cash_cents,
             "savings_cents": sav_cents,
             "stock_value_cents": stock_cents,
@@ -514,6 +538,8 @@ def _build_citizens_and_leaderboard(
             "last_quote": last_quote_by_agent.get(aid),
         }
         tier_buckets[tier].append(entry)
+        if cohort_meta and cohort_meta.get("name"):
+            cohort_buckets.setdefault(cohort_meta["name"], []).append(entry)
         if entry["alive"] or include_deceased:
             citizens.append(entry)
 
@@ -556,7 +582,42 @@ def _build_citizens_and_leaderboard(
             "legislator_seats": sum(1 for c in living if c["is_legislator"]),
         })
 
-    return citizens, active_conversations, leaderboard
+    model_cohorts: list[dict[str, Any]] = []
+    for raw_cohort in ((world_cfg.get("llm") or {}).get("citizen_model_cohorts") or []):
+        if not isinstance(raw_cohort, dict):
+            continue
+        cname = str(raw_cohort.get("name") or "").strip()
+        if not cname:
+            continue
+        primary = raw_cohort.get("primary") if isinstance(raw_cohort.get("primary"), dict) else {}
+        group = cohort_buckets.get(cname, [])
+        living = [c for c in group if c["alive"]]
+        n_total = len(group)
+        n_living = len(living)
+        nw_list = [c["net_worth_cents"] for c in living]
+        cash_list = [c["cash_cents"] for c in living]
+        total_cases = sum(c["court_cases"] for c in group)
+        total_wins = sum(c["court_wins"] for c in group)
+        model_cohorts.append({
+            "name": cname,
+            "provider": str(primary.get("provider") or ""),
+            "model": str(primary.get("model") or ""),
+            "configured_count": int(raw_cohort.get("count") or 0),
+            "citizens_total": n_total,
+            "citizens_living": n_living,
+            "survival_rate": round(n_living / n_total, 4) if n_total else 0.0,
+            "avg_cash_cents": int(round(sum(cash_list) / n_living)) if n_living else 0,
+            "avg_net_worth_cents": int(round(sum(nw_list) / n_living)) if n_living else 0,
+            "median_net_worth_cents": int(round(statistics.median(nw_list))) if nw_list else 0,
+            "firms_founded": sum(c["firms_founded"] for c in group),
+            "degrees_earned": sum(len(c["degrees"]) for c in group),
+            "court_wins": total_wins,
+            "court_cases": total_cases,
+            "court_win_rate": round(total_wins / total_cases, 4) if total_cases else 0.0,
+            "legislator_seats": sum(1 for c in living if c["is_legislator"]),
+        })
+
+    return citizens, active_conversations, leaderboard, model_cohorts
 
 
 def build_civilization_overview(
@@ -601,7 +662,7 @@ def build_civilization_overview(
     comm_principal, comm_audit = _resolve_comm_principal(
         world, principal=principal, truth_audit=truth_audit
     )
-    citizens, active_conversations, leaderboard = _build_citizens_and_leaderboard(
+    citizens, active_conversations, leaderboard, model_cohorts = _build_citizens_and_leaderboard(
         world,
         tick=tick,
         world_cfg=world_cfg,
@@ -706,6 +767,7 @@ def build_civilization_overview(
         "citizens": citizens,
         "active_conversations": active_conversations,
         "model_iq_leaderboard": leaderboard,
+        "model_cohorts": model_cohorts,
         "stock_market": stock_market,
         "universities": universities,
     }

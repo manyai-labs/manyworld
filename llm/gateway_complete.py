@@ -333,40 +333,60 @@ class _GatewayCompleteMixin:
                     if isinstance(exc, _RoutePlanExhausted):
                         attempt_ids.extend(exc.attempt_ids)
                         exc = exc.error
-                    persist_initial_completion(type(exc).__name__)
-                    latency_ms = int((self._datetime_cls().now(timezone.utc) - started).total_seconds() * 1000)
-                    failure = finalize_provider_failure(
-                        self.store, self.run_id, req,
-                        provider=provider, model=model,
-                        message=f"repair {type(exc).__name__}: {exc}",
-                        latency_ms=latency_ms, attempts=attempts + self.provider_retries + 1,
-                        log_event_name="llm.repair.failed", error_type=type(exc).__name__,
+                    if plan.tiered and selected_target.route_index == 0 and len(plan.targets) > 1:
+                        result = AdapterResult(
+                            text=initial_result.text,
+                            in_tokens=initial_result.in_tokens,
+                            out_tokens=initial_result.out_tokens,
+                            cached_in_tokens=initial_result.cached_in_tokens,
+                            raw={
+                                "provider_calls": 1,
+                                "initial": initial_result.raw,
+                                "repair_failed": type(exc).__name__[:120],
+                            },
+                        )
+                        operational_log(
+                            logger, logging.WARNING, "llm.repair.fallback_next",
+                            run_id=self.run_id, provider=provider, model=model,
+                            role=req.role, purpose=req.purpose, agent_id=req.agent_id,
+                            tick=req.tick, error_type=type(exc).__name__,
+                        )
+                    else:
+                        persist_initial_completion(type(exc).__name__)
+                        latency_ms = int((self._datetime_cls().now(timezone.utc) - started).total_seconds() * 1000)
+                        failure = finalize_provider_failure(
+                            self.store, self.run_id, req,
+                            provider=provider, model=model,
+                            message=f"repair {type(exc).__name__}: {exc}",
+                            latency_ms=latency_ms, attempts=attempts + self.provider_retries + 1,
+                            log_event_name="llm.repair.failed", error_type=type(exc).__name__,
+                        )
+                        raise failure from None
+                else:
+                    result = AdapterResult(
+                        text=repaired_result.text,
+                        in_tokens=initial_result.in_tokens + repaired_result.in_tokens,
+                        out_tokens=initial_result.out_tokens + repaired_result.out_tokens,
+                        cached_in_tokens=(initial_result.cached_in_tokens
+                                          + repaired_result.cached_in_tokens),
+                        raw={"provider_calls": 2, "repair": {
+                            "initial": initial_result.raw, "final": repaired_result.raw}},
                     )
-                    raise failure from None
-                result = AdapterResult(
-                    text=repaired_result.text,
-                    in_tokens=initial_result.in_tokens + repaired_result.in_tokens,
-                    out_tokens=initial_result.out_tokens + repaired_result.out_tokens,
-                    cached_in_tokens=(initial_result.cached_in_tokens
-                                      + repaired_result.cached_in_tokens),
-                    raw={"provider_calls": 2, "repair": {
-                        "initial": initial_result.raw, "final": repaired_result.raw}},
-                )
-                parsed, ok = self._parse(result.text)
-                if ok and schema_hint:
-                    ok = self._matches_schema(parsed, schema_hint)
-                validation_error = (
-                    self._parsed_validation_error(parsed, parsed_validator)
-                    if ok else None)
-                if validation_error is not None:
-                    ok = False
-                if not ok and attempt_ids:
-                    self._mark_attempt_invalid(
-                        attempt_ids[-1], validation_error or "invalid JSON contract")
-                operational_log(logger, logging.INFO, "llm.repair.completed",
-                                run_id=self.run_id, provider=provider, model=model,
-                                role=req.role, purpose=req.purpose, agent_id=req.agent_id,
-                                tick=req.tick, valid=ok)
+                    parsed, ok = self._parse(result.text)
+                    if ok and schema_hint:
+                        ok = self._matches_schema(parsed, schema_hint)
+                    validation_error = (
+                        self._parsed_validation_error(parsed, parsed_validator)
+                        if ok else None)
+                    if validation_error is not None:
+                        ok = False
+                    if not ok and attempt_ids:
+                        self._mark_attempt_invalid(
+                            attempt_ids[-1], validation_error or "invalid JSON contract")
+                    operational_log(logger, logging.INFO, "llm.repair.completed",
+                                    run_id=self.run_id, provider=provider, model=model,
+                                    role=req.role, purpose=req.purpose, agent_id=req.agent_id,
+                                    tick=req.tick, valid=ok)
             if (not ok and plan.tiered and selected_target.route_index == 0
                     and len(plan.targets) > 1):
                 failed_result = result
