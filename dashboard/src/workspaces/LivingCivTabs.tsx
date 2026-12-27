@@ -2,8 +2,10 @@ import type { MutableRefObject } from "react";
 import type { CivCitizen, CivConversation } from "../components/CivilizationMap";
 import type { UsePaginationResult } from "../hooks/usePagination";
 import {
+  cohortColorDot,
   fmtUsd,
   normalizeTickCopy,
+  shortModelName,
   tierColorDot,
   type OverviewResponse,
   type PulseResponse,
@@ -64,13 +66,19 @@ export function LivingCivTabs({
   routedModels: Record<string, string>;
   citizenQuery: string;
   setCitizenQuery: (v: string) => void;
-  tierFilter: "all" | "local" | "flash" | "premium";
-  setTierFilter: (v: "all" | "local" | "flash" | "premium") => void;
+  tierFilter: string;
+  setTierFilter: (v: string) => void;
   activityFilter: string;
   setActivityFilter: (v: string) => void;
   citizensPagination: UsePaginationResult<CivCitizen>;
   onLocateCitizen: (agentId: number) => void;
 }) {
+  const cohortColorByName = new Map(
+    (data?.model_cohorts || []).map((c, i) => [c.name, cohortColorDot(i)] as const),
+  );
+  const dotFor = (tier: string, cohort?: string | null) =>
+    (cohort && cohortColorByName.get(cohort)) || tierColorDot(tier);
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   return (
     <div
       id={`lc-panel-${activeTab}`}
@@ -151,33 +159,36 @@ export function LivingCivTabs({
                     </div>
 
                     <div className="lc-comm-participants">
-                      {conv.participants.map((p) => (
-                        <button
-                          key={`${conv.id}-${p.id}`}
-                          type="button"
-                          className="lc-chip-btn"
-                          aria-label={`${p.name} (${p.tier} tier) — open biography`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectCitizen(p.id);
-                          }}
-                        >
-                          <span
-                            className="lc-swatch lc-swatch--circle"
-                            style={{ background: tierColorDot(p.tier) }}
-                            aria-hidden="true"
-                          />
-                          {p.name}
-                        </button>
-                      ))}
+                      {conv.participants.map((p) => {
+                        const tag = p.cohort || shortModelName(p.model);
+                        return (
+                          <button
+                            key={`${conv.id}-${p.id}`}
+                            type="button"
+                            className="lc-chip-btn"
+                            title={p.model || p.tier}
+                            aria-label={`${p.name} (${p.model || p.tier}) — open biography`}
+                            onClick={(e) => { e.stopPropagation(); onSelectCitizen(p.id); }}
+                          >
+                            <span className="lc-swatch lc-swatch--circle" style={{ background: dotFor(p.tier, p.cohort) }} aria-hidden="true" />
+                            {p.name}
+                            {tag && <span style={{ opacity: 0.72, fontSize: "10px", marginLeft: 4 }}>· {tag}</span>}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div className="lc-comm-turns">
-                      {conv.turns.map((t) => (
-                        <div key={t.id} className="lc-comm-turn">
-                          <strong>{t.name}:</strong> “{t.text}”
-                        </div>
-                      ))}
+                      {conv.turns.map((t) => {
+                        const tag = t.cohort || shortModelName(t.model);
+                        return (
+                          <div key={t.id} className="lc-comm-turn">
+                            <strong>{t.name}</strong>
+                            {tag && <span style={{ opacity: 0.72, fontSize: "10px", marginLeft: 4 }} title={t.model}>[{tag}]</span>}
+                            <strong>:</strong> “{t.text}”
+                          </div>
+                        );
+                      })}
                     </div>
 
                     <div className="lc-card-meta" style={{ justifyContent: "flex-end", alignItems: "center" }}>
@@ -379,7 +390,7 @@ export function LivingCivTabs({
               <div>
                 <h3 className="lc-section-title">
                   <span>City Hall &amp; Laws</span>
-                  <span>{pulseData?.bills.length ?? 0} bills</span>
+                  <span>{plural(pulseData?.bills.length ?? 0, "bill")}</span>
                 </h3>
                 {pulseData?.bills.slice(0, 6).map((b) => (
                   <div key={b.id} className="lc-card" style={{ marginBottom: 6 }}>
@@ -431,74 +442,41 @@ export function LivingCivTabs({
           <div>
             <h3 className="lc-section-title">
               <span>Model-IQ Cohort Comparison</span>
+              {(data?.model_cohorts?.length || 0) > 0 && <span>{data!.model_cohorts!.length} models</span>}
             </h3>
             <div className="lc-iq-grid">
-              {(data?.model_iq_leaderboard || []).map((row) => {
-                const wealthPct =
-                  row.avg_net_worth_cents != null
-                    ? Math.round((row.avg_net_worth_cents / maxCohortWealth) * 100)
-                    : 0;
-                const degPct = Math.round((row.degrees_earned / maxCohortDegrees) * 100);
-                const barCol = tierColorDot(row.tier);
+              {((data?.model_cohorts?.length || 0) > 0
+                ? data!.model_cohorts!.map((c, i) => ({
+                    key: c.name, label: c.name, sub: c.model, col: cohortColorDot(i),
+                    living: c.citizens_living, nw: c.avg_net_worth_cents, deg: c.degrees_earned, firms: c.firms_founded,
+                  }))
+                : (data?.model_iq_leaderboard || []).map((r) => ({
+                    key: r.tier, label: tierDisplayName(r.tier, r.label), sub: "", col: tierColorDot(r.tier),
+                    living: r.citizens_living, nw: r.avg_net_worth_cents, deg: r.degrees_earned, firms: r.firms_founded,
+                  }))
+              ).map((row) => {
+                const wealthPct = row.nw != null ? Math.round((row.nw / maxCohortWealth) * 100) : 0;
+                const degPct = Math.round((row.deg / maxCohortDegrees) * 100);
                 return (
-                  <div key={row.tier} className="lc-card lc-iq-card">
+                  <div key={row.key} className="lc-card lc-iq-card">
                     <div className="lc-card-head">
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 6,
-                          fontWeight: 700,
-                          color: "var(--ae-text-hi)",
-                        }}
-                      >
-                        <span
-                          className="lc-swatch lc-swatch--circle"
-                          style={{ background: barCol }}
-                          aria-hidden="true"
-                        />
-                        {tierDisplayName(row.tier, row.label)}
+                      <span title={row.sub || row.label} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 700, color: "var(--ae-text-hi)" }}>
+                        <span className="lc-swatch lc-swatch--circle" style={{ background: row.col }} aria-hidden="true" />
+                        {row.label}
                       </span>
-                      <span className="lc-pill">{row.citizens_living} citizens</span>
+                      <span className="lc-pill">{plural(row.living, "citizen")}</span>
                     </div>
+                    {row.sub && <div style={{ fontSize: "11px", color: "var(--ae-text-3)", marginBottom: 4, wordBreak: "break-all" }}>{row.sub}</div>}
                     <div className="lc-bar-row">
-                      <div className="lc-bar-meta">
-                        <span>Avg Net Worth</span>
-                        <strong className="lc-num">{fmtUsd(row.avg_net_worth_cents)}</strong>
-                      </div>
-                      <div
-                        className="lc-meter"
-                        role="progressbar"
-                        aria-label={`${tierDisplayName(row.tier)} average net worth`}
-                        aria-valuenow={wealthPct}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                      >
-                        <div
-                          className="lc-meter-fill"
-                          style={{ width: `${Math.max(4, wealthPct)}%`, background: barCol }}
-                        />
+                      <div className="lc-bar-meta"><span>Avg Net Worth</span><strong className="lc-num">{fmtUsd(row.nw)}</strong></div>
+                      <div className="lc-meter" role="progressbar" aria-label={`${row.label} average net worth`} aria-valuenow={wealthPct} aria-valuemin={0} aria-valuemax={100}>
+                        <div className="lc-meter-fill" style={{ width: `${Math.max(4, wealthPct)}%`, background: row.col }} />
                       </div>
                     </div>
                     <div className="lc-bar-row">
-                      <div className="lc-bar-meta">
-                        <span>Degrees Earned</span>
-                        <strong className="lc-num">
-                          {row.degrees_earned} · {row.firms_founded} firms
-                        </strong>
-                      </div>
-                      <div
-                        className="lc-meter"
-                        role="progressbar"
-                        aria-label={`${tierDisplayName(row.tier)} degrees earned`}
-                        aria-valuenow={degPct}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                      >
-                        <div
-                          className="lc-meter-fill"
-                          style={{ width: `${Math.max(4, degPct)}%`, background: barCol }}
-                        />
+                      <div className="lc-bar-meta"><span>Degrees Earned</span><strong className="lc-num">{row.deg} · {plural(row.firms, "firm")}</strong></div>
+                      <div className="lc-meter" role="progressbar" aria-label={`${row.label} degrees earned`} aria-valuenow={degPct} aria-valuemin={0} aria-valuemax={100}>
+                        <div className="lc-meter-fill" style={{ width: `${Math.max(4, degPct)}%`, background: row.col }} />
                       </div>
                     </div>
                   </div>
@@ -549,7 +527,7 @@ export function LivingCivTabs({
             <div>
               <h3 className="lc-section-title">
                 <span>Universities</span>
-                <span>{data!.universities.length} programs</span>
+                <span>{plural(data!.universities.length, "program")}</span>
               </h3>
               <div className="lc-table-wrap" tabIndex={0} role="region" aria-label="Universities table">
                 <table className="lc-table">
@@ -597,16 +575,16 @@ export function LivingCivTabs({
               value={citizenQuery}
               onChange={(e) => setCitizenQuery(e.target.value)}
             />
-            <select
-              className="lc-select"
-              aria-label="Filter by AI model"
-              value={tierFilter}
-              onChange={(e) => setTierFilter(e.target.value as "all" | "local" | "flash" | "premium")}
-            >
+            <select className="lc-select" aria-label="Filter by AI model" value={tierFilter} onChange={(e) => setTierFilter(e.target.value)}>
               <option value="all">All Models</option>
-              <option value="local">{tierDisplayName("local")}</option>
-              <option value="flash">{tierDisplayName("flash")}</option>
-              <option value="premium">{tierDisplayName("premium")}</option>
+              {(data?.model_cohorts?.length || 0) > 0
+                ? data!.model_cohorts!.map((c) => <option key={c.name} value={`cohort:${c.name}`}>{c.name} ({shortModelName(c.model)})</option>)
+                : <>
+                    <option value="local">{tierDisplayName("local")}</option>
+                    <option value="flash">{tierDisplayName("flash")}</option>
+                    <option value="premium">{tierDisplayName("premium")}</option>
+                  </>
+              }
             </select>
             <select
               className="lc-select"
@@ -649,13 +627,13 @@ export function LivingCivTabs({
                       >
                         <span
                           className="lc-swatch lc-swatch--circle"
-                          style={{ background: tierColorDot(cit.model_tier) }}
+                          style={{ background: dotFor(cit.model_tier, cit.model_cohort) }}
                           aria-hidden="true"
                         />
                         {cit.name}
                       </button>
-                      <div style={{ fontSize: "11px", color: "var(--ae-text-3)" }}>
-                        {cit.occupation} · {routedModels[cit.model_tier] || cit.model_tier}
+                      <div style={{ fontSize: "11px", color: "var(--ae-text-3)" }} title={cit.assigned_model || undefined}>
+                        {cit.occupation} · {cit.assigned_model || routedModels[cit.model_tier] || cit.model_tier}
                       </div>
                     </td>
                     <td>

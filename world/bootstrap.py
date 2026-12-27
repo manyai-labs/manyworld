@@ -501,6 +501,12 @@ def _tighten_resume_operational_limits(
                 stored_llm[key] = selected
                 changes[f"llm.{key}"] = selected
 
+        current_rpm = float(stored_llm.get("max_requests_per_minute", 0) or 0)
+        selected_rpm = float(selected_llm.get("max_requests_per_minute", 0) or 0)
+        if selected_rpm > 0 and (current_rpm <= 0 or selected_rpm < current_rpm):
+            stored_llm["max_requests_per_minute"] = selected_rpm
+            changes["llm.max_requests_per_minute"] = selected_rpm
+
         current_deadline = float(stored_llm.get("logical_deadline_s", 0) or 0)
         selected_deadline = float(
             selected_llm.get("logical_deadline_s", 0) or 0)

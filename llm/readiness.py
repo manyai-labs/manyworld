@@ -110,6 +110,18 @@ def validate_llm_config(
 
     route_items = [("default", default_route), *sorted(routes.items())]
     typed_errors = []
+    if "max_requests_per_minute" in llm and llm["max_requests_per_minute"] is not None:
+        raw_rpm = llm["max_requests_per_minute"]
+        if (
+            isinstance(raw_rpm, bool)
+            or not isinstance(raw_rpm, (int, float))
+            or raw_rpm <= 0
+            or raw_rpm != raw_rpm
+            or raw_rpm == float("inf")
+        ):
+            typed_errors.append(
+                "llm.max_requests_per_minute must be a positive finite number"
+            )
     response_contract = llm.get("response_contract")
     if response_contract is not None and (response_contract != "required-json-v2"
             or int(config.get("engine_semantics_version", 1)) < 16):

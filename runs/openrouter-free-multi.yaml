@@ -78,10 +78,12 @@ education:
       last_tick: 90
 
 llm:
-  concurrency: 12
-  max_in_flight: 12
+  concurrency: 16
+  max_in_flight: 16
+  max_requests_per_minute: 18
+  rate_limit_backoff_s: [5, 10, 15, 25, 45]
   logical_deadline_s: 180
-  provider_retries: 1
+  provider_retries: 0
   institutional_role_purposes: true
   background_flash_purposes: []
   decision_max_tokens: 3200
@@ -97,8 +99,8 @@ llm:
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 4
-      timeout_s: 45
+      concurrency: 6
+      timeout_s: 30
       healthcheck_path: /models
       extra_headers:
         HTTP-Referer: https://manyworld.local
@@ -113,8 +115,8 @@ llm:
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 4
-      timeout_s: 45
+      concurrency: 6
+      timeout_s: 30
       healthcheck_path: /models
       send_response_format: false
       extra_headers:
@@ -130,8 +132,8 @@ llm:
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 4
-      timeout_s: 45
+      concurrency: 6
+      timeout_s: 30
       healthcheck_path: /models
       send_response_format: false
       extra_headers:
@@ -147,8 +149,8 @@ llm:
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 2
-      timeout_s: 35
+      concurrency: 3
+      timeout_s: 45
       preflight_max_tokens: 1500
       healthcheck_path: /models
       extra_headers:
@@ -157,13 +159,15 @@ llm:
       request_defaults:
         stream: false
         temperature: 0.2
+        reasoning:
+          effort: low
     openrouter_lfm3:
       kind: openai_compat
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 2
-      timeout_s: 35
+      concurrency: 3
+      timeout_s: 45
       preflight_max_tokens: 1500
       healthcheck_path: /models
       extra_headers:
@@ -172,13 +176,15 @@ llm:
       request_defaults:
         stream: false
         temperature: 0.2
+        reasoning:
+          effort: low
     openrouter_free_auto:
       kind: openai_compat
       base_url: https://openrouter.ai/api/v1
       api_key_env: OPENROUTER_API_KEY
       prompt_cache_mode: provider_automatic
-      concurrency: 2
-      timeout_s: 35
+      concurrency: 3
+      timeout_s: 45
       preflight_max_tokens: 1500
       healthcheck_path: /models
       extra_headers:
@@ -187,6 +193,8 @@ llm:
       request_defaults:
         stream: false
         temperature: 0.2
+        reasoning:
+          effort: low
   default_route: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
   tier_routes:
     local:
@@ -196,7 +204,7 @@ llm:
       primary:  {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
       fallback: {provider: openrouter_nemotron_lightning, model: nvidia/nemotron-3.5-lightning:free}
     premium:
-      primary:  {provider: openrouter_flint, model: recursive/flint-v1.1:free}
+      primary:  {provider: openrouter_nemotron_nano, model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free}
       fallback: {provider: openrouter_nemotron_vl, model: nvidia/nemotron-3.5-super-vl:free}
   citizen_model_cohorts:
     - name: nemotron-super-vl

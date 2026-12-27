@@ -14,6 +14,7 @@ import {
   TAB_ORDER,
   TERMINAL_STATUSES,
   fmtPauseReason,
+  fmtPauseReasonRaw,
   type OverviewResponse,
   type PulseResponse,
   type RunStatusResponse,
@@ -79,7 +80,7 @@ export function LivingCivilizationWorkspace({
   const [scrollToConvNonce, setScrollToConvNonce] = useState(0);
 
   const [citizenQuery, setCitizenQuery] = useState("");
-  const [tierFilter, setTierFilter] = useState<"all" | "local" | "flash" | "premium">("all");
+  const [tierFilter, setTierFilter] = useState<string>("all");
   const [activityFilter, setActivityFilter] = useState<string>("all");
 
   const [forkModalOpen, setForkModalOpen] = useState(false);
@@ -137,7 +138,9 @@ export function LivingCivilizationWorkspace({
     retry: false,
   });
 
-  const activePauseText = fmtPauseReason(runStatus.data?.pause_reason ?? overview.data?.meta.pause_reason);
+  const rawPauseReason = runStatus.data?.pause_reason ?? overview.data?.meta.pause_reason;
+  const activePauseText = fmtPauseReason(rawPauseReason);
+  const activePauseTitle = fmtPauseReasonRaw(rawPauseReason);
 
   const operatorSession = useQuery({
     queryKey: ["living-civ", "operator-session"],
@@ -257,8 +260,12 @@ export function LivingCivilizationWorkspace({
       return (
         item.topic.toLowerCase().includes(q)
         || item.excerpt.toLowerCase().includes(q)
-        || item.participants.some(p => p.name.toLowerCase().includes(q))
-        || item.turns.some(t => t.text.toLowerCase().includes(q))
+        || item.participants.some(p =>
+          p.name.toLowerCase().includes(q)
+          || (p.model || "").toLowerCase().includes(q)
+          || (p.cohort || "").toLowerCase().includes(q)
+        )
+        || item.turns.some(t => t.text.toLowerCase().includes(q) || (t.model || "").toLowerCase().includes(q))
       );
     });
   }, [allComms, commFilter, commQuery]);
@@ -267,7 +274,13 @@ export function LivingCivilizationWorkspace({
     const list = data?.citizens || [];
     const q = citizenQuery.trim().toLowerCase();
     return list.filter(c => {
-      if (tierFilter !== "all" && c.model_tier !== tierFilter) return false;
+      if (tierFilter.startsWith("cohort:")) {
+        const wanted = tierFilter.slice(7);
+        const cohortModel = data?.model_cohorts?.find(m => m.name === wanted)?.model;
+        if ((c.model_cohort || "") !== wanted && (!cohortModel || c.assigned_model !== cohortModel)) return false;
+      } else if (tierFilter !== "all" && c.model_tier !== tierFilter) {
+        return false;
+      }
       if (activityFilter !== "all" && (c.activity_state || "commons") !== activityFilter) return false;
       if (!q) return true;
       return (
@@ -275,6 +288,8 @@ export function LivingCivilizationWorkspace({
         || c.occupation.toLowerCase().includes(q)
         || (c.employer_name || "").toLowerCase().includes(q)
         || c.city_name.toLowerCase().includes(q)
+        || (c.assigned_model || "").toLowerCase().includes(q)
+        || (c.model_cohort || "").toLowerCase().includes(q)
       );
     });
   }, [data?.citizens, citizenQuery, tierFilter, activityFilter]);
@@ -320,14 +335,18 @@ export function LivingCivilizationWorkspace({
     }, 40);
   }, [scrollToConvNonce, spotlightConvId, activeTab, commsPagination.pageSize, commsPagination.setPage]);
 
-  const maxCohortWealth = useMemo(
-    () => Math.max(1, ...(data?.model_iq_leaderboard || []).map(r => r.avg_net_worth_cents ?? 0)),
-    [data?.model_iq_leaderboard],
-  );
-  const maxCohortDegrees = useMemo(
-    () => Math.max(1, ...(data?.model_iq_leaderboard || []).map(r => r.degrees_earned)),
-    [data?.model_iq_leaderboard],
-  );
+  const maxCohortWealth = useMemo(() => {
+    const rows = (data?.model_cohorts?.length || 0) > 0
+      ? data!.model_cohorts!
+      : (data?.model_iq_leaderboard || []);
+    return Math.max(1, ...rows.map(r => r.avg_net_worth_cents ?? 0));
+  }, [data?.model_cohorts, data?.model_iq_leaderboard]);
+  const maxCohortDegrees = useMemo(() => {
+    const rows = (data?.model_cohorts?.length || 0) > 0
+      ? data!.model_cohorts!
+      : (data?.model_iq_leaderboard || []);
+    return Math.max(1, ...rows.map(r => r.degrees_earned));
+  }, [data?.model_cohorts, data?.model_iq_leaderboard]);
 
   const handleLocateCitizen = (agentId: number) => {
     const citizen = data?.citizens.find(c => c.id === agentId);
@@ -451,7 +470,7 @@ export function LivingCivilizationWorkspace({
       {/* Pause Reason Alert Banner with 1-Click Recovery */}
       {activePauseText && (
         <div className="lc-alert-bar" role="alert">
-          <div>
+          <div title={activePauseTitle || undefined} style={{ minWidth: 0 }}>
             <strong>Simulation Paused:</strong> {activePauseText}
             {retryNotice && <span style={{ marginLeft: 10 }}>({retryNotice})</span>}
           </div>
@@ -486,6 +505,7 @@ export function LivingCivilizationWorkspace({
           citizens={data?.citizens || []}
           conversations={mapConversations}
           routedModels={routedModels}
+          modelCohorts={data?.model_cohorts}
           selectedCityId={effectiveCityId}
           onSelectCity={setSelectedCityId}
           selectedCitizenId={selectedCitizenId}

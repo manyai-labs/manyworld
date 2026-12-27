@@ -15,6 +15,7 @@ from server.living_civ_helpers import (
     _build_curated_presets,
     _cached_reconcile,
     _citizen_cohort_map,
+    _cohort_name_for_model,
     _friendly_place_title,
     _has_table,
     _latest_firm_prices,
@@ -386,25 +387,32 @@ def _build_citizens_and_leaderboard(
         aid = int(row["id"])
         tier = plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"])
         cohort_meta = cohort_by_agent.get(aid)
+        assigned_m = (
+            cohort_meta["model"]
+            if cohort_meta and cohort_meta.get("model")
+            else _resolve_tier_route_model(world_cfg, tier)
+        )
         agent_info_map[aid] = {
             "name": str(row["name"]),
             "occupation": str(row["occupation"] or "citizen"),
             "model_tier": tier,
-            "assigned_model": (
-                cohort_meta["model"]
-                if cohort_meta and cohort_meta.get("model")
-                else _resolve_tier_route_model(world_cfg, tier)
+            "assigned_model": assigned_m,
+            "model_cohort": (
+                cohort_meta["name"]
+                if cohort_meta and cohort_meta.get("name")
+                else _cohort_name_for_model(world_cfg, assigned_m)
             ),
-            "model_cohort": cohort_meta["name"] if cohort_meta else None,
         }
     for row in store.query("SELECT id, name, occupation, model_tier FROM agents WHERE kind<>'citizen'"):
         aid = int(row["id"])
         inst_tier = plan_tiers.get(aid) or _normalize_model_tier(None, row["model_tier"])
+        inst_model = _resolve_tier_route_model(world_cfg, inst_tier)
         agent_info_map[aid] = {
             "name": str(row["name"]),
             "occupation": str(row["occupation"] or "staff"),
             "model_tier": inst_tier,
-            "assigned_model": _resolve_tier_route_model(world_cfg, inst_tier),
+            "assigned_model": inst_model,
+            "model_cohort": _cohort_name_for_model(world_cfg, inst_model),
         }
 
     active_conversations = _build_communications(
@@ -500,6 +508,11 @@ def _build_citizens_and_leaderboard(
             if cohort_meta and cohort_meta.get("model")
             else _resolve_tier_route_model(world_cfg, tier)
         )
+        resolved_cohort = (
+            cohort_meta["name"]
+            if cohort_meta and cohort_meta.get("name")
+            else _cohort_name_for_model(world_cfg, assigned_model)
+        )
         entry = {
             "id": aid,
             "name": str(row["name"]),
@@ -514,7 +527,7 @@ def _build_citizens_and_leaderboard(
             "city_name": region_names.get(rid, f"City #{rid}"),
             "model_tier": tier,
             "assigned_model": assigned_model,
-            "model_cohort": cohort_meta["name"] if cohort_meta else None,
+            "model_cohort": resolved_cohort,
             "cash_cents": cash_cents,
             "savings_cents": sav_cents,
             "stock_value_cents": stock_cents,
@@ -538,8 +551,8 @@ def _build_citizens_and_leaderboard(
             "last_quote": last_quote_by_agent.get(aid),
         }
         tier_buckets[tier].append(entry)
-        if cohort_meta and cohort_meta.get("name"):
-            cohort_buckets.setdefault(cohort_meta["name"], []).append(entry)
+        if resolved_cohort:
+            cohort_buckets.setdefault(resolved_cohort, []).append(entry)
         if entry["alive"] or include_deceased:
             citizens.append(entry)
 

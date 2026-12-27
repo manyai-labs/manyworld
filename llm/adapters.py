@@ -26,6 +26,7 @@ from .adapter_base import (
     AdapterTimeoutError,
     MockAdapter,
     ScriptedAdapter,
+    _extract_retry_after_from_mapping,
     _is_loopback_url,
     _raise_http_error,
     _retry_after_seconds,
@@ -177,14 +178,20 @@ class OpenAICompatAdapter(Adapter):
         if data.get("error") is not None:
             err = data["error"]
             status_code = 502
+            retry_after_s = None
             if isinstance(err, dict):
                 raw_code = err.get("code")
                 if isinstance(raw_code, int) and 400 <= raw_code <= 599:
                     status_code = raw_code
+                meta = err.get("metadata")
+                if isinstance(meta, dict):
+                    retry_after_s = _extract_retry_after_from_mapping(meta.get("headers"))
                 detail = str(err.get("message") or err)
             else:
                 detail = str(err)
-            raise AdapterHTTPError(status_code, self.base_url, detail[:500])
+            raise AdapterHTTPError(
+                status_code, self.base_url, detail[:500], retry_after_s=retry_after_s
+            )
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise AdapterHTTPError(502, self.base_url, "provider returned empty choices")

@@ -64,6 +64,7 @@ export function CivilizationMap({
   citizens,
   conversations,
   routedModels,
+  modelCohorts,
   selectedCityId,
   onSelectCity,
   selectedCitizenId,
@@ -83,6 +84,7 @@ export function CivilizationMap({
   citizens: CivCitizen[];
   conversations: CivConversation[];
   routedModels?: Record<string, string>;
+  modelCohorts?: Array<{ name: string; model?: string }>;
   selectedCityId: number;
   onSelectCity: (cityId: number) => void;
   selectedCitizenId: number | null;
@@ -762,6 +764,7 @@ export function CivilizationMap({
         localLabel={localLabel}
         flashLabel={flashLabel}
         premiumLabel={premiumLabel}
+        modelCohorts={modelCohorts}
         onDockActiveChange={setDockFocusedOrHovered}
         onOpenCommInConsole={onOpenCommInConsole}
         onPrevConv={baseIdx => {

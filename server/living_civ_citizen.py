@@ -12,10 +12,13 @@ from server.living_civ_helpers import (
     _account_balances_by_agent,
     _active_model_tiers,
     _build_communications,
+    _citizen_cohort_map,
+    _cohort_name_for_model,
     _has_table,
     _latest_firm_prices,
     _normalize_model_tier,
     _resolve_comm_principal,
+    _resolve_tier_route_model,
 )
 
 
@@ -43,6 +46,22 @@ def build_citizen_biography(
 
     plan_tiers = _active_model_tiers(store)
     tier = plan_tiers.get(aid) or _normalize_model_tier(None, agent["model_tier"])
+    world_cfg = getattr(world, "config", None) or {}
+    citizen_ids = [
+        int(r["id"])
+        for r in store.query("SELECT id FROM agents WHERE kind='citizen' ORDER BY id")
+    ]
+    cohort_meta = _citizen_cohort_map(world_cfg, citizen_ids).get(aid)
+    assigned_model = (
+        cohort_meta["model"]
+        if cohort_meta and cohort_meta.get("model")
+        else _resolve_tier_route_model(world_cfg, tier)
+    )
+    model_cohort = (
+        cohort_meta["name"]
+        if cohort_meta and cohort_meta.get("name")
+        else _cohort_name_for_model(world_cfg, assigned_model)
+    )
     checking_map, savings_map = _account_balances_by_agent(store)
     cash_cents = checking_map.get(aid, 0)
     savings_cents = savings_map.get(aid, 0)
@@ -334,6 +353,8 @@ def build_citizen_biography(
             "region_id": int(agent["region_id"]) if agent["region_id"] is not None else None,
             "city_name": region_name,
             "model_tier": tier,
+            "assigned_model": assigned_model,
+            "model_cohort": model_cohort,
             "is_external": is_external,
             "arrived_tick": int(agent["arrived_tick"] or 0),
             "died_tick": int(agent["died_tick"]) if agent["died_tick"] is not None else None,
@@ -475,17 +496,35 @@ def build_civilization_pulse(
         ]
 
     pulse_plan_tiers = _active_model_tiers(store)
-    pulse_agent_info = {
-        int(r["id"]): {
+    pulse_world_cfg = getattr(world, "config", None) or {}
+    pulse_all_agents = list(
+        store.query("SELECT id, kind, name, occupation, model_tier FROM agents ORDER BY id")
+    )
+    pulse_cohort_map = _citizen_cohort_map(
+        pulse_world_cfg,
+        [int(r["id"]) for r in pulse_all_agents if str(r["kind"]) == "citizen"],
+    )
+    pulse_agent_info: dict[int, dict[str, Any]] = {}
+    for r in pulse_all_agents:
+        pid = int(r["id"])
+        ptier = pulse_plan_tiers.get(pid) or _normalize_model_tier(None, r["model_tier"])
+        cmeta = pulse_cohort_map.get(pid)
+        passigned = (
+            cmeta["model"]
+            if cmeta and cmeta.get("model")
+            else _resolve_tier_route_model(pulse_world_cfg, ptier)
+        )
+        pulse_agent_info[pid] = {
             "name": str(r["name"]),
             "occupation": str(r["occupation"] or "citizen"),
-            "model_tier": (
-                pulse_plan_tiers.get(int(r["id"]))
-                or _normalize_model_tier(None, r["model_tier"])
+            "model_tier": ptier,
+            "assigned_model": passigned,
+            "model_cohort": (
+                cmeta["name"]
+                if cmeta and cmeta.get("name")
+                else _cohort_name_for_model(pulse_world_cfg, passigned)
             ),
         }
-        for r in store.query("SELECT id, name, occupation, model_tier FROM agents")
-    }
     comm_principal, comm_audit = _resolve_comm_principal(
         world, principal=principal, truth_audit=truth_audit
     )

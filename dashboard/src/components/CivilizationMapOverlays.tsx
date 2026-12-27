@@ -6,6 +6,7 @@ import {
   type PlacedBuilding,
 } from "./cityIsoLayout";
 import {
+  cohortColorDot,
   fmtMoneyShort,
   tierColor,
   type CivBuilding,
@@ -376,6 +377,7 @@ export function CivilizationMapDockAndFooter({
   localLabel,
   flashLabel,
   premiumLabel,
+  modelCohorts,
   onDockActiveChange,
   onOpenCommInConsole,
   onPrevConv,
@@ -395,6 +397,7 @@ export function CivilizationMapDockAndFooter({
   localLabel: string;
   flashLabel: string;
   premiumLabel: string;
+  modelCohorts?: Array<{ name: string; model?: string }>;
   onDockActiveChange: (active: boolean) => void;
   onOpenCommInConsole?: (convId: string) => void;
   onPrevConv: (baseIdx: number) => void;
@@ -425,7 +428,11 @@ export function CivilizationMapDockAndFooter({
         >
           <div className="lc-dock-meta">
             <span className="lc-speech-speaker">
-              <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor(dockSpeaker.tier, theme) }} aria-hidden="true" />
+              {(() => {
+                const idx = dockSpeaker.cohort && modelCohorts ? modelCohorts.findIndex(c => c.name === dockSpeaker.cohort) : -1;
+                const dotColor = idx >= 0 ? cohortColorDot(idx) : tierColor(dockSpeaker.tier, theme);
+                return <span className="lc-swatch lc-swatch--circle" style={{ background: dotColor }} aria-hidden="true" />;
+              })()}
               <strong>{dockSpeaker.name}</strong>
               {dockRecipient && (
                 <>
@@ -464,19 +471,30 @@ export function CivilizationMapDockAndFooter({
       )}
 
       <footer className="lc-map-caption">
-        <div className="lc-legend" role="group" aria-label="Model tier legend">
-          <span className="lc-legend-item">
-            <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("local", theme) }} aria-hidden="true" />
-            {localLabel}
-          </span>
-          <span className="lc-legend-item">
-            <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("flash", theme) }} aria-hidden="true" />
-            {flashLabel}
-          </span>
-          <span className="lc-legend-item">
-            <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("premium", theme) }} aria-hidden="true" />
-            {premiumLabel}
-          </span>
+        <div className="lc-legend" role="group" aria-label={modelCohorts?.length ? "Model cohort legend" : "Model tier legend"}>
+          {modelCohorts && modelCohorts.length > 0 ? (
+            modelCohorts.map((cohort, idx) => (
+              <span key={cohort.name} className="lc-legend-item" title={cohort.model || cohort.name}>
+                <span className="lc-swatch lc-swatch--circle" style={{ background: cohortColorDot(idx) }} aria-hidden="true" />
+                {cohort.name}
+              </span>
+            ))
+          ) : (
+            <>
+              <span className="lc-legend-item">
+                <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("local", theme) }} aria-hidden="true" />
+                {localLabel}
+              </span>
+              <span className="lc-legend-item">
+                <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("flash", theme) }} aria-hidden="true" />
+                {flashLabel}
+              </span>
+              <span className="lc-legend-item">
+                <span className="lc-swatch lc-swatch--circle" style={{ background: tierColor("premium", theme) }} aria-hidden="true" />
+                {premiumLabel}
+              </span>
+            </>
+          )}
         </div>
         <span>Drag or Arrow keys to pan · Scroll to zoom · Click a citizen or building</span>
       </footer>

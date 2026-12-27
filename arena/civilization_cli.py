@@ -152,7 +152,9 @@ def _openrouter_provider_spec(
     }
     if disable_reasoning:
         defaults["reasoning"] = {"enabled": False}
-    resolved_timeout = int(timeout_s) if timeout_s is not None else (45 if disable_reasoning else 35)
+    else:
+        defaults["reasoning"] = {"effort": "low"}
+    resolved_timeout = int(timeout_s) if timeout_s is not None else (30 if disable_reasoning else 45)
     spec: dict[str, Any] = {
         "kind": "openai_compat",
         "base_url": openrouter_url,
@@ -175,10 +177,12 @@ def _openrouter_provider_spec(
 
 
 def _apply_openrouter_llm_defaults(llm: dict[str, Any]) -> None:
-    llm["concurrency"] = max(1, int(llm.get("concurrency", 12)))
+    llm["concurrency"] = max(1, int(llm.get("concurrency", 16)))
     llm["max_in_flight"] = max(1, int(llm.get("max_in_flight", llm["concurrency"])))
+    llm.setdefault("max_requests_per_minute", 18)
+    llm.setdefault("rate_limit_backoff_s", [5, 10, 15, 25, 45])
     llm["logical_deadline_s"] = max(180, int(llm.get("logical_deadline_s", 180)))
-    llm["provider_retries"] = max(1, int(llm.get("provider_retries", 1)))
+    llm["provider_retries"] = max(0, int(llm.get("provider_retries", 0)))
     llm["institutional_role_purposes"] = True
     llm["background_flash_purposes"] = []
     llm.setdefault("decision_max_tokens", 3200)
@@ -389,7 +393,7 @@ def build_founding_town_config(
         for _model_id, meta in OPENROUTER_FREE_MODEL_CATALOG.items():
             lane = str(meta["provider_lane"])
             prev = existing_providers.get(lane)
-            default_lane_conc = 4 if bool(meta["disable_reasoning"]) else 2
+            default_lane_conc = 6 if bool(meta["disable_reasoning"]) else 3
             lane_conc = (
                 int(prev["concurrency"])
                 if isinstance(prev, dict) and prev.get("concurrency") is not None
@@ -431,7 +435,10 @@ def build_founding_town_config(
             "local": {"primary": dict(alt_backup), "fallback": dict(primary_backup)},
             "flash": {"primary": dict(primary_backup), "fallback": dict(alt_backup)},
             "premium": {
-                "primary": {"provider": "openrouter_flint", "model": "recursive/flint-v1.1:free"},
+                "primary": {
+                    "provider": "openrouter_nemotron_nano",
+                    "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                },
                 "fallback": dict(primary_backup),
             },
         }

@@ -70,6 +70,8 @@ export type CivCitizen = {
   region_id: number;
   city_name: string;
   model_tier: "local" | "flash" | "premium";
+  assigned_model?: string | null;
+  model_cohort?: string | null;
   net_worth_cents?: number | null;
   employer_id?: number | null;
   employer_name: string | null;
@@ -97,6 +99,8 @@ export type CivCommParticipant = {
   name: string;
   tier: string;
   occupation: string;
+  model?: string;
+  cohort?: string;
 };
 
 export type CivCommTurn = {
@@ -105,6 +109,8 @@ export type CivCommTurn = {
   name: string;
   tier: string;
   occupation: string;
+  model?: string;
+  cohort?: string;
   text: string;
   excerpt: string;
   tick: number;
@@ -343,6 +349,12 @@ export function fmtMoneyShort(cents: number): string {
   const dollars = cents / 100;
   if (dollars >= 1000) return `$${(dollars / 1000).toFixed(1)}k`;
   return `$${dollars.toFixed(0)}`;
+}
+
+const COHORT_PALETTE = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#fb7185", "#14b8a6", "#f97316", "#60a5fa"];
+
+export function cohortColorDot(index: number): string {
+  return COHORT_PALETTE[Math.abs(index) % COHORT_PALETTE.length];
 }
 
 /** Draw skewed isometric window parallelograms aligned cleanly to left or right wall plane. */

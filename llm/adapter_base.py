@@ -11,7 +11,9 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from email.utils import parsedate_to_datetime
 import json
+import math
 import re
+import time
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
@@ -120,13 +122,68 @@ def _retry_after_seconds(value: Optional[str]) -> Optional[float]:
             return None
 
 
+def _rate_limit_reset_seconds(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        numeric = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(numeric) or numeric <= 0:
+        return None
+    reset_epoch = numeric / 1000.0 if numeric > 1e11 else numeric
+    if reset_epoch > 1e9:
+        return max(1.0, reset_epoch - time.time())
+    return max(0.0, numeric)
+
+
+def _extract_retry_after_from_mapping(headers: Any) -> Optional[float]:
+    if not hasattr(headers, "items"):
+        return None
+    lowered = {str(k).strip().lower(): v for k, v in headers.items()}
+    retry_after = lowered.get("retry-after")
+    if retry_after is not None:
+        parsed = _retry_after_seconds(str(retry_after))
+        if parsed is not None:
+            return parsed
+    reset_val = lowered.get("x-ratelimit-reset")
+    if reset_val is not None:
+        parsed = _rate_limit_reset_seconds(reset_val)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _extract_retry_after_seconds(headers: Any, body_text: str) -> Optional[float]:
+    from_headers = _extract_retry_after_from_mapping(headers)
+    if from_headers is not None:
+        return from_headers
+    text = (body_text or "").strip()
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                meta = err.get("metadata")
+                if isinstance(meta, dict):
+                    meta_headers = meta.get("headers")
+                    from_meta = _extract_retry_after_from_mapping(meta_headers)
+                    if from_meta is not None:
+                        return from_meta
+    return None
+
+
 def _raise_http_error(resp: Any, endpoint: str, exc: Exception) -> None:
-    detail = resp.text.strip().replace("\n", " ")[:500]
+    raw_text = str(getattr(resp, "text", "") or "")
+    detail = raw_text.strip().replace("\n", " ")[:500]
     raise AdapterHTTPError(
         resp.status_code,
         endpoint,
         detail,
-        retry_after_s=_retry_after_seconds(resp.headers.get("Retry-After")),
+        retry_after_s=_extract_retry_after_seconds(getattr(resp, "headers", None), raw_text),
     ) from exc
 
 
@@ -233,6 +290,7 @@ __all__ = [
     "AdapterTimeoutError",
     "MockAdapter",
     "ScriptedAdapter",
+    "_extract_retry_after_from_mapping",
     "_is_loopback_url",
     "_raise_http_error",
     "_retry_after_seconds",

@@ -32,6 +32,31 @@ logger = get_logger("llm")
 
 
 class _GatewayDispatchMixin:
+    _MAX_LAST_TARGET_COOLDOWN_WAIT_S = 90.0
+    _MAX_LAST_TARGET_RATE_LIMIT_RETRIES = 2
+
+    async def _wait_for_rpm_slot(self, deadline: float | None = None) -> None:
+        rpm = getattr(self, "max_requests_per_minute", None)
+        if rpm is None or rpm <= 0:
+            return
+        interval = 60.0 / float(rpm)
+        async with self._rpm_lock:
+            now = time.monotonic()
+            slot = max(now, self._next_rpm_slot)
+            if deadline is not None and slot >= deadline:
+                raise asyncio.TimeoutError(
+                    f"logical call exceeded {self.logical_deadline_s:.0f}s deadline"
+                )
+            self._next_rpm_slot = slot + interval
+            wait_s = slot - now
+        if wait_s <= 0:
+            return
+        try:
+            await asyncio.wait_for(self._interrupt_event.wait(), timeout=wait_s)
+        except asyncio.TimeoutError:
+            return
+        raise GatewayInterrupted("operator interrupted request rate pacing")
+
     async def _call_route_plan(
             self, plan: RoutePlan, req: LLMRequest, messages: list[dict],
             temperature: float, provider_cache_key: str, deadline: float,
@@ -57,9 +82,18 @@ class _GatewayDispatchMixin:
                 max(now, deadline - reserved_fallback_s)
                 if later_targets else deadline)
             state = self._rate_limits.get(target.provider)
-            if req.evaluation is not None and state:
+            is_final_plan_target = not later_targets and (
+                not plan.targets or target == plan.targets[-1]
+            )
+            if state:
                 wait_s = max(0.0, float(state["retry_at_epoch"]) - time.time())
-                if wait_s < max(0.0, target_deadline - time.monotonic()):
+                remaining_s = max(0.0, target_deadline - time.monotonic())
+                can_wait_last_target = (
+                    is_final_plan_target
+                    and wait_s <= self._MAX_LAST_TARGET_COOLDOWN_WAIT_S
+                    and wait_s + 5.0 < remaining_s
+                )
+                if (req.evaluation is not None and wait_s < remaining_s) or can_wait_last_target:
                     await self._wait_for_provider(target.provider)
             if state and float(state["retry_at_epoch"]) > time.time():
                 error = RuntimeError(
@@ -77,6 +111,7 @@ class _GatewayDispatchMixin:
                 last_error = error
                 continue
             retry_count = 0
+            rate_limit_retries = 0
             while True:
                 try:
                     result, attempt_id = await self._call_live_target(
@@ -91,6 +126,50 @@ class _GatewayDispatchMixin:
                     last_error = failure.error
                     if isinstance(last_error, GatewayInterrupted):
                         raise last_error from None
+                    if (
+                        is_final_plan_target
+                        and req.evaluation is None
+                        and isinstance(last_error, AdapterHTTPError)
+                        and last_error.rate_limited
+                        and rate_limit_retries < self._MAX_LAST_TARGET_RATE_LIMIT_RETRIES
+                    ):
+                        wait_s = max(
+                            0.0,
+                            float(
+                                self._rate_limits.get(target.provider, {}).get(
+                                    "retry_at_epoch", time.time()
+                                )
+                            )
+                            - time.time(),
+                        )
+                        remaining_s = max(0.0, target_deadline - time.monotonic())
+                        if (
+                            wait_s <= self._MAX_LAST_TARGET_COOLDOWN_WAIT_S
+                            and wait_s + 5.0 < remaining_s
+                        ):
+                            rate_limit_retries += 1
+                            operational_log(
+                                logger, logging.WARNING, "llm.request.retry",
+                                run_id=self.run_id, provider=target.provider,
+                                model=target.model, role=req.role,
+                                purpose=req.purpose, agent_id=req.agent_id,
+                                tick=req.tick, attempt=rate_limit_retries,
+                                next_attempt=rate_limit_retries + 1,
+                                error_type=type(last_error).__name__,
+                                error=sanitize_provider_error(last_error))
+                            if wait_s > 0:
+                                try:
+                                    await asyncio.wait_for(
+                                        self._interrupt_event.wait(),
+                                        timeout=wait_s,
+                                    )
+                                except asyncio.TimeoutError:
+                                    pass
+                                else:
+                                    raise GatewayInterrupted(
+                                        "operator interrupted "
+                                        f"{target.provider} rate-limit retry")
+                            continue
                     retryable_failure = (
                         isinstance(last_error, asyncio.TimeoutError)
                         or (
@@ -201,6 +280,9 @@ class _GatewayDispatchMixin:
             if self._interrupt_event.is_set():
                 raise GatewayInterrupted(
                     f"operator interrupted {target.provider} request")
+            rpm_wait_started = time.perf_counter()
+            await self._wait_for_rpm_slot(deadline)
+            queue_wait_ms += (time.perf_counter() - rpm_wait_started) * 1000.0
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise asyncio.TimeoutError(
@@ -439,6 +521,10 @@ class _GatewayDispatchMixin:
                     if self._interrupt_event.is_set():
                         raise GatewayInterrupted(
                             f"operator interrupted {provider} request")
+                    if track_runtime:
+                        rpm_wait_started = time.perf_counter()
+                        await self._wait_for_rpm_slot()
+                        queue_wait_ms += (time.perf_counter() - rpm_wait_started) * 1000.0
                     active_task = asyncio.current_task()
                     if active_task is not None:
                         self._active_adapter_tasks.add(active_task)

@@ -231,6 +231,14 @@ class Gateway(
         }
         self.logical_deadline_s = max(
             1.0, float(llm_cfg.get("logical_deadline_s", 150.0)))
+        raw_rpm = llm_cfg.get("max_requests_per_minute")
+        self.max_requests_per_minute: Optional[float] = (
+            float(raw_rpm)
+            if raw_rpm is not None and not isinstance(raw_rpm, bool) and float(raw_rpm) > 0
+            else None
+        )
+        self._rpm_lock = asyncio.Lock()
+        self._next_rpm_slot: float = 0.0
         self._live_in_flight = 0
         self._peak_live_in_flight = 0
         # Observer telemetry only: these records never enter the store,

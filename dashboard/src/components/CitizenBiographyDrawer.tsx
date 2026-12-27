@@ -16,6 +16,8 @@ type CitizenBioResponse = {
     retired: boolean;
     city_name: string;
     model_tier: string;
+    assigned_model?: string | null;
+    model_cohort?: string | null;
     is_external: boolean;
     arrived_tick: number;
     died_tick: number | null;
@@ -131,7 +133,10 @@ export function CitizenBiographyDrawer({
             {profile && (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
                 <span className="lc-pill">{profile.occupation}</span>
-                <span className="lc-pill lc-pill--accent">{routedModels?.[profile.model_tier] || `${profile.model_tier} AI`}</span>
+                <span className="lc-pill lc-pill--accent" title={profile.assigned_model || undefined}>
+                  {profile.assigned_model || routedModels?.[profile.model_tier] || `${profile.model_tier} AI`}
+                </span>
+                {profile.model_cohort && <span className="lc-pill">{profile.model_cohort}</span>}
                 <span className={`lc-pill ${profile.health === "healthy" ? "lc-pill--pos" : "lc-pill--neg"}`}>
                   {profile.health}
                 </span>

@@ -5,6 +5,7 @@ import test from "node:test";
 import { normalizeMarketsWorkspace } from "../src/workspaces/marketsWorkspaceModel.js";
 import { normalizeOrganizationsWorkspace } from "../src/workspaces/organizationsWorkspaceModel.js";
 import { normalizeSeasonBroadcast } from "../src/workspaces/seasonBroadcastModel.js";
+import { fmtPauseReason } from "../src/workspaces/livingCivTypes.ts";
 
 const worldWorkspaceSource = readFileSync(
   new URL("../src/workspaces/WorldWorkspace.tsx", import.meta.url), "utf8",
@@ -221,4 +222,23 @@ test("season broadcast normalizer preserves citizen_standings and press_dispatch
   assert.equal(rich?.citizen_standings[0].display_name, "Xu Cohen");
   assert.equal(rich?.press_dispatches.length, 1);
   assert.equal(rich?.press_dispatches[0].outlet_name, "Commons Dispatch");
+});
+
+test("living civ pause banner formats embedded OpenRouter JSON errors cleanly and map legend supports cohorts", () => {
+  const formatted = fmtPauseReason({
+    reason: "provider",
+    detail:
+      'openrouter_flint/recursive/flint-v1.1:free failed for decision: AdapterHTTPError: HTTP 429 from https://openrouter.ai/api/v1: {"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day-high-balance.","metadata":{"headers":{"X-RateLimit-Remaining":"0"},"remedy_hint":"Wait for reset or raise your free-mo',
+  });
+  assert.ok(formatted);
+  assert.match(formatted, /Rate limit exceeded: free-models-per-day-high-balance/);
+  assert.doesNotMatch(formatted, /"metadata"/);
+  assert.doesNotMatch(formatted, /raise your free-mo/);
+  assert.ok(formatted.length <= 180, `pause banner too long: ${formatted.length}`);
+
+  const overlaysSource = readFileSync(
+    new URL("../src/components/CivilizationMapOverlays.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(overlaysSource, /modelCohorts/);
 });

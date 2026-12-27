@@ -539,6 +539,7 @@ def test_openrouter_6_model_local_end_to_end_conversations_and_overview(tmp_path
     """End-to-end local test: 6 OpenRouter cohorts converse via LLM and expose cohort telemetry."""
     from arena.civilization_cli import build_founding_town_config, summarize_world_state
     from server.living_civ_api import _sanitize_hosted_overview
+    from server.living_civ_citizen import build_citizen_biography, build_civilization_pulse
     from server.living_civ_overview import build_civilization_overview
     from world.bootstrap import open_run
 
@@ -639,6 +640,7 @@ def test_openrouter_6_model_local_end_to_end_conversations_and_overview(tmp_path
         cfg["behavior"] = {**cfg.get("behavior", {}), "act_every": 1, "institutional_act_every": 1}
         cfg["budget"] = {**cfg.get("budget", {}), "conversation_pairs": 6}
         cfg["conversations"] = {**cfg.get("conversations", {}), "turns": 3}
+        cfg["llm"]["max_requests_per_minute"] = None
 
         store, world, _run_id = open_run(cfg, None, None, data_dir=tmp_path)
         try:
@@ -670,12 +672,33 @@ def test_openrouter_6_model_local_end_to_end_conversations_and_overview(tmp_path
             cohort_names = [row["name"] for row in overview["model_cohorts"]]
             assert len(set(cohort_names)) == 6
             assert all(c.get("assigned_model") in EXPECTED_FREE_MODELS for c in overview["citizens"])
+            assert all(c.get("model_cohort") in set(cohort_names) for c in overview["citizens"])
+            assert sum(row["citizens_living"] for row in overview["model_cohorts"]) == len(
+                overview["citizens"]
+            )
             assert overview["active_conversations"]
             assert all(
                 turn.get("model") in EXPECTED_FREE_MODELS
                 for conv in overview["active_conversations"]
                 for turn in conv.get("turns", [])
             )
+            pulse = build_civilization_pulse(world)
+            assert pulse["communications"]
+            assert all(
+                turn.get("model") in EXPECTED_FREE_MODELS
+                and turn.get("cohort") in set(cohort_names)
+                for conv in pulse["communications"]
+                for turn in conv.get("turns", [])
+            )
+            assert all(
+                part.get("cohort") in set(cohort_names)
+                for conv in pulse["communications"]
+                for part in conv.get("participants", [])
+            )
+            first_cit_id = int(overview["citizens"][0]["id"])
+            bio = build_citizen_biography(world, first_cit_id)
+            assert bio["profile"]["assigned_model"] in EXPECTED_FREE_MODELS
+            assert bio["profile"]["model_cohort"]
             assert any(
                 p.get("id") == "openrouter-free-multi" for p in overview["meta"]["presets"]
             )
@@ -695,3 +718,290 @@ def test_openrouter_6_model_local_end_to_end_conversations_and_overview(tmp_path
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_raise_http_error_extracts_openrouter_x_ratelimit_reset_metadata():
+    import time as _time
+    from llm.adapter_base import _raise_http_error
+
+    reset_ms = int((_time.time() + 12.0) * 1000)
+
+    class _Fake429Resp:
+        status_code = 429
+        headers: dict[str, str] = {}
+        text = json.dumps(
+            {
+                "error": {
+                    "code": 429,
+                    "message": "Rate limit exceeded: free-models-per-min.",
+                    "metadata": {
+                        "headers": {
+                            "X-RateLimit-Limit": "20",
+                            "X-RateLimit-Remaining": "0",
+                            "X-RateLimit-Reset": str(reset_ms),
+                        }
+                    },
+                }
+            }
+        )
+
+    with pytest.raises(AdapterHTTPError) as exc_info:
+        _raise_http_error(_Fake429Resp(), "https://openrouter.ai/api/v1", RuntimeError("429"))
+    assert exc_info.value.rate_limited is True
+    assert exc_info.value.retry_after_s is not None
+    assert 9.0 <= exc_info.value.retry_after_s <= 15.0
+
+    # Also handles X-RateLimit-Reset directly in HTTP response headers.
+    class _FakeHeaderResetResp:
+        status_code = 429
+        headers = {"X-RateLimit-Reset": str(reset_ms)}
+        text = "rate limited"
+
+    with pytest.raises(AdapterHTTPError) as exc_hdr:
+        _raise_http_error(
+            _FakeHeaderResetResp(), "https://openrouter.ai/api/v1", RuntimeError("429")
+        )
+    assert exc_hdr.value.retry_after_s is not None
+    assert 9.0 <= exc_hdr.value.retry_after_s <= 15.0
+
+
+def test_gateway_waits_for_short_rate_limit_cooldown_on_last_target_instead_of_pausing(
+    store, monkeypatch
+):
+    from llm.adapter_base import AdapterResult
+    from llm.gateway import ProviderUnavailable
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    agent_id = store.insert(
+        "agents",
+        name="Nora",
+        kind="citizen",
+        occupation="worker",
+        role="citizen",
+        age=29,
+        health="healthy",
+        alive=1,
+        model_tier="local",
+        population_tier="core",
+    )
+    config = {
+        "llm": {
+            "concurrency": 4,
+            "logical_deadline_s": 30,
+            "provider_retries": 0,
+            "rate_limit_backoff_s": [0.05],
+            "providers": {
+                "or_primary": {
+                    "kind": "openai_compat",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY",
+                    "timeout_s": 10,
+                },
+                "or_fallback": {
+                    "kind": "openai_compat",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY",
+                    "timeout_s": 10,
+                },
+            },
+            "default_route": {
+                "provider": "or_fallback",
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+            },
+            "citizen_model_cohorts": [
+                {
+                    "name": "openrouter-free-auto",
+                    "count": 1,
+                    "primary": {"provider": "or_primary", "model": "openrouter/free"},
+                    "fallback": {
+                        "provider": "or_fallback",
+                        "model": "nvidia/nemotron-3.5-super-vl:free",
+                    },
+                }
+            ],
+            "pricing": {
+                "openrouter/free": {"in": 0.0, "out": 0.0, "cache": 0.0},
+                "nvidia/nemotron-3.5-super-vl:free": {"in": 0.0, "out": 0.0, "cache": 0.0},
+            },
+        }
+    }
+    gw = Gateway(store, config)
+    try:
+        fb_calls = {"n": 0}
+
+        async def _primary_429(*args, **kwargs):
+            raise AdapterHTTPError(
+                429, "https://openrouter.ai/api/v1", "free-models-per-min", retry_after_s=0.05
+            )
+
+        async def _fallback_429_then_ok(*args, **kwargs):
+            fb_calls["n"] += 1
+            if fb_calls["n"] == 1:
+                raise AdapterHTTPError(
+                    429,
+                    "https://openrouter.ai/api/v1",
+                    "free-models-per-min",
+                    retry_after_s=0.05,
+                )
+            return AdapterResult(
+                text='{"text": "Recovered after cooldown", "rumor_bank": null}',
+                in_tokens=20,
+                out_tokens=10,
+            )
+
+        gw.adapters["or_primary"].complete = _primary_429  # type: ignore[method-assign]
+        gw.adapters["or_fallback"].complete = _fallback_429_then_ok  # type: ignore[method-assign]
+
+        resp = asyncio.run(
+            gw.complete(
+                LLMRequest(
+                    role="citizen",
+                    purpose="conversation",
+                    system="Reply JSON",
+                    user="Hi",
+                    agent_id=agent_id,
+                    tick=1,
+                    max_tokens=256,
+                ),
+                schema_hint='{"text":"brief","rumor_bank":null}',
+            )
+        )
+        assert resp.ok is True
+        assert resp.provider == "or_fallback"
+        assert fb_calls["n"] == 2
+
+        # Daily-quota-sized retry_after_s must fail fast instead of hanging.
+        async def _fallback_daily_429(*args, **kwargs):
+            raise AdapterHTTPError(
+                429,
+                "https://openrouter.ai/api/v1",
+                "Rate limit exceeded: free-models-per-day.",
+                retry_after_s=3600.0,
+            )
+
+        gw.adapters["or_fallback"].complete = _fallback_daily_429  # type: ignore[method-assign]
+        with pytest.raises(ProviderUnavailable):
+            asyncio.run(
+                gw.complete(
+                    LLMRequest(
+                        role="citizen",
+                        purpose="conversation",
+                        system="Reply JSON",
+                        user="Hi again",
+                        agent_id=agent_id,
+                        tick=2,
+                        max_tokens=256,
+                    ),
+                    schema_hint='{"text":"brief","rumor_bank":null}',
+                )
+            )
+    finally:
+        gw.close()
+
+
+def test_gateway_max_requests_per_minute_paces_concurrent_dispatches(store, monkeypatch):
+    import time as _time
+    from llm.adapter_base import AdapterResult
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+
+    # Readiness validation rejects invalid max_requests_per_minute values.
+    for bad_rpm in (0, -10, True, "fast"):
+        bad_report = validate_llm_config(
+            {
+                "llm": {
+                    "max_requests_per_minute": bad_rpm,
+                    "default_route": {"provider": "scripted", "model": "scripted"},
+                }
+            },
+            require_secrets=False,
+            raise_on_error=False,
+        )
+        assert bad_report["ready"] is False
+        assert any("max_requests_per_minute" in err for err in bad_report["errors"])
+
+    config = {
+        "llm": {
+            "concurrency": 4,
+            "max_in_flight": 4,
+            "max_requests_per_minute": 600,  # 0.1s minimum interval between dispatches
+            "logical_deadline_s": 30,
+            "provider_retries": 0,
+            "providers": {
+                "or_fast": {
+                    "kind": "openai_compat",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY",
+                    "timeout_s": 10,
+                }
+            },
+            "default_route": {
+                "provider": "or_fast",
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+            },
+            "tier_routes": {
+                "local": {
+                    "primary": {
+                        "provider": "or_fast",
+                        "model": "nvidia/nemotron-3.5-super-vl:free",
+                    }
+                },
+                "flash": {
+                    "primary": {
+                        "provider": "or_fast",
+                        "model": "nvidia/nemotron-3.5-super-vl:free",
+                    }
+                },
+            },
+            "pricing": {
+                "nvidia/nemotron-3.5-super-vl:free": {"in": 0.0, "out": 0.0, "cache": 0.0},
+            },
+        }
+    }
+    gw = Gateway(store, config)
+    try:
+        timestamps: list[float] = []
+
+        async def _record_dispatch(*args, **kwargs):
+            timestamps.append(_time.monotonic())
+            return AdapterResult(
+                text='{"reasoning": "ok", "actions": [{"type": "do_nothing"}]}',
+                in_tokens=10,
+                out_tokens=10,
+            )
+
+        gw.adapters["or_fast"].complete = _record_dispatch  # type: ignore[method-assign]
+
+        async def _run_three():
+            reqs = [
+                LLMRequest(
+                    role="citizen",
+                    purpose="decision",
+                    system="JSON",
+                    user=f"turn {idx}",
+                    tick=idx + 1,
+                    max_tokens=128,
+                )
+                for idx in range(3)
+            ]
+            return await asyncio.gather(*(gw.complete(req) for req in reqs))
+
+        results = asyncio.run(_run_three())
+        assert all(r.ok for r in results)
+        assert len(timestamps) == 3
+        timestamps.sort()
+        assert timestamps[2] - timestamps[0] >= 0.16
+    finally:
+        gw.close()
+
+
+def test_openrouter_free_multi_profile_enables_rpm_pacing_and_reasoning_timeouts(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    yaml_cfg = load_config("runs/openrouter-free-multi.yaml")
+    llm = yaml_cfg["llm"]
+    rpm = llm.get("max_requests_per_minute")
+    assert rpm is not None and 1 <= float(rpm) <= 20
+    assert float(llm["logical_deadline_s"]) >= 180
+    for slow_provider in ("openrouter_flint", "openrouter_lfm3", "openrouter_free_auto"):
+        assert float(llm["providers"][slow_provider]["timeout_s"]) >= 40
+    assert validate_llm_config(yaml_cfg, require_secrets=True)["ready"] is True

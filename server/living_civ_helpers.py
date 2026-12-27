@@ -123,6 +123,26 @@ def _citizen_cohort_map(
     return mapping
 
 
+def _cohort_name_for_model(config: dict[str, Any] | None, model: str | None) -> str | None:
+    """Resolve a configured citizen cohort short name matching a primary model ID."""
+    target = str(model or "").strip()
+    if not target:
+        return None
+    llm = (config or {}).get("llm") or {}
+    cohorts = llm.get("citizen_model_cohorts")
+    if not isinstance(cohorts, list):
+        return None
+    for cohort in cohorts:
+        if not isinstance(cohort, dict):
+            continue
+        primary = cohort.get("primary") if isinstance(cohort.get("primary"), dict) else {}
+        if str(primary.get("model") or "").strip() == target:
+            name = str(cohort.get("name") or "").strip()
+            if name:
+                return name
+    return None
+
+
 def _build_curated_presets() -> list[dict[str, Any]]:
     has_venice = bool(os.environ.get("VENICE_API_KEY"))
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))

@@ -23,6 +23,25 @@ export type ModelTierRow = {
   legislator_seats: number;
 };
 
+export type ModelCohortRow = {
+  name: string;
+  provider: string;
+  model: string;
+  configured_count: number;
+  citizens_total: number;
+  citizens_living: number;
+  survival_rate: number;
+  avg_cash_cents: number | null;
+  avg_net_worth_cents: number | null;
+  median_net_worth_cents: number | null;
+  firms_founded: number;
+  degrees_earned: number;
+  court_wins: number;
+  court_cases: number;
+  court_win_rate: number;
+  legislator_seats: number;
+};
+
 export type StockRow = {
   id: number;
   name: string;
@@ -87,6 +106,7 @@ export type OverviewResponse = {
   citizens: CivCitizen[];
   active_conversations?: CivConversation[];
   model_iq_leaderboard: ModelTierRow[];
+  model_cohorts?: ModelCohortRow[];
   stock_market: StockRow[];
   universities: UniversityRow[];
 };
@@ -171,17 +191,67 @@ export function fmtUsd(cents: number | null | undefined): string {
   return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 }
 
-export function fmtPauseReason(reason: PauseReason | undefined): string | null {
+export function fmtPauseReasonRaw(reason: PauseReason | undefined): string | null {
   if (!reason) return null;
   if (typeof reason === "string") return reason;
   const parts = [reason.reason, reason.detail].filter(Boolean).map(String);
   return parts.length ? parts.join(" — ") : JSON.stringify(reason);
 }
 
+function summarizeProviderDetail(detail: string): string {
+  const clean = detail.replace(/\s+/g, " ").trim();
+  const jsonStart = clean.indexOf("{");
+  let summary = clean;
+  if (jsonStart > 0) {
+    const prefix = clean
+      .slice(0, jsonStart)
+      .replace(/:\s*AdapterHTTPError:\s*/i, " — ")
+      .replace(/\s+from\s+https?:\/\/\S+?:?\s*$/i, "")
+      .replace(/[:\s—-]+$/, "")
+      .trim();
+    const jsonPart = clean.slice(jsonStart);
+    const msgMatch = jsonPart.match(/"message"\s*:\s*"([^"]+)"/);
+    const extracted = msgMatch?.[1]?.trim();
+    if (extracted) {
+      summary = prefix ? `${prefix}: ${extracted}` : extracted;
+    } else if (prefix) {
+      summary = prefix;
+    }
+  }
+  if (summary.length <= 165) return summary;
+  const cut = summary.slice(0, 162);
+  const lastSpace = cut.lastIndexOf(" ");
+  return `${(lastSpace > 80 ? cut.slice(0, lastSpace) : cut).replace(/[.,;:\s-]+$/, "")}…`;
+}
+
+export function fmtPauseReason(reason: PauseReason | undefined): string | null {
+  if (!reason) return null;
+  if (typeof reason === "string") return summarizeProviderDetail(reason);
+  const head = reason.reason ? String(reason.reason).trim() : "";
+  const detail = reason.detail ? summarizeProviderDetail(String(reason.detail)) : "";
+  if (head && detail) return summarizeProviderDetail(`${head} — ${detail}`);
+  if (detail || head) return detail || head;
+  return summarizeProviderDetail(JSON.stringify(reason));
+}
+
 export function tierColorDot(tier: string): string {
   if (tier === "premium") return "var(--ae-pos)";
   if (tier === "flash") return "var(--ae-caution)";
   return "var(--ae-accent)";
+}
+
+const COHORT_PALETTE = ["#38bdf8", "#22c55e", "#f59e0b", "#a78bfa", "#fb7185", "#14b8a6", "#f97316", "#60a5fa"];
+
+export function cohortColorDot(index: number): string {
+  return COHORT_PALETTE[Math.abs(index) % COHORT_PALETTE.length];
+}
+
+export function shortModelName(model: string | null | undefined): string {
+  const raw = String(model || "").trim();
+  if (!raw) return "";
+  const noFree = raw.endsWith(":free") ? raw.slice(0, -5) : raw;
+  const slashIdx = noFree.lastIndexOf("/");
+  return slashIdx >= 0 ? noFree.slice(slashIdx + 1) : noFree;
 }
 
 export function normalizeTickCopy(text: string): string {
