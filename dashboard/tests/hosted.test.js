@@ -216,6 +216,11 @@ test("hosted WorldOSApp and WorkspaceShell block retired and local-only pages", 
   assert.match(shell, /\.filter\(path => availablePathSet\.has\(path\)\)/);
   assert.match(worldWs, /path !== "civilization" && path !== "multiverse"/);
   assert.match(livingCiv, /const target = qs && !hosted/);
+  const bioDrawer = readSrc("../src/components/CitizenBiographyDrawer.tsx");
+  assert.match(bioDrawer, /queryKey: \["living-civ", "citizen-bio", scopeTenant, scopeRun, agentId\]/);
+  assert.match(livingCiv, /queryKey: \["living-civ", "overview", scopeTenant, scopeRun\]/);
+  assert.match(livingCiv, /queryKey: \["living-civ", "pulse", scopeTenant, scopeRun\]/);
+  assert.match(hostedShellSource, /queryClient\.clear\(\)/);
 });
 
 test("hosted mode suppresses local-only operator and participant requests across workspaces", () => {

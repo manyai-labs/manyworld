@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createMemoryRouter, Route, Routes } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { hostedApi, hostedPost } from "../api.js";
@@ -420,6 +421,7 @@ function RunDirectory({ config, session, runs, members, busy, error, onRefresh, 
 }
 
 export function HostedShell({ config }) {
+  const queryClient = useQueryClient();
   const [session, setSession] = useState(null);
   const [runs, setRuns] = useState([]);
   const [members, setMembers] = useState([]);
@@ -495,6 +497,7 @@ export function HostedShell({ config }) {
   }, [session, syncRouting]);
 
   async function authenticated(value) {
+    queryClient.clear();
     syncRouting(value, null);
     setSession(value); setSelectedRun(null); setDirectoryOpen(true);
     await refreshDirectory(value);
@@ -506,6 +509,7 @@ export function HostedShell({ config }) {
     try { await hostedPost("/auth/logout"); }
     catch (reason) { if (mountedRef.current) setError(errorMessage(reason)); }
     finally {
+      queryClient.clear();
       syncRouting(null, null);
       if (mountedRef.current) {
         setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);
