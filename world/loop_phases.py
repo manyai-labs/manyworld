@@ -278,6 +278,7 @@ class _WorldPhasesMixin:
         self.economy.urban.finalize(tick)
         if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
             self.economy.distress.finalize(tick)
+            self.economy.urban.snapshot(tick)
         from engine.education import EducationError
         try:
             with self.store.event_phase_override("FINALIZE"):

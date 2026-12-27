@@ -233,6 +233,52 @@ def test_distressed_auction_bidding_outbid_refund_waterfall_and_transfer(tmp_pat
         world.store.close()
 
 
+def test_firm_with_existing_building_can_win_and_settle_distressed_auction(tmp_path: Path):
+    """Buying a bankrupt site when buyer already has an active project respects construction_active_firm."""
+    db_path = tmp_path / "distress_multi_site.db"
+    cfg = _s31_config()
+    world = _make_world(db_path, cfg)
+    try:
+        store = world.store
+        e = world.economy
+        firms = store.query("SELECT * FROM firms WHERE status<>'bankrupt' ORDER BY id")
+        target_firm, buyer_firm = firms[0], firms[1]
+        fid = int(target_firm["id"])
+        buyer_id = int(buyer_firm["id"])
+        parcel_a, place_a = _prepare_completed_building(world, fid)
+        _parcel_b, _place_b = _prepare_completed_building(world, buyer_id)
+
+        e.firms._bankrupt_firm(11, fid, reason="test_insolvency")
+        auction = store.query_one("SELECT * FROM distressed_asset_auctions WHERE firm_id=?", (fid,))
+        assert auction is not None
+
+        ext = e.ledger.system_account(SYS_EXTERNAL, currency_code="USD")
+        e.ledger.transfer(11, ext, int(buyer_firm["account_id"]), 100_000, kind="test_seed")
+        bid_res = e.distress.bid_asset(
+            12,
+            int(buyer_firm["founder_agent_id"]),
+            {
+                "auction_id": int(auction["id"]),
+                "firm_id": buyer_id,
+                "bid_cents": int(auction["reserve_price_cents"]),
+                "request_key": "multi-site-bid-1",
+            },
+        )
+        assert bid_res["ok"] is True
+
+        # Must settle cleanly without UNIQUE constraint violation on construction_active_firm.
+        e.distress.finalize(14)
+        settled = store.query_one("SELECT * FROM distressed_asset_auctions WHERE id=?", (int(auction["id"]),))
+        assert settled["status"] == "sold"
+        assert int(store.scalar("SELECT owner_firm_id FROM urban_parcels WHERE id=?", (parcel_a,))) == buyer_id
+        assert int(store.scalar("SELECT owner_id FROM places WHERE id=?", (place_a,))) == buyer_id
+        e.distress.check_invariants()
+        ok, diag = e.ledger.reconcile()
+        assert ok is True, diag
+    finally:
+        world.store.close()
+
+
 def test_unsold_distressed_auction_reclaims_lot_and_hides_ghost(tmp_path: Path):
     db_path = tmp_path / "distress_reclaim.db"
     cfg = _s31_config()

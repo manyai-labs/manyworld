@@ -255,12 +255,24 @@ def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sanitize_hosted_citizen_biography(
-    payload: dict[str, Any], *, allowed_event_kinds: frozenset[str]
+    payload: dict[str, Any],
+    *,
+    allowed_event_kinds: frozenset[str],
+    shelter_place_ids: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
-    """Strip private finances, portfolios, LifePlans, wages, and raw event payloads."""
+    """Strip private finances, portfolios, LifePlans, wages, shelter location, and raw event payloads."""
     clean = dict(payload)
     for key in ("finances", "portfolio", "life_plan", "credit_profile"):
         clean.pop(key, None)
+
+    profile = clean.get("profile")
+    if isinstance(profile, dict) and shelter_place_ids:
+        cur_pid = profile.get("current_place_id")
+        if cur_pid is not None and int(cur_pid) in shelter_place_ids:
+            sanitized_profile = dict(profile)
+            sanitized_profile["current_place_id"] = None
+            sanitized_profile["current_place_name"] = None
+            clean["profile"] = sanitized_profile
 
     employment = clean.get("employment")
     if isinstance(employment, dict):
@@ -365,8 +377,21 @@ def install_hosted_living_civ_routes(app: Any, world: Any) -> None:
             truth_audit=None,
             allowed_event_kinds=allowed_event_kinds,
         )
+        shelter_place_ids = (
+            frozenset(
+                int(row["id"])
+                for row in world.store.query(
+                    "SELECT id FROM places WHERE active=1 "
+                    "AND json_extract(metadata_json, '$.building_type')='emergency_shelter'"
+                )
+            )
+            if _has_table(world.store, "places")
+            else frozenset()
+        )
         return _sanitize_hosted_citizen_biography(
-            raw, allowed_event_kinds=allowed_event_kinds
+            raw,
+            allowed_event_kinds=allowed_event_kinds,
+            shelter_place_ids=shelter_place_ids,
         )
 
     app.include_router(router)

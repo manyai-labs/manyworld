@@ -259,6 +259,110 @@ class DistressedAssetReceivership:
         self.store.update("distressed_asset_auctions", auction_id, escrow_account_id=escrow_acct)
         return escrow_acct
 
+    def _refund_escrow_to_bidder_or_estate(
+        self,
+        tick: int,
+        *,
+        escrow_acct: int,
+        bidder_firm_id: int | None,
+        amount_cents: int,
+        currency: str,
+        memo: str,
+    ) -> int:
+        """Refund escrowed bid cash to solvent bidder, bankrupt bidder's unmet creditors, or SYS_GOV."""
+        if bidder_firm_id is not None:
+            firm_row = self.store.query_one(
+                "SELECT account_id, status FROM firms WHERE id=?",
+                (int(bidder_firm_id),),
+            )
+            if (
+                firm_row is not None
+                and str(firm_row["status"]) in ("private", "listed")
+                and firm_row["account_id"] is not None
+                and self._account_currency(int(firm_row["account_id"])) == currency
+            ):
+                return self.ledger.transfer(
+                    tick,
+                    escrow_acct,
+                    int(firm_row["account_id"]),
+                    amount_cents,
+                    kind="distress_bid_refund",
+                    memo=memo,
+                )
+            # If the bidder went bankrupt while holding an active escrow bid, route its
+            # refund toward its own unmet receivership creditor claims before SYS_GOV.
+            bidder_auc = self.store.query_one(
+                "SELECT id FROM distressed_asset_auctions WHERE firm_id=? AND currency_code=? "
+                "ORDER BY id DESC LIMIT 1",
+                (int(bidder_firm_id), currency),
+            )
+            if bidder_auc is not None:
+                rem = int(amount_cents)
+                last_txn: int | None = None
+                for seniority, tx_kind in (
+                    (1, "distress_auction_recovery"),
+                    (2, "distress_auction_wage_recovery"),
+                ):
+                    if rem <= 0:
+                        break
+                    raw_claims = self.store.query(
+                        "SELECT * FROM distressed_auction_claims "
+                        "WHERE auction_id=? AND seniority=? AND recovered_cents < shortfall_cents ORDER BY id",
+                        (int(bidder_auc["id"]), seniority),
+                    )
+                    claims = [
+                        c
+                        for c in raw_claims
+                        if self._account_currency(int(c["payout_account_id"])) == currency
+                    ]
+                    if not claims:
+                        continue
+                    unmet = {
+                        int(c["id"]): int(c["shortfall_cents"]) - int(c["recovered_cents"])
+                        for c in claims
+                    }
+                    pool = min(rem, sum(unmet.values()))
+                    allocs = allocate_largest_remainder(pool, unmet)
+                    for claim in claims:
+                        cid = int(claim["id"])
+                        pay = int(allocs.get(cid, 0))
+                        if pay <= 0:
+                            continue
+                        last_txn = self.ledger.transfer(
+                            tick,
+                            escrow_acct,
+                            int(claim["payout_account_id"]),
+                            pay,
+                            kind=tx_kind,
+                            memo=f"{memo} estate claim {cid}",
+                        )
+                        self.store.update(
+                            "distressed_auction_claims",
+                            cid,
+                            recovered_cents=int(claim["recovered_cents"]) + pay,
+                        )
+                        rem -= pay
+                if rem <= 0 and last_txn is not None:
+                    return last_txn
+                gov_acct = self.ledger.ensure_system_account(SYS_GOV, currency_code=currency)
+                return self.ledger.transfer(
+                    tick,
+                    escrow_acct,
+                    gov_acct,
+                    rem,
+                    kind="distress_bid_refund",
+                    memo=memo,
+                )
+        gov_acct = self.ledger.ensure_system_account(SYS_GOV, currency_code=currency)
+        return self.ledger.transfer(
+            tick,
+            escrow_acct,
+            gov_acct,
+            amount_cents,
+            kind="distress_bid_refund",
+            memo=memo,
+        )
+
     def bid_asset(
         self, tick: int, actor_id: int, action: dict[str, Any], *, phase: str = "EXECUTION"
     ) -> dict[str, Any]:
@@ -368,28 +472,12 @@ class DistressedAssetReceivership:
             escrow_acct = self._ensure_escrow_account(tick, auction)
             prior_lead = prior_lead_check
             if prior_lead is not None and str(prior_lead["status"]) == "leading":
-                prev_firm = self.store.query_one(
-                    "SELECT account_id, status FROM firms WHERE id=?",
-                    (int(prior_lead["bidder_firm_id"]),),
-                )
-                refund_dest: int | None = None
-                if (
-                    prev_firm is not None
-                    and str(prev_firm["status"]) in ("private", "listed")
-                    and prev_firm["account_id"] is not None
-                    and self._account_currency(int(prev_firm["account_id"])) == auction_currency
-                ):
-                    refund_dest = int(prev_firm["account_id"])
-                else:
-                    refund_dest = self.ledger.ensure_system_account(
-                        SYS_GOV, currency_code=auction_currency
-                    )
-                refund_txn = self.ledger.transfer(
+                refund_txn = self._refund_escrow_to_bidder_or_estate(
                     tick,
-                    escrow_acct,
-                    refund_dest,
-                    int(prior_lead["bid_cents"]),
-                    kind="distress_bid_refund",
+                    escrow_acct=escrow_acct,
+                    bidder_firm_id=int(prior_lead["bidder_firm_id"]),
+                    amount_cents=int(prior_lead["bid_cents"]),
+                    currency=auction_currency,
                     memo=f"outbid refund auction {auction_id}",
                 )
                 self.store.update(
@@ -482,23 +570,12 @@ class DistressedAssetReceivership:
             if escrow_acct is not None:
                 bal = self.ledger.balance(int(escrow_acct))
                 if bal > 0:
-                    if (
-                        winner_firm is not None
-                        and str(winner_firm["status"]) in ("private", "listed")
-                        and winner_firm["account_id"] is not None
-                        and self._account_currency(int(winner_firm["account_id"])) == currency
-                    ):
-                        refund_dest = int(winner_firm["account_id"])
-                    else:
-                        refund_dest = self.ledger.ensure_system_account(
-                            SYS_GOV, currency_code=currency
-                        )
-                    refund_txn = self.ledger.transfer(
+                    refund_txn = self._refund_escrow_to_bidder_or_estate(
                         tick,
-                        int(escrow_acct),
-                        refund_dest,
-                        bal,
-                        kind="distress_bid_refund",
+                        escrow_acct=int(escrow_acct),
+                        bidder_firm_id=int(winner_firm_id) if winner_firm_id is not None else None,
+                        amount_cents=bal,
+                        currency=currency,
                         memo=f"cancelled auction {auction_id}",
                     )
                     if highest_bid_id is not None:
@@ -622,12 +699,29 @@ class DistressedAssetReceivership:
                 owner_firm_id=int(winner_firm_id),
             )
         if auction["project_id"] is not None:
-            self.store.update(
-                "urban_construction_projects",
-                int(auction["project_id"]),
-                firm_id=int(winner_firm_id),
-                status="completed",
+            # Respect the unique `construction_active_firm` index (one active project per firm):
+            # transfer the project when the buyer has no active project; otherwise close the
+            # bankrupt project record while transferring the parcel and active place cleanly.
+            buyer_has_project = bool(
+                self.store.query_one(
+                    "SELECT 1 FROM urban_construction_projects "
+                    "WHERE firm_id=? AND status IN ('building','completed') AND id<>? LIMIT 1",
+                    (int(winner_firm_id), int(auction["project_id"])),
+                )
             )
+            if buyer_has_project:
+                self.store.update(
+                    "urban_construction_projects",
+                    int(auction["project_id"]),
+                    status="closed",
+                )
+            else:
+                self.store.update(
+                    "urban_construction_projects",
+                    int(auction["project_id"]),
+                    firm_id=int(winner_firm_id),
+                    status="completed",
+                )
         if auction["place_id"] is not None:
             place_row = self.store.query_one(
                 "SELECT metadata_json FROM places WHERE id=?",
@@ -643,6 +737,10 @@ class DistressedAssetReceivership:
                     meta = {"_raw_metadata_preserved": str(place_row["metadata_json"])[:240]}
             meta["acquired_from_auction_id"] = auction_id
             meta["acquired_tick"] = int(tick)
+            if auction["parcel_id"] is not None:
+                meta["parcel_id"] = int(auction["parcel_id"])
+            if auction["building_type"]:
+                meta.setdefault("building_type", str(auction["building_type"]))
             self.store.update(
                 "places",
                 int(auction["place_id"]),
@@ -686,6 +784,8 @@ class DistressedAssetReceivership:
         auction_id = int(auction["id"])
         if auction["parcel_id"] is not None:
             self.store.update("urban_parcels", int(auction["parcel_id"]), owner_firm_id=None)
+        if auction["project_id"] is not None:
+            self.store.update("urban_construction_projects", int(auction["project_id"]), status="closed")
         if auction["place_id"] is not None:
             place_row = self.store.query_one(
                 "SELECT created_tick FROM places WHERE id=?",

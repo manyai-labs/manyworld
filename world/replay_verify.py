@@ -23,6 +23,7 @@ from engine.migrations.v032_production_network import TABLES as PRODUCTION_TABLE
 from engine.migrations.v033_housing_construction import TABLES as HOUSING_TABLES
 from engine.migrations.v034_living_civilization import TABLES as LIVING_CIV_TABLES
 from engine.migrations.v035_living_institutions import TABLES as LIVING_INST_TABLES
+from engine.migrations.v042_distress_credit_and_growth import TABLES as DISTRESS_CREDIT_GROWTH_TABLES
 
 
 # Metadata and checkpoint paths are operational, not simulated world state.
@@ -214,7 +215,8 @@ SEMANTIC_EXTENSIONS = ((17, 22, HOUSEHOLD_DECISION_TABLES), (18, 23, DAILY_TIME_
                        (30, 38, EXTERNAL_RESEARCH_V038_TABLES),
                        (30, 39, EXTERNAL_RESEARCH_V039_TABLES),
                        (30, 40, EXTERNAL_RESEARCH_V040_TABLES),
-                       (30, 41, EXTERNAL_RESEARCH_V041_TABLES))
+                       (30, 41, EXTERNAL_RESEARCH_V041_TABLES),
+                       (31, 42, DISTRESS_CREDIT_GROWTH_TABLES))
 URBAN_TABLES = {"urban_parcels", "urban_construction_projects", "urban_construction_receipts", "urban_projection_history"}
 FRONTIER_TABLES = {"frontier_sites", "frontier_settlements", "frontier_residences",
                    "frontier_tasks", "frontier_votes", "frontier_history"}

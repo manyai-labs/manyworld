@@ -815,8 +815,8 @@ class Firms:
                     if hasattr(self.earned_wages, "holder"):
                         h_row = self.earned_wages.holder(int(wc["id"]))
                         if h_row is not None:
-                            holder_type = str(h_row["holder_type"])
-                            holder_id = int(h_row["holder_id"])
+                            holder_type = str(h_row["owner_type"])
+                            holder_id = int(h_row["owner_id"])
                     if holder_type != "agent":
                         continue
                     holder_alive = self.store.scalar(

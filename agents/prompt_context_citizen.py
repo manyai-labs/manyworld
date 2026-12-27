@@ -420,6 +420,25 @@ class _PromptCitizenContextMixin:
                 "regions": cities,
                 "charter_cost_cents": charter_cost,
                 "corridor_cost_cents": corridor_cost,
+                **(
+                    {
+                        "corridors": [
+                            {
+                                "origin_region_id": int(r["origin_region_id"]),
+                                "destination_region_id": int(r["destination_region_id"]),
+                            }
+                            for r in self.store.query(
+                                "SELECT origin_region_id, destination_region_id FROM city_corridors "
+                                "WHERE status='active' ORDER BY id"
+                            )
+                        ]
+                    }
+                    if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                    and self.store.scalar(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='city_corridors'"
+                    )
+                    else {}
+                ),
             },
             "open_trials": open_trials,
             "press": {"recent_source_events": recent_events, "outlets": outlets},

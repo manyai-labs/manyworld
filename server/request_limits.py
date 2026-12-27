@@ -299,8 +299,10 @@ class ExternalProtocolLimitMiddleware(OAuthRegistrationLimitMiddleware):
 class ExternalConnectionLimitMiddleware(OAuthRegistrationLimitMiddleware):
     """Per-IP and global sliding-window rate limiter for tenant external-agent management routes."""
 
+    # Match any tenant path segment (canonical UUID, {braced}, urn:uuid:, etc.) so
+    # alternate UUID encodings accepted by FastAPI cannot bypass rate-limit accounting.
     _PATH_RE = re.compile(
-        r"^/api/v2/tenants/[0-9a-fA-F-]+/(?:agent-connections(?:/[^/]+(?:/credentials)?)?|agent-policy)/?$"
+        r"^/api/v2/tenants/[^/]+/(?:agent-connections(?:/[^/]+(?:/credentials)?)?|agent-policy)/?$"
     )
 
     def __init__(self, app, *, global_limit=1200, client_limit=60,

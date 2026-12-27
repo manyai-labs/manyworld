@@ -548,7 +548,7 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                 if callable(list_page):
                     try:
                         page_cursor: str | None = None
-                        for _ in range(100):
+                        while True:
                             page_records, next_cursor = await _invoke(
                                 list_page,
                                 tenant_id,
@@ -559,7 +559,6 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                             if page_records:
                                 await _revoke_batch(page_records)
                             if not next_cursor or not page_records:
-                                page_cursor = None
                                 break
                             if next_cursor == page_cursor:
                                 ctx.log_error(
@@ -571,15 +570,6 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                                 )
                                 break
                             page_cursor = next_cursor
-                        else:
-                            if page_cursor is not None:
-                                ctx.log_error(
-                                    "hosted.member.external_revoke_page_limit_reached",
-                                    request=request,
-                                    level=logging.WARNING,
-                                    tenant_id=str(tenant_id),
-                                    target_user_id=str(user_id),
-                                )
                     except Exception as ext_exc:
                         ctx.log_error(
                             "hosted.member.external_list_failed",

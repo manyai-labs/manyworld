@@ -43,7 +43,7 @@ export function AgentConnectionsPanel({ session, run }) {
 
   const refresh = useCallback(async () => {
     const requestId = ++refreshRequestIdRef.current;
-    setBusy(true); setError(""); setPaginationError("");
+    setBusy(true); setLoadingMore(false); setError(""); setPaginationError("");
     try {
       const qs = new URLSearchParams({ run_id: run.run_id }).toString();
       const result = await hostedApi(tenantApiPath(`/agent-connections?${qs}`, session.tenant_id));

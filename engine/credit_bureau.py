@@ -283,7 +283,8 @@ class CitizenCreditBureau:
                 return str(raw).upper()
         first_acct = self.store.scalar(
             "SELECT currency_code FROM accounts WHERE owner_type='agent' AND owner_id=? "
-            "AND kind IN ('checking','savings') ORDER BY CASE kind WHEN 'checking' THEN 0 ELSE 1 END, id LIMIT 1",
+            "AND kind IN ('checking','savings','fx') "
+            "ORDER BY CASE kind WHEN 'checking' THEN 0 WHEN 'fx' THEN 1 ELSE 2 END, id LIMIT 1",
             (int(agent_id),),
             default=None,
         )
@@ -330,7 +331,7 @@ class CitizenCreditBureau:
         for row in self.store.query(
             "SELECT UPPER(COALESCE(currency_code, 'USD')) AS ccy, "
             "COALESCE(SUM(CASE WHEN balance_cents > 0 THEN balance_cents ELSE 0 END), 0) AS total_cash "
-            "FROM accounts WHERE owner_type='agent' AND owner_id=? AND kind IN ('checking','savings') "
+            "FROM accounts WHERE owner_type='agent' AND owner_id=? AND kind IN ('checking','savings','fx') "
             "GROUP BY UPPER(COALESCE(currency_code, 'USD'))",
             (int(agent_id),),
         ):
@@ -409,8 +410,8 @@ class CitizenCreditBureau:
             )
             agent_accts = self.store.query(
                 "SELECT id, kind, currency_code, balance_cents FROM accounts "
-                "WHERE owner_type='agent' AND owner_id=? AND kind IN ('checking','savings') "
-                "ORDER BY CASE kind WHEN 'checking' THEN 0 ELSE 1 END, id",
+                "WHERE owner_type='agent' AND owner_id=? AND kind IN ('checking','savings','fx') "
+                "ORDER BY CASE kind WHEN 'checking' THEN 0 WHEN 'fx' THEN 1 ELSE 2 END, id",
                 (aid,),
             )
 
