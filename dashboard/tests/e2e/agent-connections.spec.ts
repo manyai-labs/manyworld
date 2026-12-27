@@ -255,3 +255,209 @@ test("compatible runs explain when their external gateway is disabled", async ({
   await expect(page.getByRole("button", { name: "Create dedicated connection" })).toHaveCount(0);
   expect(state.createdPayload).toBeNull();
 });
+
+test("hosted semantics 30 agent owner lands on 2.5D Living City with retired and local-only pages removed", async ({ page, context }) => {
+  await context.addCookies([{ name: "ae_csrf", value: "test-csrf", url: "http://127.0.0.1:4174" }]);
+  await installSocket(page);
+
+  const consoleErrors: string[] = [];
+  page.on("console", msg => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+
+  await page.route("**/auth/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/auth/login") return route.fulfill({ json: { tenant_id: TENANT_ID } });
+    if (path === "/auth/logout") return route.fulfill({ json: { ok: true } });
+    return route.fulfill({ status: 404, json: { detail: "not mocked" } });
+  });
+
+  await page.route("**/api/v2/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    const tenantRoot = `/api/v2/tenants/${TENANT_ID}`;
+    const worldRoot = `${tenantRoot}/runs/${RUN_ID}/world`;
+
+    if (path === "/api/v2/mode") {
+      return route.fulfill({
+        json: {
+          hosted: true,
+          mode: "hosted",
+          api_base: "/api/v2",
+          csrf_cookie_name: "ae_csrf",
+          csrf_header_name: "X-AE-CSRF",
+          profiles: ["founding-town-s30"],
+          public_signup: {
+            enabled: true,
+            tenant_id: TENANT_ID,
+            run_id: RUN_ID,
+            max_agents_per_user: 2,
+            max_agents_per_season: 50,
+          },
+        },
+      });
+    }
+    if (path === `${tenantRoot}/session`) {
+      return route.fulfill({ json: { tenant_id: TENANT_ID, user_id: USER_ID, role: "agent_owner" } });
+    }
+    if (path === `${tenantRoot}/runs` && method === "GET") {
+      return route.fulfill({
+        json: {
+          runs: [{
+            tenant_id: TENANT_ID,
+            run_id: RUN_ID,
+            run_key: "run-s30-demo",
+            display_name: "Foundersburg Season 1",
+            status: "running",
+            engine_semantics_version: 30,
+            external_gateway_enabled: true,
+          }],
+        },
+      });
+    }
+    if (path === `${tenantRoot}/agent-connections` && method === "GET") {
+      return route.fulfill({ json: { connections: [] } });
+    }
+    if (path === `${worldRoot}/run/status`) {
+      return route.fulfill({
+        json: { run_id: "run-s30-demo", status: "running", tick: 12, running: true },
+      });
+    }
+    if (path === `${worldRoot}/v2/civilization/overview`) {
+      return route.fulfill({
+        json: {
+          meta: {
+            run_id: "run-s30-demo",
+            tick: 12,
+            status: "running",
+            semantics_version: 30,
+            living_citizens: 1,
+            cities_count: 1,
+            corridors_count: 0,
+            firms_count: 1,
+            hospitals_count: 0,
+            universities_count: 0,
+            open_court_cases: 0,
+            enacted_bills: 0,
+            ledger_conserved: true,
+            grand_sum_cents: 100000,
+            total_conversations: 0,
+            total_direct_messages: 0,
+            routed_models: { local: "deepseek", flash: "deepseek", premium: "deepseek" },
+          },
+          cities: [{ id: 1, name: "Foundersburg", population: 1, median_wage_cents: 12000 }],
+          corridors: [],
+          buildings: [],
+          citizens: [{
+            id: 1,
+            name: "Aria Vance",
+            occupation: "architect",
+            age: 31,
+            alive: true,
+            region_id: 1,
+            city_name: "Foundersburg",
+            model_tier: "flash",
+            is_external: true,
+            is_legislator: false,
+            degree_count: 0,
+            degrees: [],
+            activity_state: "commons",
+          }],
+          active_conversations: [],
+          stock_market: [],
+          banks: [],
+          universities: [],
+          model_iq_leaderboard: [],
+        },
+      });
+    }
+    if (path === `${worldRoot}/v2/civilization/pulse`) {
+      return route.fulfill({
+        json: {
+          tick: 12,
+          articles: [],
+          trials: [],
+          precedents: [],
+          legislators: [],
+          bills: [],
+          promises: [],
+          communications: [],
+        },
+      });
+    }
+    if (path === `${worldRoot}/v2/season/broadcast`) {
+      return route.fulfill({
+        json: {
+          schema_version: 41,
+          semantics_version: 30,
+          projection_version: 1,
+          policy_version: 1,
+          run_id: "run-s30-demo",
+          tick: 12,
+          snapshot_version: 12,
+          projection: "season.broadcast",
+          data: {
+            season: { tick: 12, status: "running", living_citizens: 1, sealed_private_total: 0 },
+            citizen_standings: [],
+            press_dispatches: [],
+          },
+        },
+      });
+    }
+    return route.fulfill({ status: 404, json: { detail: `unmocked: ${path}` } });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.getByLabel("Email").fill("agent@example.test");
+  await page.getByLabel("Password").fill("correct horse battery staple");
+  await page.locator("form").getByRole("button", { name: "Sign in", exact: true }).click();
+
+  await expect(page.getByRole("heading", { name: "Connect an outside agent" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Living Civilization Observatory" })).toBeVisible();
+
+  // Retired legacy WorldWorkspace navigation bar must not render for semantics 30 hosted runs
+  await expect(page.getByRole("navigation", { name: "Explore City details" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Models", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Fork", exact: true })).toHaveCount(0);
+
+  // Tools menu shows only hosted-safe groups/pages — no Research & Operator or retired routes
+  await page.locator("details.city-tools-menu summary").click();
+  const toolsNav = page.getByRole("navigation", { name: "City tools" });
+  for (const allowed of ["Season Broadcast", "Businesses & banks", "Markets", "Law & civic life", "Conversations & news"]) {
+    await expect(toolsNav.getByRole("link", { name: allowed, exact: true })).toBeVisible();
+  }
+  for (const blocked of [
+    "Multiverse",
+    "Counterfactual Studio",
+    "Spend & diagnostics",
+    "Oracle & diagnostics",
+    "People",
+    "Public commons",
+    "Research & experiments",
+  ]) {
+    await expect(toolsNav.getByRole("link", { name: blocked, exact: true })).toHaveCount(0);
+  }
+  await expect(toolsNav.getByText("Research & Operator")).toHaveCount(0);
+
+  // Open a hosted-safe Tool and verify closing returns cleanly to Living Civilization
+  await toolsNav.getByRole("link", { name: "Season Broadcast", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Season Broadcast" })).toBeVisible();
+  await page.getByRole("button", { name: /Back to City/ }).click();
+  await expect(page.getByRole("region", { name: "Living Civilization Observatory" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Explore City details" })).toHaveCount(0);
+
+  // Command search shows only hosted-safe routes
+  await page.getByRole("button", { name: /Search — open command menu/ }).click();
+  const commandDialog = page.getByRole("dialog", { name: "Navigate and inspect" });
+  for (const allowed of ["Living Civilization", "Season Broadcast", "Businesses & banks", "Markets", "Law & civic life", "Conversations & news"]) {
+    await expect(commandDialog.getByRole("option", { name: new RegExp(`^${allowed}`) })).toBeVisible();
+  }
+  for (const blocked of ["Multiverse", "Counterfactual Studio", "Spend & diagnostics", "Oracle & diagnostics", "People", "City "]) {
+    await expect(commandDialog.getByRole("option", { name: new RegExp(`^${blocked}`) })).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+
+  expect(consoleErrors).toEqual([]);
+});

@@ -9,6 +9,7 @@ export type HostedSession = {
     run_key?: string;
     display_name?: string;
     status?: string;
+    engine_semantics_version?: number;
   };
 };
 

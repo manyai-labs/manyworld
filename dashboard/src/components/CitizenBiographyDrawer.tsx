@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { workspaceApi } from "../app/api";
+import { useHostedSession } from "../app/hostedContext";
 import { useModalFocus } from "./useModalFocus";
 import { HouseholdFinances } from "../workspaces/HouseholdFinances";
 import { fmtEnumLabel } from "../workspaces/livingCivTypes";
@@ -105,8 +106,11 @@ export function CitizenBiographyDrawer({
     }
   }, [agentId]);
 
+  const hostedSession = useHostedSession();
+  const scopeTenant = hostedSession?.tenant_id ?? "local";
+  const scopeRun = hostedSession?.run?.run_id ?? runId ?? "";
   const query = useQuery({
-    queryKey: ["living-civ", "citizen-bio", agentId],
+    queryKey: ["living-civ", "citizen-bio", scopeTenant, scopeRun, agentId],
     queryFn: ({ signal }) => workspaceApi<CitizenBioResponse>(`/api/v2/civilization/citizen/${agentId}`, { signal }),
     enabled: agentId !== null,
     retry: false,

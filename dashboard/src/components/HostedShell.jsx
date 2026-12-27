@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { createMemoryRouter, Route, Routes } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { hostedApi, hostedPost } from "../api.js";
@@ -80,9 +81,22 @@ function HostedSpectatorLanding({ spectator }) {
 
 function HostedCityWorkspace({ session, run }) {
   const runSlug = encodeURIComponent(run.run_key || run.run_id);
+  const isLivingCivRun = Number(run.engine_semantics_version || 0) >= 29;
+  const initialEntry = isLivingCivRun
+    ? `/runs/${runSlug}/civilization`
+    : `/runs/${runSlug}/world?population=all`;
   const hostedSession = useMemo(
     () => ({ ...session, run }),
-    [session.tenant_id, session.user_id, session.role, run.run_id, run.run_key, run.display_name, run.status],
+    [
+      session.tenant_id,
+      session.user_id,
+      session.role,
+      run.run_id,
+      run.run_key,
+      run.display_name,
+      run.status,
+      run.engine_semantics_version,
+    ],
   );
   const router = useMemo(
     () => createMemoryRouter(
@@ -93,9 +107,9 @@ function HostedCityWorkspace({ session, run }) {
         </Routes>,
         errorElement: <RouteErrorFallback label="Hosted city workspace" />,
       }],
-      { initialEntries: [`/runs/${runSlug}/world?population=all`] },
+      { initialEntries: [initialEntry] },
     ),
-    [hostedSession, runSlug],
+    [hostedSession, initialEntry],
   );
   return <ErrorBoundary label="Hosted city workspace" resetKey={run.run_id}><RouterProvider router={router} /></ErrorBoundary>;
 }
@@ -407,6 +421,7 @@ function RunDirectory({ config, session, runs, members, busy, error, onRefresh, 
 }
 
 export function HostedShell({ config }) {
+  const queryClient = useQueryClient();
   const [session, setSession] = useState(null);
   const [runs, setRuns] = useState([]);
   const [members, setMembers] = useState([]);
@@ -482,6 +497,7 @@ export function HostedShell({ config }) {
   }, [session, syncRouting]);
 
   async function authenticated(value) {
+    queryClient.clear();
     syncRouting(value, null);
     setSession(value); setSelectedRun(null); setDirectoryOpen(true);
     await refreshDirectory(value);
@@ -493,6 +509,7 @@ export function HostedShell({ config }) {
     try { await hostedPost("/auth/logout"); }
     catch (reason) { if (mountedRef.current) setError(errorMessage(reason)); }
     finally {
+      queryClient.clear();
       syncRouting(null, null);
       if (mountedRef.current) {
         setSession(null); setRuns([]); setMembers([]); setSelectedRun(null);

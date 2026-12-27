@@ -35,7 +35,10 @@ export function LivingCivilizationWorkspace({
   const { runId = "" } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const hosted = Boolean(useHostedSession());
+  const hostedSession = useHostedSession();
+  const hosted = Boolean(hostedSession);
+  const scopeTenant = hostedSession?.tenant_id ?? "local";
+  const scopeRun = hostedSession?.run?.run_id ?? runId;
   const { forkId } = useWorkspaceOutletContext();
   const { theme, toggleTheme } = useTheme();
   const queryClient = useQueryClient();
@@ -121,7 +124,7 @@ export function LivingCivilizationWorkspace({
   });
 
   const overview = useQuery({
-    queryKey: ["living-civ", "overview", runId],
+    queryKey: ["living-civ", "overview", scopeTenant, scopeRun],
     queryFn: ({ signal }) => workspaceApi<OverviewResponse>("/api/v2/civilization/overview", { signal }),
     refetchInterval: query => (
       backgroundPaused || TERMINAL_STATUSES.has(String(query.state.data?.meta.status || "").toLowerCase()) ? false : 4000
@@ -132,7 +135,7 @@ export function LivingCivilizationWorkspace({
   const isTerminal = TERMINAL_STATUSES.has(String(overview.data?.meta.status || "").toLowerCase());
 
   const pulse = useQuery({
-    queryKey: ["living-civ", "pulse", runId],
+    queryKey: ["living-civ", "pulse", scopeTenant, scopeRun],
     queryFn: ({ signal }) => workspaceApi<PulseResponse>("/api/v2/civilization/pulse", { signal }),
     refetchInterval: backgroundPaused || isTerminal ? false : 4000,
     retry: false,
@@ -404,7 +407,7 @@ export function LivingCivilizationWorkspace({
     if (tickParam && tickParam !== "live") preserved.set("tick", tickParam);
     if (forkParam) preserved.set("fork", forkParam);
     const qs = preserved.toString();
-    const target = qs
+    const target = qs && !hosted
       ? `/runs/${encodeURIComponent(effectiveRunId)}/world?${qs}`
       : `/runs/${encodeURIComponent(effectiveRunId)}/civilization`;
     navigate(target, { flushSync: true });
@@ -492,7 +495,9 @@ export function LivingCivilizationWorkspace({
 
       {overview.isError && (
         <p className="lc-empty" role="alert">
-          Could not load civilization overview. Make sure the local server is running.
+          {hosted
+            ? "Could not load civilization overview. Please refresh or try again shortly."
+            : "Could not load civilization overview. Make sure the local server is running."}
         </p>
       )}
 
