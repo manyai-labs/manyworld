@@ -24,9 +24,11 @@ def domain_config(*domains):
 
 def test_every_registered_command_and_commons_operation_is_classified():
     validate_coverage(VALID_TYPES)
-    assert len(ACTION_DOMAIN) == 121
+    assert len(ACTION_DOMAIN) == 123
     assert ACTION_DOMAIN["specify_construction_materials"] == "construction"
     assert ACTION_DOMAIN["rent_construction_home"] == "construction"
+    assert ACTION_DOMAIN["bid_bankrupt_asset"] == "construction"
+    assert ACTION_DOMAIN["file_personal_bankruptcy"] == "personal_finance"
     source = Path(__file__).resolve().parents[1] / "world/commons.py"
     method = next(n for n in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
                   if isinstance(n, ast.FunctionDef) and n.name == "act")
