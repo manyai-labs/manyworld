@@ -404,7 +404,7 @@ export function LivingCivilizationWorkspace({
     if (tickParam && tickParam !== "live") preserved.set("tick", tickParam);
     if (forkParam) preserved.set("fork", forkParam);
     const qs = preserved.toString();
-    const target = qs
+    const target = qs && !hosted
       ? `/runs/${encodeURIComponent(effectiveRunId)}/world?${qs}`
       : `/runs/${encodeURIComponent(effectiveRunId)}/civilization`;
     navigate(target, { flushSync: true });
@@ -492,7 +492,9 @@ export function LivingCivilizationWorkspace({
 
       {overview.isError && (
         <p className="lc-empty" role="alert">
-          Could not load civilization overview. Make sure the local server is running.
+          {hosted
+            ? "Could not load civilization overview. Please refresh or try again shortly."
+            : "Could not load civilization overview. Make sure the local server is running."}
         </p>
       )}
 

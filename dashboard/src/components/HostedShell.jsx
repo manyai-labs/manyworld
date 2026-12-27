@@ -80,9 +80,22 @@ function HostedSpectatorLanding({ spectator }) {
 
 function HostedCityWorkspace({ session, run }) {
   const runSlug = encodeURIComponent(run.run_key || run.run_id);
+  const isLivingCivRun = Number(run.engine_semantics_version || 0) >= 29;
+  const initialEntry = isLivingCivRun
+    ? `/runs/${runSlug}/civilization`
+    : `/runs/${runSlug}/world?population=all`;
   const hostedSession = useMemo(
     () => ({ ...session, run }),
-    [session.tenant_id, session.user_id, session.role, run.run_id, run.run_key, run.display_name, run.status],
+    [
+      session.tenant_id,
+      session.user_id,
+      session.role,
+      run.run_id,
+      run.run_key,
+      run.display_name,
+      run.status,
+      run.engine_semantics_version,
+    ],
   );
   const router = useMemo(
     () => createMemoryRouter(
@@ -93,9 +106,9 @@ function HostedCityWorkspace({ session, run }) {
         </Routes>,
         errorElement: <RouteErrorFallback label="Hosted city workspace" />,
       }],
-      { initialEntries: [`/runs/${runSlug}/world?population=all`] },
+      { initialEntries: [initialEntry] },
     ),
-    [hostedSession, runSlug],
+    [hostedSession, initialEntry],
   );
   return <ErrorBoundary label="Hosted city workspace" resetKey={run.run_id}><RouterProvider router={router} /></ErrorBoundary>;
 }

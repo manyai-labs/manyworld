@@ -86,6 +86,7 @@ const routeGroups: Array<{ label: string; items: RouteItem[] }> = [
 
 const routes = routeGroups.flatMap(group => group.items.map(item => ({ ...item, group: group.label })));
 const routeByPath = new Map(routes.map(route => [route.path, route]));
+const HOSTED_BLOCKED_ROUTES = new Set(["operations", "counterfactual-studio", "multiverse"]);
 
 const livingCivToolGroups: Array<{ label: string; paths: string[] }> = [
   { label: "City Overview", paths: ["season"] },
@@ -178,24 +179,37 @@ export function WorkspaceShell() {
   const commandTrigger = useRef<HTMLButtonElement>(null);
   const commandReturnFocus = useRef<HTMLElement | null>(null);
   const activeSegment = workspaceRouteSegment(location.pathname);
-  const semanticsVersion = Number(modeQuery.data?.semantics_version ?? transport.semanticsVersion ?? 0);
-  const isLivingCiv = !hosted && semanticsVersion >= 29;
+  const semanticsVersion = Number(
+    hosted
+      ? (hostedSession?.run?.engine_semantics_version || transport.semanticsVersion || 0)
+      : (modeQuery.data?.semantics_version ?? transport.semanticsVersion ?? 0),
+  );
+  const isLivingCiv = semanticsVersion >= 29;
   const modePending = !hosted && modeQuery.isPending && semanticsVersion === 0;
-  const availableRoutes = useMemo(
-    () => (hosted
-      ? routes.filter(route => !["civilization", "operations", "counterfactual-studio"].includes(route.path))
-      : isLivingCiv
-        ? routes
-          .filter(route => route.path !== "world" && route.path !== "people")
-          .map(route => (route.path === "operations"
-            ? {
-              ...route,
-              label: "Spend & diagnostics",
-              caption: "Provider spend, runtime readiness, replay & reports",
-            }
-            : route))
-        : routes),
-    [hosted, isLivingCiv],
+  const availableRoutes = useMemo(() => {
+    if (hosted) {
+      return routes.filter(route => {
+        if (HOSTED_BLOCKED_ROUTES.has(route.path)) return false;
+        if (isLivingCiv) return route.path !== "world" && route.path !== "people";
+        return route.path !== "civilization";
+      });
+    }
+    if (isLivingCiv) {
+      return routes
+        .filter(route => route.path !== "world" && route.path !== "people")
+        .map(route => (route.path === "operations"
+          ? {
+            ...route,
+            label: "Spend & diagnostics",
+            caption: "Provider spend, runtime readiness, replay & reports",
+          }
+          : route));
+    }
+    return routes;
+  }, [hosted, isLivingCiv]);
+  const availablePathSet = useMemo(
+    () => new Set(availableRoutes.map(route => route.path)),
+    [availableRoutes],
   );
   const activeRoute = routes.find(route => route.path === activeSegment) || availableRoutes[0];
   const normalizedCommandQuery = commandQuery.trim().toLowerCase();
@@ -349,7 +363,7 @@ export function WorkspaceShell() {
     if (value) setTick(value);
   };
   const openChoice = (choice: CommandChoice) => {
-    const isUnscopedLive = tick === "live" && !observerState.fork;
+    const isUnscopedLive = hosted || (tick === "live" && !observerState.fork);
     const destination = choice.route
       ? workspaceUrl(choice.route.path)
       : choice.result && runId !== null
@@ -397,6 +411,7 @@ export function WorkspaceShell() {
           {isLivingCiv ? (
             livingCivToolGroups.map(group => {
               const items = group.paths
+                .filter(path => availablePathSet.has(path))
                 .map(path => ({
                   path,
                   to: workspaceUrl(path),

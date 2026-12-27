@@ -1,6 +1,6 @@
 import { Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useParams } from "react-router";
-import { HostedSessionContext, type HostedSession } from "./hostedContext";
+import { HostedSessionContext, useHostedSession, type HostedSession } from "./hostedContext";
 import { WorkspaceShell } from "./WorkspaceShell";
 import { useWorkspaceOutletContext } from "../components/FreshnessBadge";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -65,8 +65,9 @@ function CityHost({
 }) {
   const { runId, agentId } = useParams<{ runId?: string; agentId?: string }>();
   const location = useLocation();
+  const hosted = Boolean(useHostedSession());
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
-  const scoped = hasHistoricalOrForkScope(location.search);
+  const scoped = !hosted && hasHistoricalOrForkScope(location.search);
   if (redirectWorld || redirectPeople) {
     if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
     if (isLivingCiv && !scoped) {
@@ -83,6 +84,9 @@ function CityHost({
       );
     }
   }
+  if (!modePending && hosted && !isLivingCiv && !panel && !redirectWorld && !redirectPeople) {
+    return <Navigate to={`/runs/${encodeURIComponent(runId || "")}/world`} replace />;
+  }
   const resolvedPanel = isLivingCiv && livingCivPanel ? livingCivPanel : panel;
   const resetKey = `${location.pathname}${location.search}`;
   const wrappedChildren = children ? (
@@ -92,7 +96,7 @@ function CityHost({
       </Suspense>
     </ErrorBoundary>
   ) : null;
-  if (!scoped && (isLivingCiv || (!redirectWorld && !redirectPeople && !resolvedPanel))) {
+  if (!scoped && (isLivingCiv || (!hosted && !redirectWorld && !redirectPeople && !resolvedPanel))) {
     return (
       <ErrorBoundary label="Living civilization map" resetKey={resetKey}>
         <Suspense fallback={<p role="status" className="world-os-loading">Loading city map…</p>}>
@@ -113,9 +117,10 @@ function CityHost({
 function OverviewRoute() {
   const { runId } = useParams<{ runId?: string }>();
   const location = useLocation();
+  const hosted = Boolean(useHostedSession());
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
   if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
-  if (isLivingCiv && !hasHistoricalOrForkScope(location.search)) {
+  if (isLivingCiv && (hosted || !hasHistoricalOrForkScope(location.search))) {
     return (
       <Navigate
         to={`/runs/${encodeURIComponent(runId || "")}/civilization${validAgentSearch(location.search)}`}
@@ -137,9 +142,10 @@ function WorkspaceFallback() {
 function RecordedCityRedirect() {
   const { runId = "run" } = useParams();
   const location = useLocation();
+  const hosted = Boolean(useHostedSession());
   const { isLivingCiv, modePending } = useWorkspaceOutletContext();
   if (modePending) return <p role="status" className="world-os-loading">Loading…</p>;
-  if (isLivingCiv && !hasHistoricalOrForkScope(location.search)) {
+  if (isLivingCiv && (hosted || !hasHistoricalOrForkScope(location.search))) {
     return (
       <Navigate
         to={`/runs/${encodeURIComponent(runId)}/civilization${validAgentSearch(location.search)}`}
@@ -152,7 +158,7 @@ function RecordedCityRedirect() {
 
 export function WorldOSApp({ hostedSession = null }: { hostedSession?: HostedSession | null } = {}) {
   const location = useLocation();
-  const content = worldOSIndexWorkspace(location.pathname) === "commons" ? (
+  const content = !hostedSession && worldOSIndexWorkspace(location.pathname) === "commons" ? (
     <Routes><Route element={<WorkspaceShell />}>
       <Route path="*" element={<CityHost panel="Public commons"><CommonsWorkspace /></CityHost>} />
     </Route></Routes>
@@ -163,11 +169,11 @@ export function WorldOSApp({ hostedSession = null }: { hostedSession?: HostedSes
         <Route path="overview" element={<OverviewRoute />} />
         <Route path="news-communications" element={<CityHost panel="Conversations & news"><CityInformationPanel /></CityHost>} />
         <Route path="news-communications/:threadId" element={<CityHost panel="Conversations & news"><CityInformationPanel /></CityHost>} />
-        <Route path="commons" element={<CityHost panel="Public commons"><CommonsWorkspace /></CityHost>} />
+        {!hostedSession && <Route path="commons" element={<CityHost panel="Public commons"><CommonsWorkspace /></CityHost>} />}
         <Route path="world" element={<CityHost redirectWorld />} />
         <Route path="live-city" element={<RecordedCityRedirect />} />
-        {!hostedSession && <Route path="civilization" element={<CityHost />} />}
-        <Route path="operations" element={<CityHost panel="Oracle & diagnostics" livingCivPanel="Spend & diagnostics"><CityOperationsWorkspace /></CityHost>} />
+        <Route path="civilization" element={<CityHost />} />
+        {!hostedSession && <Route path="operations" element={<CityHost panel="Oracle & diagnostics" livingCivPanel="Spend & diagnostics"><CityOperationsWorkspace /></CityHost>} />}
         <Route path="people" element={<CityHost panel="People" redirectPeople><PeopleWorkspace /></CityHost>} />
         <Route path="people/:agentId" element={<CityHost panel="People" redirectPeople><PeopleWorkspace /></CityHost>} />
         <Route path="organizations" element={<CityHost panel="Businesses & banks"><OrganizationsWorkspace /></CityHost>} />
@@ -175,10 +181,10 @@ export function WorldOSApp({ hostedSession = null }: { hostedSession?: HostedSes
         <Route path="organizations/:organizationId" element={<CityHost panel="Businesses & banks"><OrganizationsWorkspace /></CityHost>} />
         <Route path="markets" element={<CityHost panel="Markets"><MarketsWorkspace /></CityHost>} />
         <Route path="politics-law" element={<CityHost panel="Law & civic life"><PoliticsLawWorkspace /></CityHost>} />
-        <Route path="experiments" element={<CityHost panel="Research tools"><ExperimentsWorkspace /></CityHost>} />
-        <Route path="experiments/:experimentId" element={<CityHost panel="Research tools"><ExperimentsWorkspace /></CityHost>} />
-        <Route path="counterfactual-studio" element={<CityHost panel="Counterfactual Studio"><CounterfactualStudioWorkspace /></CityHost>} />
-        <Route path="multiverse" element={<CityHost panel="Multiverse"><MultiverseDiffWorkspace /></CityHost>} />
+        {!hostedSession && <Route path="experiments" element={<CityHost panel="Research tools"><ExperimentsWorkspace /></CityHost>} />}
+        {!hostedSession && <Route path="experiments/:experimentId" element={<CityHost panel="Research tools"><ExperimentsWorkspace /></CityHost>} />}
+        {!hostedSession && <Route path="counterfactual-studio" element={<CityHost panel="Counterfactual Studio"><CounterfactualStudioWorkspace /></CityHost>} />}
+        {!hostedSession && <Route path="multiverse" element={<CityHost panel="Multiverse"><MultiverseDiffWorkspace /></CityHost>} />}
         <Route path="season" element={<CityHost panel="Season Broadcast"><SeasonBroadcastView /></CityHost>} />
         <Route path="*" element={<WorkspaceFallback />} />
       </Route>

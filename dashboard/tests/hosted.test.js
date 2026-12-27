@@ -172,9 +172,11 @@ test("hosted roles present exactly the bounded control surface", () => {
   });
 });
 
-test("hosted shell mounts unified WorldOSApp 3D city shell with in-memory router", () => {
+test("hosted shell mounts unified WorldOSApp city shell with Living Civ default for semantics >= 29", () => {
   assert.match(hostedShellSource, /import \{ WorldOSApp \} from "\.\.\/app\/WorldOSApp"/);
   assert.match(hostedShellSource, /createMemoryRouter/);
+  assert.match(hostedShellSource, /Number\(run\.engine_semantics_version \|\| 0\) >= 29/);
+  assert.match(hostedShellSource, /\/runs\/\$\{runSlug\}\/civilization/);
   assert.doesNotMatch(hostedShellSource, /<Observatory\b/);
   assert.match(hostedShellSource, /useEffect\(\(\) => \{\s*syncRouting\(session, selectedRun\);/);
   assert.doesNotMatch(hostedShellSource, /if \(session\) \{\s*configureHostedRouting\(/);
@@ -187,6 +189,33 @@ test("hosted shell mounts unified WorldOSApp 3D city shell with in-memory router
     resolveApiRequest("/api/v2/workspaces/world?tick=live").path,
     `/api/v2/tenants/${TENANT}/runs/${RUN}/world/v2/workspaces/world?tick=live`,
   );
+  assert.equal(
+    resolveApiRequest("/api/v2/civilization/overview").path,
+    `/api/v2/tenants/${TENANT}/runs/${RUN}/world/v2/civilization/overview`,
+  );
+});
+
+test("hosted WorldOSApp and WorkspaceShell block retired and local-only pages", () => {
+  const readSrc = rel => readFileSync(new URL(rel, import.meta.url), "utf8");
+  const worldOs = readSrc("../src/app/WorldOSApp.tsx");
+  const shell = readSrc("../src/app/WorkspaceShell.tsx");
+  const worldWs = readSrc("../src/workspaces/WorldWorkspace.tsx");
+  const livingCiv = readSrc("../src/workspaces/LivingCivilizationWorkspace.tsx");
+
+  assert.match(worldOs, /<Route path="civilization" element=\{<CityHost \/>\} \/>/);
+  for (const blockedPath of ["commons", "operations", "experiments", "counterfactual-studio", "multiverse"]) {
+    assert.match(
+      worldOs,
+      new RegExp(`\\{!hostedSession && <Route path="${blockedPath}"`),
+      `expected ${blockedPath} route to be disabled in hosted mode`,
+    );
+  }
+  assert.match(shell, /HOSTED_BLOCKED_ROUTES = new Set\(\["operations", "counterfactual-studio", "multiverse"\]\)/);
+  assert.match(shell, /hostedSession\?\.run\?\.engine_semantics_version/);
+  assert.match(shell, /const isLivingCiv = semanticsVersion >= 29;/);
+  assert.match(shell, /\.filter\(path => availablePathSet\.has\(path\)\)/);
+  assert.match(worldWs, /path !== "civilization" && path !== "multiverse"/);
+  assert.match(livingCiv, /const target = qs && !hosted/);
 });
 
 test("hosted mode suppresses local-only operator and participant requests across workspaces", () => {
