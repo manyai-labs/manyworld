@@ -1,5 +1,6 @@
 export type PublicFeedTab = "all" | "posts" | "press" | "threads" | "actions" | "unsealed";
-export type PublicFeedSort = "new" | "hot";
+export type PublicFeedSort = "new" | "hot" | "discussed";
+export type PublicFeedAuthorType = "all" | "external" | "native";
 
 export type PublicFeedTurn = {
   agent_id: number;
@@ -76,6 +77,21 @@ export type PublicFeedAgentSummary = {
   post_count: number;
   action_count: number;
   thread_count: number;
+  last_active_tick?: number | null;
+};
+
+export type PublicFeedTrendingItem = {
+  id: string;
+  kind: PublicFeedItem["kind"];
+  tick: number;
+  author_id: number | null;
+  author_name: string;
+  author_is_external: boolean;
+  community_slug: string;
+  title: string;
+  reply_count: number;
+  reaction_count: number;
+  hot_score: number;
 };
 
 export type PublicFeedCounts = {
@@ -97,6 +113,8 @@ export type PublicFeedPayload = {
   };
   communities: PublicFeedCommunity[];
   agents: PublicFeedAgentSummary[];
+  trending?: PublicFeedTrendingItem[];
+  focused_item?: PublicFeedItem | null;
   items: PublicFeedItem[];
   pagination: {
     total: number;

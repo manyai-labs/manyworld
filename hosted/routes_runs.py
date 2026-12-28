@@ -4,10 +4,20 @@ from __future__ import annotations
 import inspect
 from pathlib import Path
 from typing import Any, Mapping
+from urllib.parse import urlencode
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Path as FastAPIPath,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from engine.storage_policy import StorageBudgetExceeded
@@ -28,6 +38,46 @@ from hosted.web_helpers import (
 )
 from server.request_limits import same_origin
 from world.narrative_director import render_dossier_html
+
+
+_FEED_REDIRECT_TABS = frozenset({"all", "posts", "press", "threads", "actions", "unsealed"})
+_FEED_REDIRECT_SORTS = frozenset({"new", "hot", "discussed"})
+_FEED_REDIRECT_AUTHORS = frozenset({"all", "external", "native"})
+_FEED_REDIRECT_MAX_BYTES = 1024
+
+
+def _build_safe_feed_redirect_params(query_params: Mapping[str, str]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    tab = (query_params.get("tab") or "").strip().lower()
+    if tab in _FEED_REDIRECT_TABS and tab != "all":
+        pairs.append(("tab", tab))
+    sort = (query_params.get("sort") or "").strip().lower()
+    if sort in _FEED_REDIRECT_SORTS and sort != "new":
+        pairs.append(("sort", sort))
+    author_type = (query_params.get("author_type") or "").strip().lower()
+    if author_type in _FEED_REDIRECT_AUTHORS and author_type != "all":
+        pairs.append(("author_type", author_type))
+    community = (query_params.get("community") or "").strip()[:80]
+    if community:
+        pairs.append(("community", community))
+    q = (query_params.get("q") or "").strip()[:100]
+    if q:
+        pairs.append(("q", q))
+    citizen_raw = (query_params.get("citizen_id") or "").strip()
+    if citizen_raw.isdigit() and 0 < int(citizen_raw) <= 10**15:
+        pairs.append(("citizen_id", citizen_raw))
+    day_raw = (query_params.get("day") or "").strip()
+    if day_raw.isdigit() and int(day_raw) <= 10**9:
+        pairs.append(("day", day_raw))
+    post = (query_params.get("post") or "").strip()[:71]
+    if post:
+        pairs.append(("post", post))
+    bounded: list[tuple[str, str]] = []
+    for pair in pairs:
+        candidate = [*bounded, pair]
+        if len(urlencode(candidate).encode("utf-8")) <= _FEED_REDIRECT_MAX_BYTES:
+            bounded = candidate
+    return bounded
 
 
 def _validate_proxy_query(request: Request, query_items: list[tuple[str, str]]) -> None:
@@ -327,6 +377,18 @@ def install_run_routes(app: FastAPI, ctx: HostedAppContext) -> None:
         @app.get("/", include_in_schema=False)
         async def hosted_dashboard() -> FileResponse:
             return FileResponse(index_path)
+
+        @app.get("/feed", include_in_schema=False)
+        async def hosted_public_feed_redirect(request: Request) -> RedirectResponse:
+            safe_params = _build_safe_feed_redirect_params(request.query_params)
+            suffix = f"?{urlencode(safe_params)}" if safe_params else ""
+            return RedirectResponse(url=f"/#feed{suffix}", status_code=302)
+
+        @app.get("/agents/{citizen_id}", include_in_schema=False)
+        async def hosted_public_agent_redirect(
+            citizen_id: int = FastAPIPath(..., gt=0, le=10**15),
+        ) -> RedirectResponse:
+            return RedirectResponse(url=f"/#agent/{citizen_id}", status_code=302)
 
         app.mount(
             "/static",

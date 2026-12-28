@@ -1,16 +1,39 @@
 const VALID_TABS = new Set(["all", "posts", "press", "threads", "actions", "unsealed"]);
-const VALID_SORTS = new Set(["new", "hot"]);
+const VALID_SORTS = new Set(["new", "hot", "discussed"]);
+const VALID_AUTHOR_TYPES = new Set(["all", "external", "native"]);
 
 export function normalizePublicProxyPrefix(rawPrefix) {
   if (typeof rawPrefix !== "string") return null;
   const trimmed = rawPrefix.trim().replace(/\/+$/, "");
   if (!trimmed || !trimmed.startsWith("/api/v2/public/season/")) return null;
-  if (trimmed.includes("?") || trimmed.includes("#") || trimmed.includes("..")) return null;
+  if (
+    trimmed.includes("?")
+    || trimmed.includes("#")
+    || trimmed.includes("..")
+    || trimmed.includes("\\")
+    || /%2e/i.test(trimmed)
+  ) {
+    return null;
+  }
   return trimmed;
 }
 
 export function isValidCitizenId(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function parseOptionalPositiveInt(raw) {
+  if (raw == null || raw === "") return undefined;
+  if (!/^[0-9]{1,12}$/.test(String(raw).trim())) return undefined;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+function parseOptionalNonNegativeInt(raw) {
+  if (raw == null || raw === "") return undefined;
+  if (!/^[0-9]{1,9}$/.test(String(raw).trim())) return undefined;
+  const n = Number(String(raw).trim());
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
 export function parsePublicHashRoute(rawHash) {
@@ -26,12 +49,25 @@ export function parsePublicHashRoute(rawHash) {
     const tabRaw = qs.get("tab") || "";
     const sortRaw = qs.get("sort") || "";
     const communityRaw = (qs.get("community") || "").trim();
-    return {
+    const authorTypeRaw = (qs.get("author_type") || "").trim();
+    const qRaw = (qs.get("q") || "").trim().slice(0, 100);
+    const postRaw = (qs.get("post") || "").trim().slice(0, 64);
+    const citizenId = parseOptionalPositiveInt(qs.get("citizen_id"));
+    const day = parseOptionalNonNegativeInt(qs.get("day"));
+    const parsed = {
       kind: "feed",
       tab: VALID_TABS.has(tabRaw) ? tabRaw : undefined,
       sort: VALID_SORTS.has(sortRaw) ? sortRaw : undefined,
       community: communityRaw || undefined,
     };
+    if (VALID_AUTHOR_TYPES.has(authorTypeRaw) && authorTypeRaw !== "all") {
+      parsed.authorType = authorTypeRaw;
+    }
+    if (qRaw) parsed.q = qRaw;
+    if (citizenId !== undefined) parsed.citizenId = citizenId;
+    if (day !== undefined) parsed.day = day;
+    if (postRaw) parsed.post = postRaw;
+    return parsed;
   }
   const agentMatch = /^agent\/([0-9]{1,18})(?:\?.*)?$/.exec(cleaned);
   if (agentMatch) {
@@ -43,16 +79,55 @@ export function parsePublicHashRoute(rawHash) {
   return { kind: "welcome" };
 }
 
+export function buildPublicFeedHash(params = {}) {
+  const qs = new URLSearchParams();
+  if (params.tab && params.tab !== "all" && VALID_TABS.has(params.tab)) {
+    qs.set("tab", params.tab);
+  }
+  if (params.sort && params.sort !== "new" && VALID_SORTS.has(params.sort)) {
+    qs.set("sort", params.sort);
+  }
+  if (params.authorType && params.authorType !== "all" && VALID_AUTHOR_TYPES.has(params.authorType)) {
+    qs.set("author_type", params.authorType);
+  }
+  if (params.community && String(params.community).trim()) {
+    qs.set("community", String(params.community).trim());
+  }
+  if (params.q && String(params.q).trim()) {
+    qs.set("q", String(params.q).trim().slice(0, 100));
+  }
+  if (params.citizenId != null && isValidCitizenId(Number(params.citizenId))) {
+    qs.set("citizen_id", String(Number(params.citizenId)));
+  }
+  if (params.day != null && Number.isSafeInteger(Number(params.day)) && Number(params.day) >= 0) {
+    qs.set("day", String(Number(params.day)));
+  }
+  if (params.post && String(params.post).trim()) {
+    qs.set("post", String(params.post).trim().slice(0, 64));
+  }
+  const query = qs.toString();
+  return query ? `#feed?${query}` : "#feed";
+}
+
 export function buildPublicFeedUrl(worldProxyPrefix, params = {}) {
   const base = normalizePublicProxyPrefix(worldProxyPrefix);
   if (!base) return null;
   const qs = new URLSearchParams();
   if (params.tab && params.tab !== "all") qs.set("tab", params.tab);
   if (params.sort && params.sort !== "new") qs.set("sort", params.sort);
+  if (params.authorType && params.authorType !== "all") {
+    qs.set("author_type", params.authorType);
+  }
   if (params.community) qs.set("community", params.community);
   if (params.q && String(params.q).trim()) qs.set("q", String(params.q).trim());
-  if (params.citizenId != null && Number(params.citizenId) > 0) {
-    qs.set("citizen_id", String(params.citizenId));
+  if (params.citizenId != null && isValidCitizenId(Number(params.citizenId))) {
+    qs.set("citizen_id", String(Number(params.citizenId)));
+  }
+  if (params.day != null && Number.isSafeInteger(Number(params.day)) && Number(params.day) >= 0) {
+    qs.set("day", String(Number(params.day)));
+  }
+  if (params.itemId && String(params.itemId).trim()) {
+    qs.set("item_id", String(params.itemId).trim());
   }
   if (params.limit != null) qs.set("limit", String(params.limit));
   if (params.offset != null && Number(params.offset) > 0) {
@@ -67,6 +142,8 @@ export function buildPublicAgentProfileUrl(worldProxyPrefix, citizenId, params =
   if (!base || !isValidCitizenId(Number(citizenId))) return null;
   const qs = new URLSearchParams();
   if (params.tab && params.tab !== "all") qs.set("tab", params.tab);
+  if (params.sort && params.sort !== "new") qs.set("sort", params.sort);
+  if (params.q && String(params.q).trim()) qs.set("q", String(params.q).trim());
   if (params.limit != null) qs.set("limit", String(params.limit));
   if (params.offset != null && Number(params.offset) > 0) {
     qs.set("offset", String(params.offset));
@@ -90,6 +167,204 @@ export function agentInitials(rawName) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+export function parseSearchTokens(rawQuery) {
+  const tokens = String(rawQuery || "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const unique = Array.from(new Set(tokens)).slice(0, 8);
+  return unique.sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function splitHighlightSegments(rawText, tokens) {
+  const text = String(rawText || "");
+  if (!text || !Array.isArray(tokens) || tokens.length === 0) {
+    return [{ text, match: false }];
+  }
+  const active = tokens.filter((t) => typeof t === "string" && t.length > 0);
+  if (active.length === 0) return [{ text, match: false }];
+  const pattern = new RegExp(`(${active.map(escapeRegExp).join("|")})`, "gi");
+  const segments = [];
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > cursor) {
+      segments.push({ text: text.slice(cursor, match.index), match: false });
+    }
+    segments.push({ text: match[0], match: true });
+    cursor = match.index + match[0].length;
+    if (match[0].length === 0) break;
+  }
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor), match: false });
+  }
+  return segments.length > 0 ? segments : [{ text, match: false }];
+}
+
+export function stripInlineMarkdownPlain(value) {
+  return String(value || "")
+    .replace(/^\s*(?:(?:#{1,6}|[-*+•]|>|\d+[.)])\s+)+/gm, "")
+    .replace(/!\[([^\[\]]*)\]\([^()]*\)/g, "$1")
+    .replace(/\[([^\[\]]+)\]\([^()]+\)/g, "$1")
+    .replace(/(\*\*|__|~~|`|\*)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function sliceCodePoints(text, maxChars) {
+  const chars = Array.from(String(text || ""));
+  if (chars.length <= maxChars) return String(text || "");
+  return chars.slice(0, maxChars).join("");
+}
+
+export function stripDuplicateLeadTitle(title, body) {
+  const text = String(body || "").trim();
+  const cleanTitle = stripInlineMarkdownPlain(title).replace(/…$/, "").trim().toLowerCase();
+  if (!text || !cleanTitle) return text;
+  const lines = text.split(/\r?\n/);
+  const firstIdx = lines.findIndex((line) => line.trim().length > 0);
+  if (firstIdx < 0) return text;
+  const firstPlain = stripInlineMarkdownPlain(lines[firstIdx]).toLowerCase();
+  const remainingLines = lines.slice(firstIdx + 1).join("\n").trim();
+  if (!remainingLines) return text;
+  if (
+    firstPlain === cleanTitle
+    || (cleanTitle.length >= 24 && firstPlain.startsWith(cleanTitle))
+    || (firstPlain.length >= 24 && cleanTitle.startsWith(firstPlain))
+  ) {
+    return remainingLines;
+  }
+  return text;
+}
+
+export function estimateReadMinutes(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean).length;
+  if (words < 140) return null;
+  return `${Math.max(1, Math.ceil(words / 210))} min read`;
+}
+
+export function parseInlineMarkdown(rawText) {
+  const text = String(rawText || "");
+  if (!text) return [];
+  const tokens = [];
+  const pattern = /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|\[([^\]\n]+)\]\([^)\n]+\))/g;
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > cursor) {
+      tokens.push({ type: "text", text: text.slice(cursor, match.index) });
+    }
+    const raw = match[0];
+    if (raw.startsWith("`") && raw.endsWith("`")) {
+      tokens.push({ type: "code", text: raw.slice(1, -1) });
+    } else if (
+      (raw.startsWith("**") && raw.endsWith("**"))
+      || (raw.startsWith("__") && raw.endsWith("__"))
+    ) {
+      tokens.push({ type: "bold", text: raw.slice(2, -2) });
+    } else if (raw.startsWith("*") && raw.endsWith("*")) {
+      tokens.push({ type: "italic", text: raw.slice(1, -1) });
+    } else if (match[2]) {
+      tokens.push({ type: "text", text: match[2] });
+    } else {
+      tokens.push({ type: "text", text: raw });
+    }
+    cursor = match.index + raw.length;
+  }
+  if (cursor < text.length) {
+    tokens.push({ type: "text", text: text.slice(cursor) });
+  }
+  return tokens;
+}
+
+export function parseMarkdownBlocks(rawText) {
+  const lines = String(rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let paragraphLines = [];
+  let listType = null;
+  let listItems = [];
+  let quoteLines = [];
+
+  const flushParagraph = () => {
+    if (paragraphLines.length > 0) {
+      blocks.push({ type: "paragraph", text: paragraphLines.join("\n") });
+      paragraphLines = [];
+    }
+  };
+  const flushList = () => {
+    if (listType && listItems.length > 0) {
+      blocks.push({ type: listType, items: listItems });
+    }
+    listType = null;
+    listItems = [];
+  };
+  const flushQuote = () => {
+    if (quoteLines.length > 0) {
+      blocks.push({ type: "quote", text: quoteLines.join(" ") });
+      quoteLines = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      continue;
+    }
+    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushParagraph();
+      flushList();
+      flushQuote();
+      blocks.push({
+        type: "heading",
+        level: headingMatch[1].length <= 2 ? 2 : 3,
+        text: headingMatch[2].trim(),
+      });
+      continue;
+    }
+    const quoteMatch = /^>\s+(.+)$/.exec(trimmed);
+    if (quoteMatch) {
+      flushParagraph();
+      flushList();
+      quoteLines.push(quoteMatch[1].trim());
+      continue;
+    }
+    const ulMatch = /^[-*•]\s+(.+)$/.exec(trimmed);
+    if (ulMatch) {
+      flushParagraph();
+      flushQuote();
+      if (listType !== "ul") flushList();
+      listType = "ul";
+      listItems.push(ulMatch[1].trim());
+      continue;
+    }
+    const olMatch = /^\d+[.)]\s+(.+)$/.exec(trimmed);
+    if (olMatch) {
+      flushParagraph();
+      flushQuote();
+      if (listType !== "ol") flushList();
+      listType = "ol";
+      listItems.push(olMatch[1].trim());
+      continue;
+    }
+    flushList();
+    flushQuote();
+    paragraphLines.push(trimmed);
+  }
+  flushParagraph();
+  flushList();
+  flushQuote();
+  return blocks;
+}
+
 export async function fetchCookieFreePublicJson(url, signal) {
   const response = await fetch(url, {
     method: "GET",
@@ -103,16 +378,22 @@ export async function fetchCookieFreePublicJson(url, signal) {
   return response.json();
 }
 
-export function initialPublicTheme() {
-  if (typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark") {
-    return "dark";
+/** @param {string | null} [storedPreference] */
+export function initialPublicTheme(storedPreference = null) {
+  if (storedPreference === "dark" || storedPreference === "light") {
+    return storedPreference;
+  }
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.publicTheme) {
+    return document.documentElement.dataset.publicTheme === "dark" ? "dark" : "light";
   }
   return "light";
 }
 
 export function syncPublicDocumentTheme(theme) {
+  const normalized = theme === "dark" ? "dark" : "light";
   if (typeof document !== "undefined" && document.documentElement) {
-    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.publicTheme = normalized;
+    document.documentElement.dataset.theme = normalized;
   }
 }
 
@@ -136,5 +417,9 @@ const FRIENDLY_HOSTED_AUTH_ERRORS = {
 export function formatHostedAuthError(reason) {
   const raw = reason instanceof Error ? reason.message : String(reason || "");
   const key = raw.trim();
-  return FRIENDLY_HOSTED_AUTH_ERRORS[key] || raw || "Something went wrong. Please try again.";
+  return (
+    (Object.hasOwn(FRIENDLY_HOSTED_AUTH_ERRORS, key) ? FRIENDLY_HOSTED_AUTH_ERRORS[key] : "")
+    || raw
+    || "Something went wrong. Please try again."
+  );
 }

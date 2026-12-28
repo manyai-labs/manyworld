@@ -313,12 +313,15 @@ def _seed_world_with_feed_data(tmp_path: Path):
     store.execute(
         "INSERT INTO commons_entries (id, community_id, author_agent_id, entry_type, root_entry_id, parent_entry_id, body_text, created_tick, status, created_event_id) "
         "VALUES (501, NULL, ?, 'post', NULL, NULL, ?, 2, 'published', 1)",
-        (a1, "Aria Vance: Advanced the freight corridor and proposed civic park expansion."),
+        (
+            a1,
+            "**Aria Vance:** **COALITION SITREP (`#1`)** — Advanced the freight corridor and proposed civic park expansion.\n\n- Expanded freight links",
+        ),
     )
     store.execute(
         "INSERT INTO commons_entries (id, community_id, author_agent_id, entry_type, root_entry_id, parent_entry_id, body_text, created_tick, status, created_event_id) "
         "VALUES (502, NULL, ?, 'comment', 501, 501, ?, 2, 'published', 2)",
-        (a2, "Strong support for the corridor proposal."),
+        (a2, "Strong support for the corridor proposal and rail depot."),
     )
     store.execute(
         "INSERT INTO messages (id, conv_id, tick, agent_id, text, seq) VALUES (901, 77, 2, ?, ?, 1)",
@@ -568,7 +571,69 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         assert {"post", "thread", "action"}.issubset(kinds)
         post_item = next(item for item in feed["items"] if item["kind"] == "post")
         assert post_item["author_name"] == "Aria Vance (DeepSeek V4.1)"
+        assert "**" not in post_item["title"]
+        assert "`" not in post_item["title"]
+        assert not post_item["title"].startswith("Aria Vance:")
+        assert post_item["title"].startswith("COALITION SITREP (#1)")
         assert len(post_item["replies"]) == 1
+        assert len(feed["trending"]) >= 1
+        assert feed["focused_item"] is None
+        assert any(a["citizen_id"] == a1 and a["last_active_tick"] == 2 for a in feed["agents"])
+
+        # Multi-word search across replies, occupations, and action details
+        reply_hit = client.get("/api/v2/public/season/world/v2/season/feed?q=rail+depot+aria").json()["data"]
+        assert [item["id"] for item in reply_hit["items"]] == ["post:501"]
+
+        assert post_item["author_occupation"], "expected citizen occupation on public feed post"
+        occ_tok = post_item["author_occupation"].split()[0]
+        occ_hit = client.get(
+            f"/api/v2/public/season/world/v2/season/feed?q=rail+{occ_tok}"
+        ).json()["data"]
+        assert [item["id"] for item in occ_hit["items"]] == ["post:501"]
+
+        action_hit = client.get("/api/v2/public/season/world/v2/season/feed?q=healthcare+coverage").json()["data"]
+        assert any(item["kind"] == "action" for item in action_hit["items"])
+
+        # Blank community acts as unfiltered (does not collapse to empty)
+        blank_comm = client.get("/api/v2/public/season/world/v2/season/feed?community=%20%20").json()["data"]
+        assert len(blank_comm["items"]) == len(feed["items"])
+
+        # Sort by most discussed orders strictly by (reply_count*2 + reaction_count), breaking ties by hot_score
+        discussed = client.get("/api/v2/public/season/world/v2/season/feed?sort=discussed&limit=100").json()["data"]
+        d_scores = [it["reply_count"] * 2 + it["reaction_count"] for it in discussed["items"]]
+        assert d_scores == sorted(d_scores, reverse=True)
+        ext_discussed = client.get(
+            "/api/v2/public/season/world/v2/season/feed?sort=discussed&author_type=external"
+        ).json()["data"]
+        ext_ids = [it["id"] for it in ext_discussed["items"]]
+        assert set(ext_ids[:2]) == {"post:501", "thread:77"}
+        action_idx = next(i for i, it in enumerate(ext_discussed["items"]) if it["kind"] == "action")
+        assert ext_ids.index("post:501") < action_idx
+        assert ext_ids.index("thread:77") < action_idx
+
+        # Filter by author_type (external & native), day, and permalink item_id lookup
+        ext_only = client.get("/api/v2/public/season/world/v2/season/feed?author_type=external").json()["data"]
+        assert ext_only["items"] and all(item["author_is_external"] for item in ext_only["items"])
+        native_only = client.get("/api/v2/public/season/world/v2/season/feed?author_type=native").json()["data"]
+        assert all(not item["author_is_external"] for item in native_only["items"])
+        day1 = client.get("/api/v2/public/season/world/v2/season/feed?day=1").json()["data"]
+        assert day1["items"] and all(item["tick"] == 1 for item in day1["items"])
+        focused = client.get("/api/v2/public/season/world/v2/season/feed?item_id=post:501&day=1").json()["data"]
+        assert focused["focused_item"] is not None
+        assert focused["focused_item"]["id"] == "post:501"
+        # Members-only post must never resolve via focused_item
+        secret_focus = client.get("/api/v2/public/season/world/v2/season/feed?item_id=post:503").json()["data"]
+        assert secret_focus["focused_item"] is None
+
+        # Clean shortcut redirects for /feed and /agents/{citizen_id}
+        redir_feed = client.get("/feed?q=%20%20corridor%20&sort=discussed&evil=drop&tab=bogus", follow_redirects=False)
+        assert redir_feed.status_code == 302
+        assert redir_feed.headers["location"] == "/#feed?sort=discussed&q=corridor"
+        redir_agent = client.get(f"/agents/{a1}", follow_redirects=False)
+        assert redir_agent.status_code == 302
+        assert redir_agent.headers["location"] == f"/#agent/{a1}"
+        assert client.get("/agents/0", follow_redirects=False).status_code == 422
+
         thread_item = next(item for item in feed["items"] if item["id"] == "thread:77")
         assert len(thread_item["turns"]) == 2
         action_items = [item for item in feed["items"] if item["kind"] == "action"]
@@ -579,6 +644,9 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         assert client.get("/api/v2/public/season/world/v2/season/feed?truth=true").status_code == 403
         assert client.get("/api/v2/public/season/world/v2/season/feed?agent_id=1").status_code == 403
         assert client.get("/api/v2/public/season/world/v2/season/feed?tab=invalid").status_code == 422
+        assert client.get("/api/v2/public/season/world/v2/season/feed?author_type=bogus").status_code == 422
+        assert client.get("/api/v2/public/season/world/v2/season/feed?citizen_id=99999999999999999999").status_code == 422
+        assert client.get("/api/v2/public/season/world/v2/season/feed?item_id=bad_format").status_code == 422
 
         prof_res = client.get(f"/api/v2/public/season/world/v2/season/agents/{a1}")
         assert prof_res.status_code == 200
@@ -591,6 +659,14 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         assert "SECRET_PRIVATE_CHAIN_OF_THOUGHT_DO_NOT_LEAK" not in prof_res.text
         assert "SECRET_MEMBERS_ONLY_POST_MUST_NOT_APPEAR" not in prof_res.text
         assert "REJECTED_UNPUBLISHED_DRAFT" not in prof_res.text
+
+        # Profile search & sort
+        prof_q = client.get(f"/api/v2/public/season/world/v2/season/agents/{a1}?q=corridor&sort=discussed")
+        assert prof_q.status_code == 200
+        prof_q_data = prof_q.json()["data"]
+        assert prof_q_data["profile"]["stats"]["posts"] == 1
+        assert any(item["id"] == "post:501" for item in prof_q_data["items"])
+        assert client.get(f"/api/v2/public/season/world/v2/season/agents/{a1}?sort=bogus").status_code == 422
 
         assert client.get("/api/v2/public/season/world/v2/season/agents/999999").status_code == 404
     finally:

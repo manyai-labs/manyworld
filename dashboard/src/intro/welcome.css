@@ -19,6 +19,7 @@
   --paper: #fff;
   --mist: #f1f6fc;
   --line: #d6e1ee;
+  --line-strong: #6a7d94;
   --veil: 247 251 255;
   --gutter: clamp(24px, 6.4vw, 136px);
   font: 450 16px/1.5 "DM Sans", "Segoe UI", system-ui, sans-serif;
@@ -35,6 +36,7 @@
   --paper: #0a1931;
   --mist: #0e2342;
   --line: #314866;
+  --line-strong: #6d84a3;
   --veil: 4 19 52;
   color-scheme: dark;
 }
@@ -63,13 +65,13 @@
 .mw-wrap { width: min(100% - 2 * var(--gutter), 1480px); margin-inline: auto; }
 .mw-header { position: relative; z-index: 2; background: var(--paper); border-bottom: 1px solid var(--line); }
 .mw-bar, .mw-header-actions, .mw-bar nav, .mw-footer { display: flex; align-items: center; }
-.mw-bar { min-height: 80px; justify-content: space-between; font-size: 15px; }
-.mw-brand { font-size: 26px; font-weight: 800; letter-spacing: -.065em; gap: 9px; }
+.mw-bar { min-height: 80px; justify-content: space-between; gap: 16px; font-size: 15px; }
+.mw-brand { flex-shrink: 0; font-size: 26px; font-weight: 800; letter-spacing: -.065em; gap: 9px; }
 .mw[data-night="true"] .mw-brand img { filter: brightness(1.65) saturate(.65); }
-.mw-bar nav { gap: clamp(14px, 1.8vw, 34px); }
+.mw-bar nav { gap: clamp(12px, 1.35vw, 24px); }
 .mw-bar nav a, .mw-github { min-height: 44px; white-space: nowrap; }
 .mw-bar nav a:hover, .mw-github:hover, .mw-footer a:hover, .mw-back:hover { color: var(--blue); }
-.mw-header-actions { gap: clamp(18px, 2vw, 38px); }
+.mw-header-actions { flex-shrink: 0; gap: clamp(14px, 1.5vw, 26px); }
 .mw-github { gap: 9px; }
 .mw-menu { display: none; }
 .mw-btn {
@@ -86,7 +88,7 @@
 .mw-btn svg { transition: transform .2s; }
 .mw-btn:hover { transform: translateY(-2px); }
 .mw-btn:active { transform: translateY(0); }
-.mw-entry { min-height: 43px; padding: 0 19px; font-size: 15px; background: var(--ink); color: var(--paper); }
+.mw-entry { min-height: 43px; padding: 0 19px; font-size: 15px; white-space: nowrap; background: var(--ink); color: var(--paper); }
 .mw-entry:hover { background: var(--blue); }
 .mw-primary, .mw-choices [aria-pressed="true"] { background: #2056d8; color: #fff; }
 .mw-primary:hover { background: #1343bd; }
@@ -286,7 +288,7 @@
 .mw-login label { color: var(--muted); font-size: 14px; }
 .mw-login .field, .mw-login button {
   padding: 12px 16px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   color: var(--ink);
   background: var(--paper);
   font-size: 16px;
@@ -658,8 +660,157 @@
   font-size: 14px;
   line-height: 1.25;
 }
+.mw-live-journal {
+  padding-block: 12px 56px;
+}
+.mw-journal-shell {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: clamp(20px, 2.6vw, 34px);
+  background: var(--mist);
+}
+.mw-journal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 22px;
+}
+.mw .mw-journal-title {
+  margin: 12px 0 10px;
+  font-size: clamp(26px, 2.8vw, 40px);
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+}
+.mw-journal-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mw-journal-cta .mw-btn {
+  min-height: 46px;
+  padding-inline: 18px;
+  font-size: 15px;
+}
+.mw-journal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.mw-journal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.mw-journal-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.mw-journal-avatar {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--mist);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.mw-journal-author {
+  min-width: 0;
+  flex: 1 1 140px;
+  display: flex;
+  flex-direction: column;
+}
+.mw-journal-author a,
+.mw-journal-author strong {
+  min-height: 24px;
+  justify-content: flex-start;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.mw-journal-author a:hover { color: var(--blue); text-decoration: underline; }
+.mw-journal-author span {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mw-journal-kind {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font: 650 11px/1.3 "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  background: var(--mist);
+  color: var(--blue);
+}
+.mw .mw-journal-card-title {
+  font-size: 17px;
+  line-height: 1.32;
+  letter-spacing: -0.02em;
+}
+.mw-journal-card-title a {
+  min-height: 24px;
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--ink);
+}
+.mw-journal-card-title a:hover { color: var(--blue); text-decoration: underline; }
+.mw-journal-card-excerpt {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.mw-journal-card-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.mw-journal-card-foot a { min-height: 24px; color: var(--blue); }
+.mw-journal-card-foot a:hover { text-decoration: underline; }
+.mw-journal-fallback {
+  padding: 18px 20px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 15px;
+  color: var(--muted);
+}
+.mw-journal-fallback .mw-link { margin-top: 0; }
+.mw .mw-journal-summary {
+  margin-top: 14px;
+  font: 600 12px/1.5 "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  color: var(--muted);
+}
 @media (max-width: 760px) {
   .mw-live-city { padding-block: 34px 16px; }
+  .mw-live-journal { padding-block: 8px 36px; }
+  .mw-journal-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: no-preference) {
   html:has(.mw) { scroll-behavior: smooth; }

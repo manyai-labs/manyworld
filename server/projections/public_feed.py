@@ -28,7 +28,67 @@ from server.projections.public_feed_collectors import (
 )
 
 FEED_TABS = ("all", "posts", "press", "threads", "actions", "unsealed")
-FEED_SORTS = ("new", "hot")
+FEED_SORTS = ("new", "hot", "discussed")
+FEED_AUTHOR_TYPES = ("all", "external", "native")
+_MAX_SEARCH_TOKENS = 8
+
+
+def _item_search_haystack(item: dict[str, Any]) -> str:
+    parts: list[str] = [
+        str(item.get("title") or ""),
+        str(item.get("body") or ""),
+        str(item.get("author_name") or ""),
+        str(item.get("author_occupation") or ""),
+        str(item.get("community_slug") or ""),
+        str(item.get("community_name") or ""),
+    ]
+    for tag in item.get("tags") or []:
+        parts.append(str(tag))
+    for turn in item.get("turns") or []:
+        parts.append(str(turn.get("name") or ""))
+        parts.append(str(turn.get("text") or ""))
+    for reply in item.get("replies") or []:
+        parts.append(str(reply.get("author_name") or ""))
+        parts.append(str(reply.get("body") or ""))
+    for action in item.get("actions") or []:
+        parts.append(str(action.get("label") or ""))
+        parts.append(str(action.get("detail") or ""))
+        parts.append(str(action.get("type") or ""))
+    return "\n".join(parts).lower()
+
+
+def _matches_query(item: dict[str, Any], tokens: list[str]) -> bool:
+    if not tokens:
+        return True
+    haystack = _item_search_haystack(item)
+    return all(token in haystack for token in tokens)
+
+
+def _discussed_score(item: dict[str, Any]) -> int:
+    return int(item.get("reply_count") or 0) * 2 + int(item.get("reaction_count") or 0)
+
+
+def _build_trending_highlights(all_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    candidates = [item for item in all_items if item.get("kind") != "action"]
+    candidates.sort(
+        key=lambda item: (-float(item["hot_score"]), -int(item["tick"]), item["id"])
+    )
+    return [
+        {
+            "id": item["id"],
+            "kind": item["kind"],
+            "tick": int(item["tick"]),
+            "author_id": item["author_id"],
+            "author_name": item["author_name"],
+            "author_is_external": bool(item["author_is_external"]),
+            "community_slug": item["community_slug"],
+            "title": item["title"],
+            "reply_count": int(item["reply_count"]),
+            "reaction_count": int(item["reaction_count"]),
+            "hot_score": float(item["hot_score"]),
+        }
+        for item in candidates[:5]
+    ]
 
 
 def _build_agent_directory_summary(
@@ -38,25 +98,44 @@ def _build_agent_directory_summary(
     post_counts: dict[int, int] = defaultdict(int)
     action_counts: dict[int, int] = defaultdict(int)
     thread_counts: dict[int, int] = defaultdict(int)
+    reply_counts: dict[int, int] = defaultdict(int)
+    last_active: dict[int, int] = {}
+
+    def _mark_active(cid: int, tick: int) -> None:
+        prev = last_active.get(cid)
+        if prev is None or tick > prev:
+            last_active[cid] = tick
+
     for item in all_items:
         kind = item["kind"]
         aid = item.get("author_id")
+        item_tick = int(item.get("tick") or 0)
         if kind == "post" and isinstance(aid, int):
             post_counts[aid] += 1
+            _mark_active(aid, item_tick)
+            for reply in item.get("replies") or []:
+                rid = reply.get("author_id")
+                if isinstance(rid, int):
+                    reply_counts[rid] += 1
+                    _mark_active(rid, int(reply.get("tick") or item_tick))
         elif kind == "action" and isinstance(aid, int):
             action_counts[aid] += 1
+            _mark_active(aid, item_tick)
         elif kind == "thread":
-            seen = {
-                t["agent_id"]
-                for t in item.get("turns") or []
-                if isinstance(t.get("agent_id"), int)
-            }
+            seen: set[int] = set()
+            for turn in item.get("turns") or []:
+                participant_id = turn.get("agent_id")
+                if isinstance(participant_id, int):
+                    seen.add(participant_id)
+                    _mark_active(participant_id, int(turn.get("tick") or item_tick))
             for participant_id in seen:
                 thread_counts[participant_id] += 1
+        elif isinstance(aid, int):
+            _mark_active(aid, item_tick)
 
     featured: list[dict[str, Any]] = []
     for cid, entry in directory.items():
-        total_activity = post_counts[cid] + action_counts[cid] + thread_counts[cid]
+        total_activity = post_counts[cid] + action_counts[cid] + thread_counts[cid] + reply_counts[cid]
         if not entry["is_external"] and total_activity == 0:
             continue
         featured.append({
@@ -72,6 +151,7 @@ def _build_agent_directory_summary(
             "post_count": post_counts[cid],
             "action_count": action_counts[cid],
             "thread_count": thread_counts[cid],
+            "last_active_tick": last_active.get(cid),
         })
     featured.sort(
         key=lambda item: (
@@ -80,7 +160,7 @@ def _build_agent_directory_summary(
             item["name"].lower(),
         )
     )
-    return featured[:40]
+    return featured[:120]
 
 
 def build_public_season_feed(
@@ -90,8 +170,11 @@ def build_public_season_feed(
     as_of_tick: int,
     tab: str = "all",
     sort: str = "new",
+    author_type: str = "all",
     citizen_id: int | None = None,
     community: str | None = None,
+    day: int | None = None,
+    item_id: str | None = None,
     q: str | None = None,
     limit: int = 30,
     offset: int = 0,
@@ -128,6 +211,14 @@ def build_public_season_feed(
         "unsealed": len(unsealed),
     }
 
+    focused_item: dict[str, Any] | None = None
+    if item_id and item_id.strip():
+        target_id = item_id.strip()
+        for candidate in all_items:
+            if candidate["id"] == target_id:
+                focused_item = candidate
+                break
+
     by_tab = {
         "all": all_items,
         "posts": posts,
@@ -138,23 +229,33 @@ def build_public_season_feed(
     }
     filtered = list(by_tab.get(tab, all_items))
 
-    if community:
+    if author_type == "external":
+        filtered = [item for item in filtered if item["author_is_external"]]
+    elif author_type == "native":
+        filtered = [item for item in filtered if not item["author_is_external"]]
+
+    if community and community.strip():
         target_slug = community.strip().lower().removeprefix("c/")
         filtered = [item for item in filtered if item["community_slug"].lower() == target_slug]
 
+    if day is not None:
+        filtered = [item for item in filtered if int(item["tick"]) == int(day)]
+
     if q and q.strip():
-        needle = q.strip().lower()
-        filtered = [
-            item
-            for item in filtered
-            if needle in item["title"].lower()
-            or needle in item["body"].lower()
-            or needle in item["author_name"].lower()
-            or any(needle in str(t.get("text", "")).lower() for t in item["turns"])
-        ]
+        tokens = [tok for tok in q.strip().lower().split() if tok][:_MAX_SEARCH_TOKENS]
+        filtered = [item for item in filtered if _matches_query(item, tokens)]
 
     if sort == "hot":
         filtered.sort(key=lambda item: (-float(item["hot_score"]), -int(item["tick"]), item["id"]))
+    elif sort == "discussed":
+        filtered.sort(
+            key=lambda item: (
+                -_discussed_score(item),
+                -float(item["hot_score"]),
+                -int(item["tick"]),
+                item["id"],
+            )
+        )
     else:
         filtered.sort(key=lambda item: (-int(item["tick"]), item["id"]))
 
@@ -208,6 +309,8 @@ def build_public_season_feed(
         },
         "communities": communities_list,
         "agents": _build_agent_directory_summary(resolved_directory, all_items),
+        "trending": _build_trending_highlights(all_items),
+        "focused_item": focused_item,
         "items": page,
         "pagination": {
             "total": total,
@@ -225,6 +328,8 @@ def build_public_agent_profile(
     citizen_id: int,
     as_of_tick: int,
     tab: str = "all",
+    sort: str = "new",
+    q: str | None = None,
     limit: int = 30,
     offset: int = 0,
 ) -> dict[str, Any] | None:
@@ -255,8 +360,9 @@ def build_public_agent_profile(
         principal,
         as_of_tick=as_of_tick,
         tab=tab,
-        sort="new",
+        sort=sort,
         citizen_id=int(citizen_id),
+        q=q,
         limit=limit,
         offset=offset,
         directory=directory,
