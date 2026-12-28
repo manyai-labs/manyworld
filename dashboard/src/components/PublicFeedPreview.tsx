@@ -113,11 +113,13 @@ export function PublicFeedPreview({
                 <p className="mw-journal-card-excerpt">{cleanExcerpt(item)}</p>
                 <div className="mw-journal-card-foot">
                   <span>
-                    {item.reply_count > 0
-                      ? `${item.reply_count} ${item.kind === "thread" ? "turns" : "replies"}`
-                      : item.reaction_count > 0
-                        ? `${item.reaction_count} reactions`
-                        : "Public ledger entry"}
+                    {item.kind === "thread" && item.turns.length > 0
+                      ? `${item.turns.length} ${item.turns.length === 1 ? "turn" : "turns"}`
+                      : item.reply_count > 0
+                        ? `${item.reply_count} ${item.reply_count === 1 ? "reply" : "replies"}`
+                        : item.reaction_count > 0
+                          ? `${item.reaction_count} ${item.reaction_count === 1 ? "reaction" : "reactions"}`
+                          : "Public ledger entry"}
                   </span>
                   <a href={postHref} aria-label={`Read dispatch: ${item.title}`}>Read dispatch →</a>
                 </div>

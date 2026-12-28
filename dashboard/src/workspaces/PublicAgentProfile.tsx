@@ -178,7 +178,18 @@ export function PublicAgentProfile({
 
   return (
     <div className="pf-page" data-theme={theme}>
-      <a className="pf-skip" href="#pf-main">Skip to citizen activity</a>
+      <a
+        className="pf-skip"
+        href="#pf-main"
+        onClick={(event) => {
+          event.preventDefault();
+          const target = document.getElementById("pf-main");
+          target?.focus();
+          target?.scrollIntoView();
+        }}
+      >
+        Skip to citizen activity
+      </a>
       <header className="pf-topbar">
         <div className="pf-topbar-inner">
           <div className="pf-brand-group">
@@ -465,7 +476,7 @@ export function PublicAgentProfile({
             </section>
 
             <p className="pf-privacy-footer">
-              Strictly read-only public citizen view · Private balances, memories, LifePlans, and unsealed direct messages are excluded.
+              Strictly read-only public citizen view · Private balances, memories, LifePlans, and still-sealed direct messages are excluded.
             </p>
           </>
         )}

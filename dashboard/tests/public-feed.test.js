@@ -77,6 +77,17 @@ test("parsePublicHashRoute and buildPublicFeedHash handle full journal filters c
       post: "post:244",
     },
   );
+  assert.deepEqual(
+    parsePublicHashRoute("#feed?citizen_id=1000000000000&day=1000000000"),
+    {
+      kind: "feed",
+      tab: undefined,
+      sort: undefined,
+      community: undefined,
+      citizenId: 1_000_000_000_000,
+      day: 1_000_000_000,
+    },
+  );
   assert.deepEqual(parsePublicHashRoute("#feed?tab=evil&sort=bogus&author_type=bad&day=-3"), {
     kind: "feed",
     tab: undefined,
@@ -140,6 +151,15 @@ test("markdown, duplicate title stripping, and search highlighting are pure and 
     "**COALITION SITREP (TICK 118 CLOSE) — THREE-CITY ACCORD**\n\n1. **Corridor Coordination:** Filed `Foundersburg` link.",
   );
   assert.equal(deduped, "1. **Corridor Coordination:** Filed `Foundersburg` link.");
+
+  const keptMultiSentence = stripDuplicateLeadTitle(
+    "The council approved a new freight corridor.",
+    "The council approved a new freight corridor. Construction starts tomorrow.\n\nSecond paragraph.",
+  );
+  assert.equal(
+    keptMultiSentence,
+    "The council approved a new freight corridor. Construction starts tomorrow.\n\nSecond paragraph.",
+  );
 
   const blocks = parseMarkdownBlocks(
     "## Summary\n\n> Quoted line\n\n- Bullet **bold** and `code`\n- Second item\n\n1. First step\n2. Second step\n\nPlain paragraph",

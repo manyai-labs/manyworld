@@ -64,11 +64,15 @@ def _build_safe_feed_redirect_params(query_params: Mapping[str, str]) -> list[tu
     if q:
         pairs.append(("q", q))
     citizen_raw = (query_params.get("citizen_id") or "").strip()
-    if citizen_raw.isdigit() and 0 < int(citizen_raw) <= 10**15:
-        pairs.append(("citizen_id", citizen_raw))
+    if citizen_raw.isascii() and citizen_raw.isdigit() and len(citizen_raw) <= 20:
+        citizen_num = int(citizen_raw)
+        if 0 < citizen_num <= 10**15:
+            pairs.append(("citizen_id", str(citizen_num)))
     day_raw = (query_params.get("day") or "").strip()
-    if day_raw.isdigit() and int(day_raw) <= 10**9:
-        pairs.append(("day", day_raw))
+    if day_raw.isascii() and day_raw.isdigit() and len(day_raw) <= 20:
+        day_num = int(day_raw)
+        if day_num <= 10**9:
+            pairs.append(("day", str(day_num)))
     post = (query_params.get("post") or "").strip()[:71]
     if post:
         pairs.append(("post", post))

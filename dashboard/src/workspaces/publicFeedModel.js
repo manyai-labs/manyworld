@@ -22,18 +22,23 @@ export function isValidCitizenId(value) {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+const MAX_PUBLIC_CITIZEN_ID = 1_000_000_000_000_000;
+const MAX_PUBLIC_DAY = 1_000_000_000;
+
 function parseOptionalPositiveInt(raw) {
   if (raw == null || raw === "") return undefined;
-  if (!/^[0-9]{1,12}$/.test(String(raw).trim())) return undefined;
-  const n = Number(String(raw).trim());
-  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+  const trimmed = String(raw).trim();
+  if (!/^[0-9]{1,20}$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 && n <= MAX_PUBLIC_CITIZEN_ID ? n : undefined;
 }
 
 function parseOptionalNonNegativeInt(raw) {
   if (raw == null || raw === "") return undefined;
-  if (!/^[0-9]{1,9}$/.test(String(raw).trim())) return undefined;
-  const n = Number(String(raw).trim());
-  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  const trimmed = String(raw).trim();
+  if (!/^[0-9]{1,20}$/.test(trimmed)) return undefined;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 && n <= MAX_PUBLIC_DAY ? n : undefined;
 }
 
 export function parsePublicHashRoute(rawHash) {
@@ -232,11 +237,7 @@ export function stripDuplicateLeadTitle(title, body) {
   const firstPlain = stripInlineMarkdownPlain(lines[firstIdx]).toLowerCase();
   const remainingLines = lines.slice(firstIdx + 1).join("\n").trim();
   if (!remainingLines) return text;
-  if (
-    firstPlain === cleanTitle
-    || (cleanTitle.length >= 24 && firstPlain.startsWith(cleanTitle))
-    || (firstPlain.length >= 24 && cleanTitle.startsWith(firstPlain))
-  ) {
+  if (firstPlain === cleanTitle) {
     return remainingLines;
   }
   return text;

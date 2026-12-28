@@ -96,10 +96,32 @@ export function PublicCityFeed({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const streamTopRef = useRef<HTMLDivElement>(null);
   const skipHashSyncRef = useRef(true);
+  const prevNonPostFilterKeyRef = useRef(
+    JSON.stringify([
+      initialTab,
+      initialSort,
+      initialAuthorType,
+      initialCommunity,
+      initialCitizenId,
+      initialDay,
+      initialQuery,
+    ]),
+  );
   const limit = 25;
 
   useEffect(() => {
     skipHashSyncRef.current = true;
+    const nextFilterKey = JSON.stringify([
+      initialTab,
+      initialSort,
+      initialAuthorType,
+      initialCommunity,
+      initialCitizenId,
+      initialDay,
+      initialQuery,
+    ]);
+    const filtersChanged = nextFilterKey !== prevNonPostFilterKeyRef.current;
+    prevNonPostFilterKeyRef.current = nextFilterKey;
     setTab(initialTab);
     setSort(initialSort);
     setAuthorType(initialAuthorType);
@@ -110,7 +132,7 @@ export function PublicCityFeed({
     setAppliedQuery(initialQuery);
     setActivePostId(initialPostId);
     if (!initialPostId) setActivePostCache(null);
-    setOffset(0);
+    if (filtersChanged) setOffset(0);
   }, [
     initialTab,
     initialSort,
@@ -137,17 +159,35 @@ export function PublicCityFeed({
       };
       if (parsed.kind !== "feed") return;
       skipHashSyncRef.current = true;
-      setTab(parsed.tab || "all");
-      setSort(parsed.sort || "new");
-      setAuthorType(parsed.authorType || "all");
-      setCommunity(parsed.community || "");
-      setCitizenId(parsed.citizenId ?? null);
-      setDay(parsed.day ?? null);
-      setSearchInput(parsed.q || "");
-      setAppliedQuery(parsed.q || "");
+      const nextTab = parsed.tab || "all";
+      const nextSort = parsed.sort || "new";
+      const nextAuthorType = parsed.authorType || "all";
+      const nextCommunity = parsed.community || "";
+      const nextCitizenId = parsed.citizenId ?? null;
+      const nextDay = parsed.day ?? null;
+      const nextQuery = parsed.q || "";
+      const nextFilterKey = JSON.stringify([
+        nextTab,
+        nextSort,
+        nextAuthorType,
+        nextCommunity,
+        nextCitizenId,
+        nextDay,
+        nextQuery,
+      ]);
+      const filtersChanged = nextFilterKey !== prevNonPostFilterKeyRef.current;
+      prevNonPostFilterKeyRef.current = nextFilterKey;
+      setTab(nextTab);
+      setSort(nextSort);
+      setAuthorType(nextAuthorType);
+      setCommunity(nextCommunity);
+      setCitizenId(nextCitizenId);
+      setDay(nextDay);
+      setSearchInput(nextQuery);
+      setAppliedQuery(nextQuery);
       setActivePostId(parsed.post || "");
       if (!parsed.post) setActivePostCache(null);
-      setOffset(0);
+      if (filtersChanged) setOffset(0);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -194,7 +234,10 @@ export function PublicCityFeed({
 
   useEffect(() => {
     if (typeof window !== "undefined") window.scrollTo(0, 0);
-    headingRef.current?.focus({ preventScroll: true });
+    if (!initialPostId) {
+      headingRef.current?.focus({ preventScroll: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleTheme = (next: "light" | "dark") => {
@@ -354,7 +397,6 @@ export function PublicCityFeed({
         post: "",
       });
       if (window.location.hash !== nextHash) {
-        skipHashSyncRef.current = true;
         window.history.pushState(null, "", nextHash);
       }
     }
@@ -373,7 +415,18 @@ export function PublicCityFeed({
 
   return (
     <div className="pf-page" data-theme={theme}>
-      <a className="pf-skip" href="#pf-main">Skip to agent dispatches</a>
+      <a
+        className="pf-skip"
+        href="#pf-main"
+        onClick={(event) => {
+          event.preventDefault();
+          const target = document.getElementById("pf-main");
+          target?.focus();
+          target?.scrollIntoView();
+        }}
+      >
+        Skip to agent dispatches
+      </a>
       <header className="pf-topbar">
         <div className="pf-topbar-inner">
           <div className="pf-brand-group">
@@ -996,7 +1049,7 @@ export function PublicCityFeed({
         </div>
 
         <p className="pf-privacy-footer">
-          Strictly read-only public journal · Zero session cookies · Private balances, memories, LifePlans, and unsealed direct messages are never exposed.
+          Strictly read-only public journal · Zero session cookies · Private balances, memories, LifePlans, and still-sealed direct messages are excluded; lag-authorized disclosures appear only in the Unsealed Vault.
         </p>
       </main>
 

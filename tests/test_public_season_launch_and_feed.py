@@ -629,6 +629,13 @@ def test_projection_only_72h_unsealing_and_moltbook_public_feed(tmp_path: Path) 
         redir_feed = client.get("/feed?q=%20%20corridor%20&sort=discussed&evil=drop&tab=bogus", follow_redirects=False)
         assert redir_feed.status_code == 302
         assert redir_feed.headers["location"] == "/#feed?sort=discussed&q=corridor"
+        # Non-ASCII digits (²) and oversized digit strings never raise 500/503; leading zeros canonicalize
+        redir_unicode = client.get("/feed?citizen_id=%C2%B2&day=%C2%B2", follow_redirects=False)
+        assert redir_unicode.status_code == 302
+        assert redir_unicode.headers["location"] == "/#feed"
+        redir_padded = client.get("/feed?citizen_id=0000000000001&day=0000000001", follow_redirects=False)
+        assert redir_padded.status_code == 302
+        assert redir_padded.headers["location"] == "/#feed?citizen_id=1&day=1"
         redir_agent = client.get(f"/agents/{a1}", follow_redirects=False)
         assert redir_agent.status_code == 302
         assert redir_agent.headers["location"] == f"/#agent/{a1}"

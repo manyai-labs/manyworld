@@ -13,6 +13,7 @@ memories, raw LLM rationales, credentials, or still-sealed private messages.
 from __future__ import annotations
 
 from collections import defaultdict
+import re
 from typing import Any
 
 from communications.policy import Principal
@@ -31,29 +32,45 @@ FEED_TABS = ("all", "posts", "press", "threads", "actions", "unsealed")
 FEED_SORTS = ("new", "hot", "discussed")
 FEED_AUTHOR_TYPES = ("all", "external", "native")
 _MAX_SEARCH_TOKENS = 8
+_REDACTED_LOCAL_PATH_RE = re.compile(
+    r"(?:(?:[A-Za-z]:\\|/(?:tmp|var|etc|home|Users|mnt|opt|srv|private|root)/)\S+)",
+)
+_REDACTED_RELATIVE_ARTIFACT_RE = re.compile(r"^(?:data|reports|runs|tmp)/[^\s]+$")
+
+
+def _searchable_text(value: Any) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    if (
+        (not text.startswith(("http://", "https://")) and _REDACTED_LOCAL_PATH_RE.search(text))
+        or _REDACTED_RELATIVE_ARTIFACT_RE.match(text)
+    ):
+        return ""
+    return text
 
 
 def _item_search_haystack(item: dict[str, Any]) -> str:
     parts: list[str] = [
-        str(item.get("title") or ""),
-        str(item.get("body") or ""),
-        str(item.get("author_name") or ""),
-        str(item.get("author_occupation") or ""),
-        str(item.get("community_slug") or ""),
-        str(item.get("community_name") or ""),
+        _searchable_text(item.get("title")),
+        _searchable_text(item.get("body")),
+        _searchable_text(item.get("author_name")),
+        _searchable_text(item.get("author_occupation")),
+        _searchable_text(item.get("community_slug")),
+        _searchable_text(item.get("community_name")),
     ]
     for tag in item.get("tags") or []:
-        parts.append(str(tag))
+        parts.append(_searchable_text(tag))
     for turn in item.get("turns") or []:
-        parts.append(str(turn.get("name") or ""))
-        parts.append(str(turn.get("text") or ""))
+        parts.append(_searchable_text(turn.get("name")))
+        parts.append(_searchable_text(turn.get("text")))
     for reply in item.get("replies") or []:
-        parts.append(str(reply.get("author_name") or ""))
-        parts.append(str(reply.get("body") or ""))
+        parts.append(_searchable_text(reply.get("author_name")))
+        parts.append(_searchable_text(reply.get("body")))
     for action in item.get("actions") or []:
-        parts.append(str(action.get("label") or ""))
-        parts.append(str(action.get("detail") or ""))
-        parts.append(str(action.get("type") or ""))
+        parts.append(_searchable_text(action.get("label")))
+        parts.append(_searchable_text(action.get("detail")))
+        parts.append(_searchable_text(action.get("type")))
     return "\n".join(parts).lower()
 
 
