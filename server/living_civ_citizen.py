@@ -366,6 +366,11 @@ def build_citizen_biography(
             "stock_value_cents": stock_value_cents,
             "net_worth_cents": cash_cents + savings_cents + stock_value_cents,
         },
+        "credit_profile": (
+            world.economy.credit_bureau.get_profile(aid)
+            if hasattr(world.economy, "credit_bureau") and world.economy.credit_bureau.enabled
+            else None
+        ),
         "portfolio": portfolio,
         "employment": employment,
         "founded_firms": founded_firms,

@@ -492,6 +492,7 @@ class HostedAppContext:
         spectator_unseal_lag_ticks: int | None = None,
         spectator_public_signup_enabled: bool = False,
         spectator_max_agents_per_user: int | None = None,
+        spectator_unlimited_agents: bool = False,
         max_proxy_response_bytes: Callable[[], int],
         bounded_world_response: Callable[[Any], Any],
     ) -> None:
@@ -515,6 +516,7 @@ class HostedAppContext:
         self.spectator_unseal_lag_ticks = spectator_unseal_lag_ticks
         self.spectator_public_signup_enabled = spectator_public_signup_enabled
         self.spectator_max_agents_per_user = spectator_max_agents_per_user
+        self.spectator_unlimited_agents = spectator_unlimited_agents
         self.max_proxy_response_bytes = max_proxy_response_bytes
         self.bounded_world_response = bounded_world_response
 

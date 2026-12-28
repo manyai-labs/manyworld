@@ -72,6 +72,14 @@ def _build_parcels_and_buildings(
             "region_id": int(frow["region_id"]) if frow["region_id"] is not None else None,
         }
     firm_prices_early = _latest_firm_prices(store)
+    auctions_by_firm: dict[int, dict[str, Any]] = {}
+    if _has_table(store, "distressed_asset_auctions"):
+        for arow in store.query(
+            "SELECT id, firm_id, project_id, parcel_id, place_id, region_id, zone_key, "
+            "building_type, x, y, status, reserve_price_cents, highest_bid_cents, auction_ends_tick "
+            "FROM distressed_asset_auctions ORDER BY id"
+        ):
+            auctions_by_firm[int(arow["firm_id"])] = dict(arow)
 
     seen_place_ids: set[int] = set()
     if _has_table(store, "urban_construction_projects"):
@@ -82,20 +90,35 @@ def _build_parcels_and_buildings(
             "WHERE u.status IN ('building','completed') ORDER BY u.id"
         )):
             b = dict(row)
-            if b.get("place_id") is not None:
-                seen_place_ids.add(int(b["place_id"]))
             fid = int(b["firm_id"])
             finfo = firm_meta_by_id.get(fid, {})
+            auc = auctions_by_firm.get(fid)
+            if auc is not None and str(auc.get("status")) in ("sold", "reclaimed"):
+                # Superseded by auction sale (project ownership transferred or reclaimed).
+                continue
+            is_auctioning = (
+                auc is not None
+                and str(auc.get("status")) == "auctioning"
+                and (
+                    auc.get("project_id") is None
+                    or int(auc["project_id"]) == int(b["id"])
+                    or (b.get("place_id") is not None and auc.get("place_id") is not None and int(auc["place_id"]) == int(b["place_id"]))
+                )
+            )
+            if b.get("place_id") is not None:
+                seen_place_ids.add(int(b["place_id"]))
             is_univ = fid in edu_school_firm_ids
             btype = "university" if is_univ else str(b["template_key"])
             fname = finfo.get("name") or firm_names.get(fid)
             display_name, subtitle = _friendly_place_title(
                 fname or btype, btype, fname, is_university=is_univ
             )
-            status_val = str(b["status"])
+            status_val = "auction" if is_auctioning else str(b["status"])
+            if is_auctioning and auc is not None:
+                subtitle = f"Auction · Ends day {int(auc['auction_ends_tick'])}"
             req_tick = int(b["requested_tick"]) if b.get("requested_tick") is not None else None
             comp_tick = int(b["completion_tick"]) if b.get("completion_tick") is not None else None
-            if status_val == "completed":
+            if status_val in ("completed", "auction"):
                 construction_progress = 1.0
             elif req_tick is not None and comp_tick is not None:
                 construction_progress = round(
@@ -104,7 +127,7 @@ def _build_parcels_and_buildings(
                 )
             else:
                 construction_progress = 0.35
-            buildings.append({
+            project_entry: dict[str, Any] = {
                 "id": f"project:{b['id']}",
                 "project_id": int(b["id"]),
                 "place_id": int(b["place_id"]) if b.get("place_id") is not None else None,
@@ -132,7 +155,13 @@ def _build_parcels_and_buildings(
                 "y": float(b["y"]),
                 "occupant_count": 0,
                 "occupant_ids": [],
-            })
+            }
+            if is_auctioning and auc is not None:
+                project_entry["auction_id"] = int(auc["id"])
+                project_entry["auction_ends_tick"] = int(auc["auction_ends_tick"])
+                project_entry["reserve_price_cents"] = int(auc["reserve_price_cents"])
+                project_entry["highest_bid_cents"] = int(auc["highest_bid_cents"] or 0)
+            buildings.append(project_entry)
 
     if _has_table(store, "places"):
         for row in store.query("SELECT * FROM places WHERE active=1 ORDER BY id"):
@@ -166,11 +195,22 @@ def _build_parcels_and_buildings(
             display_name, subtitle = _friendly_place_title(
                 raw_name, btype, fname, is_university=is_univ
             )
-            buildings.append({
+            auc = auctions_by_firm.get(firm_id) if firm_id is not None else None
+            if auc is not None and str(auc.get("status")) in ("sold", "reclaimed"):
+                continue
+            if (
+                auc is not None
+                and str(auc.get("status")) == "auctioning"
+                and auc.get("place_id") is not None
+                and pid != int(auc["place_id"])
+            ):
+                continue
+            is_auctioning = bool(auc is not None and str(auc.get("status")) == "auctioning")
+            building_entry: dict[str, Any] = {
                 "id": f"place:{pid}",
                 "project_id": None,
                 "place_id": pid,
-                "parcel_id": None,
+                "parcel_id": int(auc["parcel_id"]) if is_auctioning and auc and auc.get("parcel_id") is not None else None,
                 "region_id": (
                     int(rdict["region_id"])
                     if rdict.get("region_id") is not None
@@ -179,7 +219,11 @@ def _build_parcels_and_buildings(
                 "building_type": btype,
                 "name": raw_name,
                 "display_name": display_name,
-                "subtitle": subtitle,
+                "subtitle": (
+                    f"Auction · Ends day {int(auc['auction_ends_tick'])}"
+                    if is_auctioning and auc is not None
+                    else subtitle
+                ),
                 "firm_id": firm_id,
                 "firm_name": fname,
                 "firm_status": finfo.get("status") if firm_id is not None else None,
@@ -187,7 +231,7 @@ def _build_parcels_and_buildings(
                 "firm_inventory": finfo.get("inventory") if firm_id is not None else None,
                 "last_price_cents": firm_prices_early.get(firm_id) if firm_id is not None else None,
                 "is_university": is_univ,
-                "status": "completed",
+                "status": "auction" if is_auctioning else "completed",
                 "zone_key": (
                     "civic"
                     if btype in {
@@ -197,6 +241,7 @@ def _build_parcels_and_buildings(
                         "university",
                         "public_commons",
                         "licensing_office",
+                        "emergency_shelter",
                     }
                     else (
                         "residential"
@@ -210,11 +255,56 @@ def _build_parcels_and_buildings(
                 "y": float(rdict["y"]) if rdict.get("y") is not None else 0.5,
                 "occupant_count": 0,
                 "occupant_ids": [],
-            })
+            }
+            if is_auctioning and auc is not None:
+                building_entry["auction_id"] = int(auc["id"])
+                building_entry["auction_ends_tick"] = int(auc["auction_ends_tick"])
+                building_entry["reserve_price_cents"] = int(auc["reserve_price_cents"])
+                building_entry["highest_bid_cents"] = int(auc["highest_bid_cents"] or 0)
+            buildings.append(building_entry)
 
     existing_firm_ids = {int(b["firm_id"]) for b in buildings if b.get("firm_id") is not None}
     for fid, finfo in firm_meta_by_id.items():
         if finfo["status"] == "bankrupt" and fid not in existing_firm_ids:
+            auc = auctions_by_firm.get(fid)
+            if auc is not None:
+                if str(auc.get("status")) in ("sold", "reclaimed"):
+                    continue
+                if str(auc.get("status")) == "auctioning":
+                    display_name, _subtitle = _friendly_place_title(
+                        finfo["name"], str(auc.get("building_type") or "retail"), finfo["name"]
+                    )
+                    buildings.append({
+                        "id": f"auction:{int(auc['id'])}",
+                        "project_id": int(auc["project_id"]) if auc.get("project_id") is not None else None,
+                        "place_id": int(auc["place_id"]) if auc.get("place_id") is not None else None,
+                        "parcel_id": int(auc["parcel_id"]) if auc.get("parcel_id") is not None else None,
+                        "region_id": int(auc["region_id"]),
+                        "building_type": str(auc.get("building_type") or "retail"),
+                        "name": f"{finfo['name']} (Auction)",
+                        "display_name": display_name,
+                        "subtitle": f"Auction · Ends day {int(auc['auction_ends_tick'])}",
+                        "firm_id": fid,
+                        "firm_name": finfo["name"],
+                        "firm_status": "bankrupt",
+                        "firm_sector": finfo["sector"],
+                        "firm_inventory": 0,
+                        "last_price_cents": firm_prices_early.get(fid),
+                        "is_university": False,
+                        "status": "auction",
+                        "auction_id": int(auc["id"]),
+                        "auction_ends_tick": int(auc["auction_ends_tick"]),
+                        "reserve_price_cents": int(auc["reserve_price_cents"]),
+                        "highest_bid_cents": int(auc["highest_bid_cents"] or 0),
+                        "zone_key": str(auc.get("zone_key") or "commercial"),
+                        "ring": 0,
+                        "slot_index": fid % 12,
+                        "x": float(auc["x"]),
+                        "y": float(auc["y"]),
+                        "occupant_count": 0,
+                        "occupant_ids": [],
+                    })
+                    continue
             display_name, _subtitle = _friendly_place_title(
                 finfo["name"], "retail", finfo["name"]
             )
@@ -785,4 +875,14 @@ def build_civilization_overview(
         "banks": _build_banks(store, region_names=region_names),
         "stock_market": stock_market,
         "universities": universities,
+        "city_pressures": (
+            e.city_growth.latest_pressures()
+            if hasattr(e, "city_growth") and e.city_growth.enabled
+            else []
+        ),
+        "bankrupt_auctions": (
+            e.distress.open_auctions(limit=12)
+            if hasattr(e, "distress") and e.distress.enabled
+            else []
+        ),
     }

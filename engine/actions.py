@@ -344,6 +344,10 @@ class ActionExecutor(
                     self.engine_semantics_version >= 24
                     and atype in HOUSING_ACTION_TYPES
                     and result.get("idempotent") is True
+                ) or (
+                    self.engine_semantics_version >= 31
+                    and atype in {"bid_bankrupt_asset", "file_personal_bankruptcy"}
+                    and result.get("idempotent_retry") is True
                 )
                 if (self.engine_semantics_version >= 11 and result.get("ok")
                         and not idempotent_retry and atype not in (EDUCATION_ACTION_TYPES | PRODUCTION_ACTION_TYPES)):

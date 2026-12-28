@@ -36,7 +36,7 @@ from research.hashing import (
 
 def test_semantics30_constants_and_helper():
     assert EXTERNAL_RESEARCH_SEMANTICS_VERSION == 30
-    assert CURRENT_ENGINE_SEMANTICS_VERSION == 30
+    assert CURRENT_ENGINE_SEMANTICS_VERSION >= 30
     assert 30 in SUPPORTED_ENGINE_SEMANTICS
     assert is_external_research_semantics(30) is True
     assert is_external_research_semantics(29) is False
@@ -50,7 +50,7 @@ def test_fresh_v41_schema_and_hash_contract_v17(tmp_path: Path):
     store = Store(str(tmp_path / "sem30.db"))
     try:
         store.init_run_meta("sem30", 42, {"engine_semantics_version": 30})
-        assert SCHEMA_VERSION == 41
+        assert SCHEMA_VERSION >= 41
         for fn in (v036_verify, v037_verify, v038_verify, v039_verify, v040_verify, v041_verify):
             fn(store.conn)
         verified = verify_hash_contract(store)
@@ -96,10 +96,10 @@ def test_v35_to_v41_upgrade_idempotent_and_v16_compatible(tmp_path: Path, monkey
         v16_pre = table_digest(s_old, "commons_feed_policies", contract=load_hash_contract(LIVING_INST_CONTRACT_PATH))
         s_old.close()
 
-    # Reopen on v41 binary: migrates cleanly and backfills cached_in_tokens.
+    # Reopen on current binary: migrates cleanly and backfills cached_in_tokens.
     s_new = Store(str(db_path))
     try:
-        assert int(s_new.scalar("SELECT schema_version FROM run_meta WHERE id=1")) == 41
+        assert int(s_new.scalar("SELECT schema_version FROM run_meta WHERE id=1")) == SCHEMA_VERSION
         assert int(s_new.scalar("SELECT cached_in_tokens FROM llm_calls LIMIT 1")) == 123
         v16_verified = verify_hash_contract(s_new, load_hash_contract(LIVING_INST_CONTRACT_PATH))
         assert v16_verified["contract_id"] == "hash-contract-v16"
@@ -117,7 +117,7 @@ def test_v35_to_v41_upgrade_idempotent_and_v16_compatible(tmp_path: Path, monkey
     # Reopen again: idempotent (no new migrations applied).
     s_again = Store(str(db_path))
     try:
-        assert int(s_again.scalar("SELECT MAX(version) FROM schema_migrations")) == 41
+        assert int(s_again.scalar("SELECT MAX(version) FROM schema_migrations")) == SCHEMA_VERSION
     finally:
         s_again.close()
 

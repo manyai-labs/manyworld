@@ -450,6 +450,18 @@ const KIND_CODES: Record<string, string> = {
   political_promise_evaluated: "CPME",
   news_article_audited: "NAUD",
 
+  /* -- distress receivership, credit bureau & city growth (Semantics 31) -- */
+  loan_denied_credit_bureau: "LNCB",
+  credit_score_updated: "CRSC",
+  personal_bankruptcy_filed: "PBNK",
+  citizen_evicted: "EVCT",
+  citizen_rehoused: "RHSD",
+  bankrupt_auction_opened: "DAOP",
+  bankrupt_auction_bid: "DABD",
+  bankrupt_asset_sold: "DASL",
+  bankrupt_asset_reclaimed: "DARC",
+  city_expansion_signal: "CEXP",
+
   /* -- run operations and fixtures -- */
   checkpoint_failed: "CKPF",
   checkpoint_prune_failed: "CKPP",

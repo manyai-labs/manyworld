@@ -948,6 +948,7 @@ body:has(.city-shell--civilization) {
   background: var(--ae-surface-2);
   border-bottom: 1px solid var(--ae-border-soft);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
@@ -1046,6 +1047,7 @@ body:has(.city-shell--civilization) {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .lc-kpi-label {
@@ -1060,6 +1062,7 @@ body:has(.city-shell--civilization) {
   font-weight: 700;
   font-family: var(--ae-font-mono);
   color: var(--ae-text-hi);
+  overflow-wrap: anywhere;
 }
 
 .lc-empty {
@@ -1206,4 +1209,10 @@ body:has(.city-shell--civilization) {
   outline: 2px solid #facc15;
   outline-offset: 2px;
   filter: drop-shadow(0 0 2px #070e18);
+}
+
+[data-theme="light"] .lc-map-svg g[role="button"]:focus-visible {
+  outline: 2px solid #0f2035;
+  outline-offset: 2px;
+  filter: drop-shadow(0 0 2px #ffffff);
 }

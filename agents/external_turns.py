@@ -12,7 +12,10 @@ from engine.event_visibility import (
     public_reportable_event_kinds,
 )
 from engine.local_participation import residence_changed_after
-from engine.semantics import AGENT_HARNESS_SEMANTICS_VERSION
+from engine.semantics import (
+    AGENT_HARNESS_SEMANTICS_VERSION,
+    DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION,
+)
 from engine.store import load_json
 from .external_contract import ExternalAgentError
 from .participant import ParticipantError
@@ -103,6 +106,21 @@ class _ExternalTurnsMixin:
                   "metrics": metrics, "market": prices, "recent_public_events": public_events}
         if actor_id is not None and self.economy.ballots.active(self.store.tick + 1):
             result["upcoming_ballots"] = self.economy.ballots.upcoming_choices(actor_id, self.store.tick + 1)
+        if self.economy.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            if hasattr(self.economy, "city_growth"):
+                result["city_pressures"] = self.economy.city_growth.latest_pressures()
+            if hasattr(self.economy, "distress"):
+                result["bankrupt_auctions"] = self.economy.distress.open_auctions(limit=12)
+            if actor_id is not None and hasattr(self.economy, "credit_bureau"):
+                profile = self.economy.credit_bureau.get_profile(actor_id)
+                if profile is not None:
+                    can_file, _reason = self.economy.credit_bureau.can_file_bankruptcy(
+                        self.store.tick, actor_id
+                    )
+                    result["credit_profile"] = {
+                        **profile,
+                        "can_file_bankruptcy": bool(can_file),
+                    }
         return result
 
     def _next_wake_tick(self, auth: dict[str, Any], earliest: int) -> int:

@@ -26,7 +26,8 @@ PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION = 28
 FROZEN_LEGACY_MAX_SEMANTICS_VERSION = PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
 LIVING_CIVILIZATION_SEMANTICS_VERSION = 29
 EXTERNAL_RESEARCH_SEMANTICS_VERSION = 30
-CURRENT_ENGINE_SEMANTICS_VERSION = EXTERNAL_RESEARCH_SEMANTICS_VERSION
+DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION = 31
+CURRENT_ENGINE_SEMANTICS_VERSION = DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
 SUPPORTED_ENGINE_SEMANTICS = (
     *range(1, LEGACY_ENGINE_SEMANTICS_VERSION + 1),
     EDUCATION_SEMANTICS_VERSION,
@@ -38,6 +39,7 @@ SUPPORTED_ENGINE_SEMANTICS = (
     PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
     LIVING_CIVILIZATION_SEMANTICS_VERSION,
     EXTERNAL_RESEARCH_SEMANTICS_VERSION,
+    DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION,
 )
 KERNEL_V2_VERSION = 2
 
@@ -156,3 +158,15 @@ def is_external_research_semantics(config_or_version: Mapping[str, Any] | int | 
     if raw is None:
         return False
     return validate_engine_semantics_version(raw) >= EXTERNAL_RESEARCH_SEMANTICS_VERSION
+
+
+def is_distress_credit_growth_semantics(config_or_version: Mapping[str, Any] | int | None) -> bool:
+    """Return True when the run targets Semantics 31+ distress, credit bureau, and city growth."""
+    if isinstance(config_or_version, int) and not isinstance(config_or_version, bool):
+        return config_or_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+    if not isinstance(config_or_version, Mapping):
+        return False
+    raw = config_or_version.get("engine_semantics_version")
+    if raw is None:
+        return False
+    return validate_engine_semantics_version(raw) >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION

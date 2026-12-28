@@ -14,6 +14,7 @@ from .city_models import (
 )
 from .keyed_random import person_key
 from .ledger import SYS_EXTERNAL
+from .semantics import DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
 
 
 class _CityPlacesMixin:
@@ -154,6 +155,8 @@ class _CityPlacesMixin:
             )
             self._ensure_clerk(
                 region, agency_id, office_id, tick=tick, allow_promotion=False)
+            if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+                self._ensure_emergency_shelter(region, tick)
         self._sync_firm_workplaces(tick)
         self._sync_routine_leases(tick)
         self.establish_effective_presence(tick)
@@ -394,12 +397,24 @@ class _CityPlacesMixin:
                 tick=tick,
                 metadata={"sector": str(firm["sector"] or "")},
             )
-        self.store.execute(
-            "UPDATE places SET active=0,closed_tick=? "
-            "WHERE kind='firm_workplace' AND active=1 AND owner_id IN "
-            "(SELECT id FROM firms WHERE status='bankrupt')",
-            (int(tick),),
-        )
+        if self.e.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION and self.store.scalar(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='distressed_asset_auctions'"
+        ):
+            self.store.execute(
+                "UPDATE places SET active=0,closed_tick=? "
+                "WHERE kind='firm_workplace' AND active=1 AND owner_id IN "
+                "(SELECT id FROM firms WHERE status='bankrupt') "
+                "AND id NOT IN (SELECT place_id FROM distressed_asset_auctions "
+                "WHERE status='auctioning' AND place_id IS NOT NULL)",
+                (int(tick),),
+            )
+        else:
+            self.store.execute(
+                "UPDATE places SET active=0,closed_tick=? "
+                "WHERE kind='firm_workplace' AND active=1 AND owner_id IN "
+                "(SELECT id FROM firms WHERE status='bankrupt')",
+                (int(tick),),
+            )
 
     def register_firm_workplace(self, firm_id: int, tick: int) -> int | None:
         if not self.enabled:
@@ -536,6 +551,36 @@ class _CityPlacesMixin:
             (int(tick), int(agent_id), slot, int(desired_place_id)),
         )
 
+    def _ensure_emergency_shelter(self, region, tick: int) -> int:
+        region_id = int(region["id"])
+        region_key = str(region["region_key"])
+        return self._ensure_place(
+            place_key=f"region:{region_key}:shelter",
+            region=region,
+            name=f"{region['name']} Civic Emergency Shelter",
+            kind="public_commons",
+            owner_type="region",
+            owner_id=region_id,
+            capacity=None,
+            tick=tick,
+            metadata={"building_type": "emergency_shelter"},
+        )
+
+    def _emergency_shelter_place(self, region_id: int, tick: int) -> int | None:
+        place_id = self.store.scalar(
+            "SELECT id FROM places WHERE region_id=? AND kind='public_commons' "
+            "AND active=1 AND metadata_json LIKE '%\"building_type\":\"emergency_shelter\"%' "
+            "ORDER BY id LIMIT 1",
+            (int(region_id),),
+            default=None,
+        )
+        if place_id is not None:
+            return int(place_id)
+        region = self.store.query_one("SELECT * FROM regions WHERE id=?", (int(region_id),))
+        if region is None:
+            return None
+        return self._ensure_emergency_shelter(region, tick)
+
     def _home_place(self, region_id: int, agent_id: int, tick=None, *, include_rental=True):
         if self.engine_semantics_version >= 24 and include_rental:
             rented = self.e.housing.home(self.store.tick if tick is None else tick, region_id, agent_id)
@@ -617,7 +662,8 @@ class _CityPlacesMixin:
                 return int(workplace), "routine_work", firm_id
         commons = self.store.scalar(
             "SELECT id FROM places WHERE region_id=? AND kind='public_commons' "
-            "AND active=1 ORDER BY id LIMIT 1",
+            "AND active=1 AND COALESCE(json_extract(metadata_json, '$.building_type'), '')<>'emergency_shelter' "
+            "ORDER BY id LIMIT 1",
             (int(agent["region_id"]),), default=None)
         if commons is None:
             return None
@@ -647,6 +693,29 @@ class _CityPlacesMixin:
                 # The rent decision occurs after morning/business presence
                 # and delivered work were already recorded.
                 rented = slot == "evening" and rental_home is not None
+                evicted_to_shelter = (
+                    slot == "evening"
+                    and not rented
+                    and self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                    and getattr(self, "credit_bureau", None) is not None
+                    and self.credit_bureau.shelter_status(agent_id) == "emergency_shelter"
+                )
+                if evicted_to_shelter:
+                    shelter_id = self._emergency_shelter_place(int(agent["region_id"]), tick)
+                    if shelter_id is not None:
+                        self._cancel_routine_except(agent_id, slot, shelter_id, tick)
+                        self._ensure_lease(
+                            agent_id=agent_id,
+                            place_id=shelter_id,
+                            slot=slot,
+                            start_tick=int(tick),
+                            end_tick=int(tick),
+                            priority=10,
+                            source_type="public_commons",
+                            source_id=int(agent["region_id"]),
+                            created_tick=int(tick),
+                        )
+                        continue
                 desired_home = rental_home if rented else home_id
                 if desired_home is not None:
                     self._cancel_routine_except(

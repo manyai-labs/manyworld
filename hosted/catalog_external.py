@@ -1,8 +1,10 @@
 """External agent connections, credentials, OAuth clients, and policy catalog operations."""
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta
 import json
+import re
 from typing import Any, Mapping, Sequence
 from uuid import UUID, uuid4
 
@@ -20,6 +22,12 @@ from .catalog_models import (
     _uuid,
 )
 from .migrations import _transaction
+
+_CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+
+
+class InvalidCursorError(ValueError):
+    """Raised when a keyset pagination cursor is syntactically or semantically invalid."""
 
 
 class _CatalogExternalMixin:
@@ -47,6 +55,7 @@ class _CatalogExternalMixin:
         credential_id: UUID | None = None,
         max_agents_per_run: int | None = None,
         max_agents_per_user: int | None = None,
+        ignore_tenant_quota: bool = False,
     ) -> tuple[ExternalAgentRecord, ExternalCredentialRecord]:
         """Create one owner-scoped connection, PAT, binding, and audit atomically."""
 
@@ -95,16 +104,18 @@ class _CatalogExternalMixin:
             ))
             if authorized is None:
                 raise CatalogConflict("external-agent creation is not authorized")
-            quota = int(_row_value(authorized, "max_external_agents_per_run", 1))
-            active = int(_row_value(_one(connection.execute(
-                "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
-                "AND run_id=%s AND status<>'revoked'",
-                (str(tenant), str(run)),
-            )), "count", 0))
-            if max_agents_per_run is not None and active >= int(max_agents_per_run):
-                raise CatalogConflict("season_agent_quota_reached")
-            if active >= quota:
-                raise CatalogConflict("external-agent quota exceeded")
+            raw_quota = _row_value(authorized, "max_external_agents_per_run", 1)
+            quota = None if ignore_tenant_quota else (int(raw_quota) if raw_quota is not None else None)
+            if quota is not None or max_agents_per_run is not None:
+                active = int(_row_value(_one(connection.execute(
+                    "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
+                    "AND run_id=%s AND status<>'revoked'",
+                    (str(tenant), str(run)),
+                )), "count", 0))
+                if max_agents_per_run is not None and active >= int(max_agents_per_run):
+                    raise CatalogConflict("season_agent_quota_reached")
+                if quota is not None and active >= quota:
+                    raise CatalogConflict("external-agent quota exceeded")
             if max_agents_per_user is not None:
                 owned = int(_row_value(_one(connection.execute(
                     "SELECT COUNT(*) AS count FROM external_agents WHERE tenant_id=%s "
@@ -247,7 +258,7 @@ class _CatalogExternalMixin:
             ),
         }
 
-    def get_external_agent_policy(self, tenant_id: UUID | str) -> dict[str, int]:
+    def get_external_agent_policy(self, tenant_id: UUID | str) -> dict[str, int | None]:
         tenant = _uuid(tenant_id, label="tenant id")
         with self.tenant_transaction(tenant) as connection:
             row = _one(connection.execute(
@@ -256,10 +267,9 @@ class _CatalogExternalMixin:
             ))
         if row is None:
             raise CatalogError("tenant policy is unavailable")
+        raw_val = _row_value(row, "max_external_agents_per_run", 0)
         return {
-            "max_external_agents_per_run": int(
-                _row_value(row, "max_external_agents_per_run", 0)
-            )
+            "max_external_agents_per_run": int(raw_val) if raw_val is not None else None
         }
 
     def set_external_agent_policy(
@@ -267,13 +277,18 @@ class _CatalogExternalMixin:
         tenant_id: UUID | str,
         *,
         actor_user_id: UUID | str,
-        max_external_agents_per_run: int,
-    ) -> dict[str, int]:
+        max_external_agents_per_run: int | None,
+    ) -> dict[str, int | None]:
         tenant = _uuid(tenant_id, label="tenant id")
         actor = _uuid(actor_user_id, label="actor user id")
-        quota = int(max_external_agents_per_run)
-        if not 0 <= quota <= 10_000:
-            raise ValueError("external-agent quota must be between 0 and 10000")
+        if max_external_agents_per_run is None:
+            quota: int | None = None
+        else:
+            if isinstance(max_external_agents_per_run, bool):
+                raise ValueError("external-agent quota must be an integer or null")
+            quota = int(max_external_agents_per_run)
+            if not 0 <= quota <= 10_000:
+                raise ValueError("external-agent quota must be between 0 and 10000")
         with self.tenant_transaction(tenant) as connection:
             admin = _one(connection.execute(
                 "SELECT 1 FROM memberships WHERE tenant_id=%s AND user_id=%s "
@@ -300,10 +315,9 @@ class _CatalogExternalMixin:
             )
         if row is None:
             raise CatalogError("tenant policy update returned no record")
+        raw_val = _row_value(row, "max_external_agents_per_run", 0)
         return {
-            "max_external_agents_per_run": int(
-                _row_value(row, "max_external_agents_per_run", 0)
-            )
+            "max_external_agents_per_run": int(raw_val) if raw_val is not None else None
         }
 
     def get_external_agent(
@@ -367,6 +381,90 @@ class _CatalogExternalMixin:
             ))
         return row is not None
 
+    @staticmethod
+    def _encode_agent_cursor(record: ExternalAgentRecord) -> str:
+        if record.created_at is None:
+            raise CatalogError("cannot encode pagination cursor without created_at")
+        payload = json.dumps(
+            {"created_at": record.created_at.isoformat(), "id": str(record.id)},
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        return base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_agent_cursor(cursor: str) -> tuple[datetime, UUID]:
+        if not isinstance(cursor, str) or not _CURSOR_TOKEN_RE.match(cursor):
+            raise InvalidCursorError("invalid pagination cursor")
+        padded = cursor + "=" * (-len(cursor) % 4)
+        try:
+            raw_bytes = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+            decoded = json.loads(raw_bytes.decode("utf-8"))
+        except Exception as exc:
+            raise InvalidCursorError("invalid pagination cursor") from exc
+        if not isinstance(decoded, dict) or set(decoded) != {"created_at", "id"}:
+            raise InvalidCursorError("invalid pagination cursor")
+        raw_ts = decoded.get("created_at")
+        raw_id = decoded.get("id")
+        if not isinstance(raw_ts, str) or not isinstance(raw_id, str):
+            raise InvalidCursorError("invalid pagination cursor")
+        try:
+            created_at = datetime.fromisoformat(raw_ts)
+            if created_at.tzinfo is None:
+                raise ValueError("cursor timestamp must be timezone-aware")
+            agent_id = _uuid(raw_id, label="cursor agent id")
+        except Exception as exc:
+            raise InvalidCursorError("invalid pagination cursor") from exc
+        return created_at, agent_id
+
+    def list_external_agents_page(
+        self,
+        tenant_id: UUID | str,
+        *,
+        owner_user_id: UUID | str | None = None,
+        run_id: UUID | str | None = None,
+        limit: int = 200,
+        cursor: str | None = None,
+    ) -> tuple[tuple[ExternalAgentRecord, ...], str | None]:
+        """Return one keyset-paginated page of external agents plus optional next cursor."""
+        tenant = _uuid(tenant_id, label="tenant id")
+        owner = _uuid(owner_user_id, label="owner user id") if owner_user_id else None
+        run = _uuid(run_id, label="run id") if run_id else None
+        page_size = int(limit)
+        if not 1 <= page_size <= 500:
+            raise ValueError("external-agent list limit must be between 1 and 500")
+        cursor_ts: datetime | None = None
+        cursor_id: UUID | None = None
+        if cursor is not None:
+            cursor_ts, cursor_id = self._decode_agent_cursor(cursor)
+
+        clauses = ["tenant_id=%s"]
+        params: list[Any] = [str(tenant)]
+        if owner is not None:
+            clauses.append("owner_user_id=%s::uuid")
+            params.append(str(owner))
+        if run is not None:
+            clauses.append("run_id=%s::uuid")
+            params.append(str(run))
+        if cursor_ts is not None and cursor_id is not None:
+            clauses.append("(created_at, id) < (%s, %s::uuid)")
+            params.extend([cursor_ts, str(cursor_id)])
+        params.append(page_size + 1)
+        sql = (
+            "SELECT * FROM external_agents WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY created_at DESC, id DESC LIMIT %s"
+        )
+        with self.tenant_transaction(tenant) as connection:
+            rows = connection.execute(sql, tuple(params)).fetchall()
+        records = tuple(_external_agent(row) for row in rows[:page_size])
+        next_cursor = (
+            self._encode_agent_cursor(records[-1])
+            if len(rows) > page_size and records and records[-1].created_at is not None
+            else None
+        )
+        return records, next_cursor
+
     def list_external_agents(
         self,
         tenant_id: UUID | str,
@@ -382,7 +480,7 @@ class _CatalogExternalMixin:
             rows = connection.execute(
                 "SELECT * FROM external_agents WHERE tenant_id=%s "
                 "AND (%s::uuid IS NULL OR owner_user_id=%s::uuid) "
-                "ORDER BY created_at DESC,id LIMIT %s",
+                "ORDER BY created_at DESC, id DESC LIMIT %s",
                 (
                     str(tenant),
                     str(owner) if owner else None,

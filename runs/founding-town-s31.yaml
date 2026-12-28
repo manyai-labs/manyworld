@@ -1,0 +1,40 @@
+# Manyworld — Flagship Living Civilization (Semantics 31: Distress, Credit & Organic City Growth)
+#
+# Extends runs/founding-town-s30.yaml onto engine_semantics_version 31 (Schema 42,
+# hash-contract-v18) adding:
+# - Bankrupt firm receivership, escrowed storefront auctions (`bid_bankrupt_asset`),
+#   seniority creditor waterfall, and automatic vacant-lot reclamation
+# - Citizen Credit Bureau (300-850 scores, risk-priced APR spreads, Chapter-7-style
+#   `file_personal_bankruptcy` with exempt cash floor, rent arrears -> eviction ->
+#   Civic Emergency Shelter -> rehousing recovery loop)
+# - Organic city growth telemetry (`city_pressure_snapshots`, scarcity rent multipliers,
+#   and actionable expansion signals for housing, hospitals, universities, corridors,
+#   and satellite city charters)
+#
+# Run locally (zero API cost):
+#   python run.py --config runs/founding-town-s31.yaml --ticks 10 --serve
+extends: founding-town-s30.yaml
+
+engine_semantics_version: 31
+
+distress:
+  enabled: true
+  auction_window_ticks: 5
+  reserve_bps_of_cost: 2500
+  min_bid_increment_bps: 500
+
+credit_bureau:
+  enabled: true
+  initial_score: 650
+  min_unsecured_score: 500
+  bankruptcy_cooldown_ticks: 90
+  exempt_cash_floor_cents: 50000
+  eviction_grace_ticks: 3
+  daily_baseline_rent_cents: 1200
+  collect_baseline_rent: true
+
+city_growth:
+  enabled: true
+  base_units_per_district: 16
+  charter_population_threshold: 90
+  charter_ring_threshold: 2

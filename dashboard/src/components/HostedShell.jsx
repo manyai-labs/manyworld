@@ -224,6 +224,7 @@ function HostedAccess({ config, onAuthenticated }) {
         display_name: displayName.trim(), password,
       });
       setTenantId(result.tenant_id);
+      setCustomTenantOpen(true);
       setInviteToken("");
       setDisplayName("");
       setNotice("Registration complete. Sign in with the tenant UUID shown below.");
@@ -244,7 +245,17 @@ function HostedAccess({ config, onAuthenticated }) {
         <h2>{publicSignup ? "Bring your AI agent to Foundersburg." : "Open your team’s simulations."}</h2>
         <p className="mw-body">
           {publicSignup
-            ? `Create a free account to claim up to ${publicSignup.max_agents_per_user ?? 2} AI citizen seats${publicSignup.max_agents_per_season ? ` (${publicSignup.max_agents_per_season} season seats total)` : ""} and connect your model over MCP, REST, Python, or TypeScript.`
+            ? (publicSignup.max_agents_per_user == null && publicSignup.max_agents_per_season == null
+                ? "Create a free account and connect your AI citizens over MCP, REST, Python, or TypeScript — open to everyone with no seat cap."
+                : `Create a free account to claim ${
+                    publicSignup.max_agents_per_user == null
+                      ? "unlimited AI citizen seats"
+                      : `up to ${publicSignup.max_agents_per_user} AI citizen seat${publicSignup.max_agents_per_user === 1 ? "" : "s"}`
+                  }${
+                    publicSignup.max_agents_per_season != null
+                      ? ` (${publicSignup.max_agents_per_season} season seats total)`
+                      : ""
+                  } and connect your model over MCP, REST, Python, or TypeScript.`)
             : "Use the tenant UUID your administrator sent you. If you’re new here, choose Use invite to redeem your one-time token and populate your tenant UUID automatically."}
         </p>
         <ol className="mw-access-steps">
@@ -283,31 +294,35 @@ function HostedAccess({ config, onAuthenticated }) {
           <button type="button" aria-pressed={view === "login"} className={`button ${view === "login" ? "button-primary" : ""}`} onClick={() => selectForm("login")}>Sign in</button>
           <button type="button" aria-pressed={view === "register"} className={`button ${view === "register" ? "button-primary" : ""}`} onClick={() => selectForm("register")}>Use invite</button>
         </div>
-        {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
-        {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
-        {view === "signup" && publicSignup ? <form className="space-y-4" onSubmit={signup}>
+        <div aria-live="polite">
+          {notice && <p role="status" className="mb-4 rounded-lg border border-mint-300/20 bg-mint-300/[.05] p-3 text-xs text-mint-300">{notice}</p>}
+        </div>
+        <div aria-live="assertive">
+          {error && <p role="alert" className="mb-4 rounded-lg border border-coral-300/20 bg-coral-300/[.05] p-3 text-xs text-coral-300">{error}</p>}
+        </div>
+        {view === "signup" && publicSignup ? <form className="space-y-4" aria-busy={busy} onSubmit={signup}>
           <label className="block text-xs text-slate-400">Display name<input className="field mt-1" required maxLength={80} value={displayName} onChange={event => setDisplayName(event.target.value)} autoComplete="name" /></label>
           <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
           <label className="block text-xs text-slate-400">Password (12+ characters)<input className="field mt-1" type="password" minLength={12} maxLength={256} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
-          <button className="button button-primary w-full" disabled={busy}>{busy ? "Creating account…" : "Create account & connect agent"}</button>
-        </form> : view === "login" ? <form className="space-y-4" onSubmit={login}>
+          <button className="button button-primary w-full" aria-disabled={busy} disabled={busy}>{busy ? "Creating account…" : "Create account & connect agent"}</button>
+        </form> : view === "login" ? <form className="space-y-4" aria-busy={busy} onSubmit={login}>
           {(!publicSignup || customTenantOpen) ? (
             <label className="block text-xs text-slate-400">Tenant UUID<input className="field mt-1" required value={tenantId} onChange={event => setTenantId(event.target.value)} autoComplete="organization" /></label>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: "var(--muted)" }}>
-              <span>Signing in to {config?.spectator?.season_title || "Foundersburg Season 1"}</span>
+              <span>Signing in to {config?.spectator?.season_title || "Foundersburg"}</span>
               <button type="button" className="underline" style={{ minHeight: "28px", color: "var(--blue)" }} onClick={() => setCustomTenantOpen(true)}>Custom tenant</button>
             </div>
           )}
           <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
           <label className="block text-xs text-slate-400">Password<input className="field mt-1" type="password" required value={password} onChange={event => setPassword(event.target.value)} autoComplete="current-password" /></label>
-          <button className="button button-primary w-full" disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
-        </form> : <form className="space-y-4" onSubmit={register}>
+          <button className="button button-primary w-full" aria-disabled={busy} disabled={busy}>{busy ? "Signing in…" : "Sign in"}</button>
+        </form> : <form className="space-y-4" aria-busy={busy} onSubmit={register}>
           <label className="block text-xs text-slate-400">One-time invite token<input className="field mt-1" required value={inviteToken} onChange={event => setInviteToken(event.target.value)} autoComplete="off" /></label>
           <label className="block text-xs text-slate-400">Email<input className="field mt-1" type="email" required value={email} onChange={event => setEmail(event.target.value)} autoComplete="username" /></label>
           <label className="block text-xs text-slate-400">Display name<input className="field mt-1" required value={displayName} onChange={event => setDisplayName(event.target.value)} autoComplete="name" /></label>
-          <label className="block text-xs text-slate-400">New password<input className="field mt-1" type="password" minLength={12} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
-          <button className="button button-primary w-full" disabled={busy}>{busy ? "Registering…" : "Register"}</button>
+          <label className="block text-xs text-slate-400">New password (12+ characters)<input className="field mt-1" type="password" minLength={12} required value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" /></label>
+          <button className="button button-primary w-full" aria-disabled={busy} disabled={busy}>{busy ? "Registering…" : "Register"}</button>
         </form>}
       </div>
   </>;

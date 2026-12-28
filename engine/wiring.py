@@ -15,12 +15,15 @@ from typing import Any
 from .ballots import RecordedBallots
 from .business_control import BusinessControl
 from .city import City
+from .city_growth import CityGrowthAdvisor
 from .civic_authority import CivicAuthority
 from .cognition import CognitionEconomy
 from .construction import ConstructionEconomy
 from .credit import Bank
+from .credit_bureau import CitizenCreditBureau
 from .bank_funding import FundingPolicy
 from .daily_time import DailyTime
+from .distress import DistressedAssetReceivership
 from .education import Education
 from .production_network import ProductionNetwork
 from .housing import HousingConstruction
@@ -200,6 +203,9 @@ def wire_civic_and_estate_services(economy: Any, config: dict) -> None:
     economy.courts = CourtSystem(economy)
     economy.life_plans = LifePlanService(economy)
     economy.reflexes = ReflexService(economy)
+    economy.distress = DistressedAssetReceivership(economy)
+    economy.credit_bureau = CitizenCreditBureau(economy)
+    economy.city_growth = CityGrowthAdvisor(economy)
 
 
 def bind_cross_subsystem_hooks(economy: Any) -> None:
@@ -209,11 +215,16 @@ def bind_cross_subsystem_hooks(economy: Any) -> None:
     economy.firms.production_network = economy.production_network
     economy.firms.earned_wages = economy.earned_wages
     economy.firms.urban = economy.urban
+    economy.firms.distress = economy.distress
+
+    economy.bank.credit_bureau = economy.credit_bureau
+    economy.city.credit_bureau = economy.credit_bureau
 
     economy.lifecycle.education = economy.education
     economy.lifecycle.earned_wages = economy.earned_wages
     economy.lifecycle.business_control = economy.business_control
     economy.lifecycle.urban = economy.urban
+    economy.lifecycle.credit_bureau = economy.credit_bureau
 
     economy.legal.awards = economy.legal_awards
     economy.legal.representation = economy.legal_representation

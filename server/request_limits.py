@@ -2,6 +2,7 @@
 from collections import Counter, deque
 import ipaddress
 import math
+import re
 import threading
 import time
 from typing import Any, Iterable, Sequence
@@ -293,6 +294,28 @@ class ExternalProtocolLimitMiddleware(OAuthRegistrationLimitMiddleware):
         path = str(scope.get("path", ""))
         normalized = path.rstrip("/")
         return normalized in self.protected_paths or path.startswith(self.protected_prefix)
+
+
+class ExternalConnectionLimitMiddleware(OAuthRegistrationLimitMiddleware):
+    """Per-IP and global sliding-window rate limiter for tenant external-agent management routes."""
+
+    # Match any tenant path segment (canonical UUID, {braced}, urn:uuid:, etc.) so
+    # alternate UUID encodings accepted by FastAPI cannot bypass rate-limit accounting.
+    _PATH_RE = re.compile(
+        r"^/api/v2/tenants/[^/]+/(?:agent-connections(?:/[^/]+(?:/credentials)?)?|agent-policy)/?$"
+    )
+
+    def __init__(self, app, *, global_limit=1200, client_limit=60,
+                 window_seconds=60, clock=time.monotonic,
+                 trusted_proxies: Sequence[str] | Iterable[str] | str | None = ()):
+        super().__init__(
+            app, global_limit=global_limit, client_limit=client_limit,
+            window_seconds=window_seconds, clock=clock,
+            trusted_proxies=trusted_proxies)
+
+    def _protected(self, scope) -> bool:
+        path = str(scope.get("path", ""))
+        return bool(self._PATH_RE.match(path))
 
 
 def same_origin(origin: str, url: Any) -> bool:

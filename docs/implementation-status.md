@@ -1,8 +1,8 @@
 # Manyworld — Implementation Status & PRD Gap Assessment
 
-> **Current assessment date:** 2026-12-21
+> **Current assessment date:** 2026-12-27
 >
-> **Maintained maximum contract for new runs:** schema 41 / semantics 30
+> **Maintained maximum contract for new runs:** schema 42 / semantics 31
 >
 > **Status authority:** this file is the single maintained release-status
 > ledger. Root and World OS specifications define behavior and intended
@@ -11,7 +11,7 @@
 > “released,” “shipped,” or “provider-ready.”
 >
 > **Compatibility boundary:** stored historical runs retain their recorded
-> schema and semantics. Supporting schema 41 / semantics 30 for new runs does
+> schema and semantics. Supporting schema 42 / semantics 31 for new runs does
 > not rewrite or upgrade historical evidence.
 
 ## Baseline reconciliation & Roadmap v2 Phases 1–3 — 2026-12-05 (`MW-8`)

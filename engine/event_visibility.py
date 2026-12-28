@@ -11,7 +11,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .semantics import PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION
+from .semantics import (
+    DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION,
+    PUBLIC_DISCLOSURE_AND_LABOR_SEMANTICS_VERSION,
+)
 
 
 PUBLIC_REPORTABLE_EVENT_KINDS = frozenset({
@@ -41,6 +44,28 @@ PUBLIC_REPORTABLE_EVENT_KINDS = frozenset({
 
 PUBLIC_DISCLOSURE_EXTRA_EVENT_KINDS = frozenset({
     "bill_vote_passed",
+})
+
+DISTRESS_CREDIT_GROWTH_EXTRA_EVENT_KINDS = frozenset({
+    "bankrupt_auction_opened",
+    "bankrupt_asset_sold",
+    "bankrupt_asset_reclaimed",
+    "city_expansion_signal",
+})
+
+DISTRESS_CREDIT_GROWTH_EXTRA_KEYS = frozenset({
+    "auction_id",
+    "auction_ends_tick",
+    "bank_recovery_cents",
+    "buyer_firm_id",
+    "buyer_firm_name",
+    "currency_code",
+    "expansion_signal",
+    "gov_surplus_cents",
+    "region_id",
+    "reserve_price_cents",
+    "sale_price_cents",
+    "wage_recovery_cents",
 })
 
 PUBLIC_EVENT_PAYLOAD_KEYS = frozenset({
@@ -93,9 +118,19 @@ def public_reportable_event_kinds(
     semantics_version: int | None = None,
     config: Mapping[str, Any] | None = None,
 ) -> frozenset[str]:
+    kinds = PUBLIC_REPORTABLE_EVENT_KINDS
     if _expose_public_details(semantics_version=semantics_version, config=config):
-        return PUBLIC_REPORTABLE_EVENT_KINDS | PUBLIC_DISCLOSURE_EXTRA_EVENT_KINDS
-    return PUBLIC_REPORTABLE_EVENT_KINDS
+        kinds = kinds | PUBLIC_DISCLOSURE_EXTRA_EVENT_KINDS
+    raw_version = semantics_version
+    if raw_version is None and isinstance(config, Mapping):
+        raw_version = config.get("engine_semantics_version")
+    if raw_version is not None and not isinstance(raw_version, bool):
+        try:
+            if int(raw_version) >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+                kinds = kinds | DISTRESS_CREDIT_GROWTH_EXTRA_EVENT_KINDS
+        except (TypeError, ValueError):
+            pass
+    return kinds
 
 
 def is_public_reportable_event(
@@ -126,6 +161,15 @@ def public_event_payload(
         if _expose_public_details(semantics_version=semantics_version, config=config)
         else PUBLIC_EVENT_PAYLOAD_KEYS
     )
+    raw_version = semantics_version
+    if raw_version is None and isinstance(config, Mapping):
+        raw_version = config.get("engine_semantics_version")
+    if raw_version is not None and not isinstance(raw_version, bool):
+        try:
+            if int(raw_version) >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+                allowed_keys = allowed_keys | DISTRESS_CREDIT_GROWTH_EXTRA_KEYS
+        except (TypeError, ValueError):
+            pass
     out: dict[str, Any] = {}
     for key in sorted(allowed_keys):
         if key not in payload:

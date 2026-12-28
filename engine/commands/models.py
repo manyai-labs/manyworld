@@ -548,3 +548,16 @@ class MakeCampaignPromise(CommandBase):
     direction: Literal["increase", "decrease", "enact", "oppose"]
     summary: str = Field(min_length=4, max_length=300)
     target_value: float | None = None
+
+
+class BidBankruptAsset(CommandBase):
+    type: Literal["bid_bankrupt_asset"]
+    auction_id: Annotated[StrictInt, Field(gt=0)]
+    firm_id: Annotated[StrictInt, Field(gt=0)]
+    bid_cents: Annotated[StrictInt, Field(gt=0, le=1_000_000_000_000)]
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")
+
+
+class FilePersonalBankruptcy(CommandBase):
+    type: Literal["file_personal_bankruptcy"]
+    request_key: str = Field(min_length=1, max_length=96, pattern=r".*\S.*")

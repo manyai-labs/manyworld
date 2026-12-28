@@ -618,9 +618,13 @@ class _MarketActionHandlersMixin:
             self.store.update("loan_applications", app_id, status="denied", decided_tick=tick)
             return {"ok": False, "reason": ("disbursement rejected by underwriting"
                             if self.e.bank.funding_policy is not None else "disbursement failed (liquidity)")}
+        actual_rate = int(
+            self.store.scalar("SELECT rate_bps FROM loans WHERE id=?", (loan_id,), default=rate)
+            or rate
+        )
         self.store.update("loan_applications", app_id, status="approved", decided_tick=tick,
-                          rate_bps=rate, term_ticks=term, loan_id=loan_id)
-        return {"ok": True, "loan_id": loan_id, "rate_bps": rate}
+                          rate_bps=actual_rate, term_ticks=term, loan_id=loan_id)
+        return {"ok": True, "loan_id": loan_id, "rate_bps": actual_rate}
 
     def _do_deny_loan(self, tick, actor_id, action, phase) -> dict:
         if not self._is_credit_officer(actor_id):

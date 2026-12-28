@@ -31,6 +31,7 @@ from engine.migrations.v038_reflexes_and_interrupt_masks import TABLES as V038_T
 from engine.migrations.v039_fiscal_policy_state import TABLES as V039_TABLES
 from engine.migrations.v040_call_auction_clears import TABLES as V040_TABLES
 from engine.migrations.v041_social_trust_and_hot_v2 import TABLES as V041_TABLES
+from engine.migrations.v042_distress_credit_and_growth import TABLES as V042_TABLES
 
 
 CONTRACT_PATH = Path(__file__).with_name("hash-contract-v1.json")
@@ -52,6 +53,7 @@ PRODUCTION_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v13.json")
 HOUSING_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v14.json")
 LIVING_INST_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v16.json")
 EXTERNAL_RESEARCH_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v17.json")
+DISTRESS_CREDIT_GROWTH_CONTRACT_PATH = Path(__file__).with_name("hash-contract-v18.json")
 LIVING_CIV_AUTHORITATIVE_TABLES = frozenset({
     "city_charters",
     "city_corridors",
@@ -85,7 +87,7 @@ FTS5_MEMORY_INDEX_TABLES = frozenset({
 
 
 VALID_HASH_CONTRACT_IDS = frozenset(
-    f"hash-contract-v{version}" for version in range(1, 18) if version != 15
+    f"hash-contract-v{version}" for version in range(1, 19) if version != 15
 )
 
 
@@ -113,6 +115,8 @@ def _contract_for_database(database: Any) -> dict:
     except (sqlite3.Error, TypeError, ValueError, json.JSONDecodeError):
         semantics = 0
         config = {}
+    if semantics >= 31:
+        return load_hash_contract(DISTRESS_CREDIT_GROWTH_CONTRACT_PATH)
     if semantics >= 30:
         return load_hash_contract(EXTERNAL_RESEARCH_CONTRACT_PATH)
     if semantics >= 29:
@@ -228,28 +232,30 @@ def _merge_extension_columns(
 
 
 def _compatible_extensions(contract: dict) -> tuple[set[str], dict[str, set[str]]]:
-    if contract.get("id") == "hash-contract-v17":
+    if contract.get("id") == "hash-contract-v18":
         return set(FTS5_MEMORY_INDEX_TABLES), {}
+    if contract.get("id") == "hash-contract-v17":
+        return set(FTS5_MEMORY_INDEX_TABLES) | V042_TABLES, {}
     if contract.get("id") == "hash-contract-v16":
         return (
-            set(FTS5_MEMORY_INDEX_TABLES) | EXTERNAL_RESEARCH_EXTENSION_TABLES,
+            set(FTS5_MEMORY_INDEX_TABLES) | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES,
             _merge_extension_columns({}, EXTERNAL_RESEARCH_EXTENSION_COLUMNS),
         )
     if contract.get("id") == "hash-contract-v14":
         return (
-            set(FTS5_MEMORY_INDEX_TABLES) | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES,
+            set(FTS5_MEMORY_INDEX_TABLES) | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES,
             _merge_extension_columns({}, EXTERNAL_RESEARCH_EXTENSION_COLUMNS),
         )
     if contract.get("id") == "hash-contract-v13":
         return (
-            set(FTS5_MEMORY_INDEX_TABLES) | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES,
+            set(FTS5_MEMORY_INDEX_TABLES) | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES,
             _merge_extension_columns({}, EXTERNAL_RESEARCH_EXTENSION_COLUMNS),
         )
     if contract.get("id") == "hash-contract-v12":
         # V12 explicitly classifies every maintained authoritative table,
         # including the previously optional urban/frontier/constitutional ones.
         return (
-            set(FTS5_MEMORY_INDEX_TABLES) | PRODUCTION_TABLES | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES,
+            set(FTS5_MEMORY_INDEX_TABLES) | PRODUCTION_TABLES | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES,
             _merge_extension_columns({}, EXTERNAL_RESEARCH_EXTENSION_COLUMNS),
         )
     if contract.get("id") == "hash-contract-v11":
@@ -258,7 +264,7 @@ def _compatible_extensions(contract: dict) -> tuple[set[str], dict[str, set[str]
     if contract.get("id") == "hash-contract-v10":
         tables, columns = _compatible_extensions(load_hash_contract(V2_CONTRACT_PATH))
         return (
-            (tables - FRONTIER_TABLES) | FTS5_MEMORY_INDEX_TABLES | CONSTITUTIONAL_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES,
+            (tables - FRONTIER_TABLES) | FTS5_MEMORY_INDEX_TABLES | CONSTITUTIONAL_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES,
             _merge_extension_columns(
                 {key: names - ({"created_tick"} if key == "regions" else set()) for key, names in columns.items()},
                 EXTERNAL_RESEARCH_EXTENSION_COLUMNS,
@@ -267,7 +273,7 @@ def _compatible_extensions(contract: dict) -> tuple[set[str], dict[str, set[str]
     tables, columns = _legacy_compatible_extensions(contract)
     columns = _merge_extension_columns(columns, EXTERNAL_RESEARCH_EXTENSION_COLUMNS)
     columns.setdefault("regions", set()).add("created_tick")
-    return tables | FRONTIER_TABLES | FTS5_MEMORY_INDEX_TABLES | CONSTITUTIONAL_TABLES | EDUCATION_TABLES | PRODUCTION_TABLES | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES, columns
+    return tables | FRONTIER_TABLES | FTS5_MEMORY_INDEX_TABLES | CONSTITUTIONAL_TABLES | EDUCATION_TABLES | PRODUCTION_TABLES | HOUSING_TABLES | LIVING_CIV_TABLES | LIVING_INST_TABLES | EXTERNAL_RESEARCH_EXTENSION_TABLES | V042_TABLES, columns
 
 
 def _legacy_compatible_extensions(contract: dict) -> tuple[set[str], dict[str, set[str]]]:
@@ -323,6 +329,8 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
             "hash contract classifies tables more than once: " + ",".join(sorted(overlaps)))
     connection = _connection(database)
     required = _contract_for_database(connection)["id"]
+    if required == "hash-contract-v18" and contract != load_hash_contract(DISTRESS_CREDIT_GROWTH_CONTRACT_PATH):
+        raise HashContractError("Semantics 31 requires hash-contract-v18; distress, credit, and growth history cannot be omitted")
     if required == "hash-contract-v17" and contract != load_hash_contract(EXTERNAL_RESEARCH_CONTRACT_PATH):
         raise HashContractError("Semantics 30 requires hash-contract-v17; external research history cannot be omitted")
     if required == "hash-contract-v16" and contract != load_hash_contract(LIVING_INST_CONTRACT_PATH):
@@ -364,7 +372,7 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
     for table in sorted((discovered - declared) & CONSTITUTIONAL_TABLES):
         if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
             raise HashContractError("populated constitutional rule_revisions requires hash-contract-v11")
-    if contract.get("id") not in {"hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v16", "hash-contract-v17"} and "created_tick" in {r[1] for r in connection.execute("PRAGMA table_info(regions)")}:
+    if contract.get("id") not in {"hash-contract-v10", "hash-contract-v12", "hash-contract-v13", "hash-contract-v14", "hash-contract-v16", "hash-contract-v17", "hash-contract-v18"} and "created_tick" in {r[1] for r in connection.execute("PRAGMA table_info(regions)")}:
         if connection.execute("SELECT 1 FROM regions WHERE created_tick<>0 LIMIT 1").fetchone():
             raise HashContractError("prospective region history requires hash-contract-v10")
     household_tables = set(load_hash_contract(V3_CONTRACT_PATH)["household_tables"])
@@ -397,18 +405,22 @@ def verify_hash_contract(database: Any, contract: dict | None = None) -> dict:
     for table in sorted((discovered - declared) & PRODUCTION_TABLES):
         if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
             raise HashContractError("populated physical production history requires hash-contract-v13")
-    if contract.get("id") not in {"hash-contract-v14", "hash-contract-v16", "hash-contract-v17"}:
+    if contract.get("id") not in {"hash-contract-v14", "hash-contract-v16", "hash-contract-v17", "hash-contract-v18"}:
         for table in sorted(discovered & HOUSING_TABLES):
             if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
                 raise HashContractError("populated housing history requires hash-contract-v14")
-    if contract.get("id") not in {"hash-contract-v16", "hash-contract-v17"}:
+    if contract.get("id") not in {"hash-contract-v16", "hash-contract-v17", "hash-contract-v18"}:
         for table in sorted(discovered & LIVING_CIV_AUTHORITATIVE_TABLES):
             if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
                 raise HashContractError("populated living civilization history requires hash-contract-v16")
-    if contract.get("id") != "hash-contract-v17":
+    if contract.get("id") not in {"hash-contract-v17", "hash-contract-v18"}:
         for table in sorted(discovered & EXTERNAL_RESEARCH_AUTHORITATIVE_TABLES):
             if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
                 raise HashContractError("populated external research history requires hash-contract-v17")
+    if contract.get("id") != "hash-contract-v18":
+        for table in sorted(discovered & V042_TABLES):
+            if connection.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() is not None:
+                raise HashContractError("populated distress/credit/growth history requires hash-contract-v18")
     missing = sorted(discovered - declared - allowed_extensions)
     stale = sorted(declared - discovered)
     if missing:
@@ -524,16 +536,18 @@ def contract_row_filter(table: str, contract: dict) -> str:
     """Keep newer additive migrations outside older frozen hash contracts."""
     cid = contract.get("id")
     if table == "schema_migrations":
+        if cid == "hash-contract-v18":
+            return " WHERE version <= 42"
         if cid == "hash-contract-v17":
             return " WHERE version <= 41"
         if cid == "hash-contract-v16":
-            return " WHERE version NOT IN (36,37,38,39,40,41) AND version <= 35"
+            return " WHERE version NOT IN (36,37,38,39,40,41,42) AND version <= 35"
         if cid == "hash-contract-v14":
-            return " WHERE version NOT IN (34,35,36,37,38,39,40,41) AND version <= 33"
+            return " WHERE version NOT IN (34,35,36,37,38,39,40,41,42) AND version <= 33"
         if cid == "hash-contract-v13":
-            return " WHERE version NOT IN (33,34,35,36,37,38,39,40,41) AND version <= 32"
-        return " WHERE version NOT IN (32,33,34,35,36,37,38,39,40,41) AND version <= 31"
-    if table == "commons_feed_policies" and cid != "hash-contract-v17":
+            return " WHERE version NOT IN (33,34,35,36,37,38,39,40,41,42) AND version <= 32"
+        return " WHERE version NOT IN (32,33,34,35,36,37,38,39,40,41,42) AND version <= 31"
+    if table == "commons_feed_policies" and cid not in {"hash-contract-v17", "hash-contract-v18"}:
         return " WHERE NOT (policy_key='hot' AND version=2)"
     return ""
 

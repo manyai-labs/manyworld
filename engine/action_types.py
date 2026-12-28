@@ -47,6 +47,11 @@ LIVING_CIV_ACTION_TYPES: set[str] = {
     "make_campaign_promise",
 }
 
+DISTRESS_CREDIT_ACTION_TYPES: set[str] = {
+    "bid_bankrupt_asset",
+    "file_personal_bankruptcy",
+}
+
 COMMUNICATION_TYPES: set[str] = {
     "send_message",
     "reply_message",
@@ -105,6 +110,7 @@ VALID_TYPES |= EDUCATION_ACTION_TYPES
 VALID_TYPES |= PRODUCTION_ACTION_TYPES
 VALID_TYPES |= HOUSING_ACTION_TYPES
 VALID_TYPES |= LIVING_CIV_ACTION_TYPES
+VALID_TYPES |= DISTRESS_CREDIT_ACTION_TYPES
 
 
 def _authorization_payload(action: dict[str, Any]) -> str | None:
@@ -131,6 +137,7 @@ def _json(value: Any, default: Any) -> Any:
 
 __all__ = [
     "COMMUNICATION_TYPES",
+    "DISTRESS_CREDIT_ACTION_TYPES",
     "EDUCATION_ACTION_TYPES",
     "ESTATE_BID_TYPES",
     "HOUSING_ACTION_TYPES",

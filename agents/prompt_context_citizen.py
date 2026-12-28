@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 from engine.legal import DECISION_ROLES
+from engine.semantics import DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
 from engine.store import load_json
 from engine.types import positive_integer_id
 from llm.decision_config import POLICY_VERSION_V3, POLICY_VERSION_V4
@@ -280,6 +281,7 @@ class _PromptCitizenContextMixin:
         )
 
         # Open urban parcels in the citizen's region + S29 templates.
+        parcel_limit = 12 if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION else 4
         open_parcels = [
             {
                 "parcel_id": int(r["id"]),
@@ -289,8 +291,8 @@ class _PromptCitizenContextMixin:
             }
             for r in self.store.query(
                 "SELECT id, zone_key, x, y FROM urban_parcels "
-                "WHERE region_id=? AND owner_firm_id IS NULL AND blocked=0 ORDER BY id LIMIT 4",
-                (region_id,),
+                "WHERE region_id=? AND owner_firm_id IS NULL AND blocked=0 ORDER BY id LIMIT ?",
+                (region_id, parcel_limit),
             )
         ] if self.e.urban.enabled else []
         urban_templates = [
@@ -410,7 +412,7 @@ class _PromptCitizenContextMixin:
             )
         ]
 
-        return {
+        payload = {
             "life_plan": compact_plan,
             "urban": {"open_parcels": open_parcels, "templates": urban_templates},
             "universities": {"open_programs": universities, "majors": sorted(UNIVERSITY_MAJORS)},
@@ -418,6 +420,25 @@ class _PromptCitizenContextMixin:
                 "regions": cities,
                 "charter_cost_cents": charter_cost,
                 "corridor_cost_cents": corridor_cost,
+                **(
+                    {
+                        "corridors": [
+                            {
+                                "origin_region_id": int(r["origin_region_id"]),
+                                "destination_region_id": int(r["destination_region_id"]),
+                            }
+                            for r in self.store.query(
+                                "SELECT origin_region_id, destination_region_id FROM city_corridors "
+                                "WHERE status='active' ORDER BY id"
+                            )
+                        ]
+                    }
+                    if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                    and self.store.scalar(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='city_corridors'"
+                    )
+                    else {}
+                ),
             },
             "open_trials": open_trials,
             "press": {"recent_source_events": recent_events, "outlets": outlets},
@@ -429,6 +450,29 @@ class _PromptCitizenContextMixin:
                 "my_promises": promises,
             },
         }
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            profile = self.e.credit_bureau.get_profile(aid) if hasattr(self.e, "credit_bureau") else None
+            if profile is not None:
+                can_file, _reason = self.e.credit_bureau.can_file_bankruptcy(tick, aid)
+                payload["credit_profile"] = {
+                    "credit_score": int(profile["credit_score"]),
+                    "shelter_status": str(profile["shelter_status"]),
+                    "rent_arrears_cents": int(profile["rent_arrears_cents"]),
+                    "arrears_ticks": int(profile["arrears_ticks"]),
+                    "bankruptcy_count": int(profile["bankruptcy_count"]),
+                    "eviction_count": int(profile["eviction_count"]),
+                    "bankruptcy_cooldown_until_tick": int(profile["bankruptcy_cooldown_until_tick"]),
+                    "can_file_bankruptcy": bool(can_file),
+                }
+            if hasattr(self.e, "distress"):
+                payload["bankrupt_auctions"] = self.e.distress.open_auctions(
+                    region_id=region_id, limit=6
+                )
+            if hasattr(self.e, "city_growth"):
+                payload["city_pressures"] = self.e.city_growth.latest_pressures(
+                    region_id=region_id
+                )
+        return payload
 
     def _legal_work(self, a, tick: int) -> dict:
         """Expose unresolved, actor-authorized legal work from durable events."""

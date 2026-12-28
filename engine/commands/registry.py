@@ -7,9 +7,9 @@ from typing import Iterable, Type
 from pydantic import BaseModel, ValidationError as PydanticValidationError
 
 from .models import (ApplyBusinessPermit, ApplyConstructionPermit,
-                     AttendCivicAppointment, BuildCorridor, CharterCity,
+                     AttendCivicAppointment, BidBankruptAsset, BuildCorridor, CharterCity,
                      ConductTrial, ConstructBuilding, CancelUrbanConstruction, DemolishBuilding,
-                     FoundUniversity, FundScholarship, LivingCivConstructBuilding,
+                     FilePersonalBankruptcy, FoundUniversity, FundScholarship, LivingCivConstructBuilding,
                      MakeCampaignPromise, PublishArticle, RunForOffice, SetLifePlan,
 
                      BuyComputePlan, CancelComputePlan,
@@ -159,6 +159,11 @@ LIVING_CIVILIZATION_MODELS = {
     "make_campaign_promise": MakeCampaignPromise,
 }
 
+DISTRESS_CREDIT_MODELS = {
+    "bid_bankrupt_asset": BidBankruptAsset,
+    "file_personal_bankruptcy": FilePersonalBankruptcy,
+}
+
 
 def default_registry(known_types: Iterable[str]) -> CommandRegistry:
     registry = CommandRegistry()
@@ -178,6 +183,7 @@ def default_registry(known_types: Iterable[str]) -> CommandRegistry:
         | set(ESTATE_BID_MODELS)
         | set(URBAN_MODELS)
         | set(LIVING_CIVILIZATION_MODELS)
+        | set(DISTRESS_CREDIT_MODELS)
     )
     for command_type in sorted(set(known_types) - strict_types):
         registry.register(CommandDefinition(
@@ -238,5 +244,7 @@ def default_registry(known_types: Iterable[str]) -> CommandRegistry:
         registry.register(CommandDefinition(command_type, model, f"_do_{command_type}", 13))
     for command_type, model in LIVING_CIVILIZATION_MODELS.items():
         registry.register(CommandDefinition(command_type, model, f"_do_{command_type}", 29))
+    for command_type, model in DISTRESS_CREDIT_MODELS.items():
+        registry.register(CommandDefinition(command_type, model, f"_do_{command_type}", 31))
 
     return registry

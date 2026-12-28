@@ -111,6 +111,9 @@ _WORLD_ACTIONS: tuple[tuple[str, str, int], ...] = (
     ("sponsor_bill", "politics", 29),
     ("cast_legislative_vote", "politics", 29),
     ("lobby", "politics", 29),
+    # semantics-31 distressed asset auctions & personal bankruptcy
+    ("bid_bankrupt_asset", "construction", 31),
+    ("file_personal_bankruptcy", "finance", 31),
 )
 
 _COMMONS_ACTIONS: tuple[tuple[str, str, bool], ...] = (

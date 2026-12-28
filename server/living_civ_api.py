@@ -143,6 +143,22 @@ def _sanitize_hosted_overview(
         meta.pop(key, None)
     clean["meta"] = meta
 
+    # Identify emergency shelter places so hosted/spectator views never reveal
+    # individual citizens' eviction/shelter residency.
+    shelter_place_ids: set[int] = set()
+    sanitized_buildings: list[dict[str, Any]] = []
+    for raw_b in clean.get("buildings") or []:
+        if not isinstance(raw_b, dict):
+            continue
+        b = dict(raw_b)
+        if str(b.get("building_type") or "") == "emergency_shelter":
+            if b.get("place_id") is not None:
+                shelter_place_ids.add(int(b["place_id"]))
+            b["occupant_ids"] = []
+        sanitized_buildings.append(b)
+    if "buildings" in clean:
+        clean["buildings"] = sanitized_buildings
+
     sanitized_citizens: list[dict[str, Any]] = []
     for raw_citizen in clean.get("citizens") or []:
         if not isinstance(raw_citizen, dict):
@@ -152,6 +168,12 @@ def _sanitize_hosted_overview(
             for k, v in raw_citizen.items()
             if k not in _PRIVATE_HOSTED_CITIZEN_KEYS
         }
+        if shelter_place_ids:
+            if citizen.get("home_place_id") is not None and int(citizen["home_place_id"]) in shelter_place_ids:
+                citizen["home_place_id"] = None
+            if citizen.get("current_place_id") is not None and int(citizen["current_place_id"]) in shelter_place_ids:
+                citizen["current_place_id"] = None
+                citizen["current_place_name"] = None
         # Re-derive activity from public predicates without the private cash_cents < 5000
         # threshold when a healthy citizen is not employed by a bankrupt firm.
         if citizen.get("activity_state") == "distressed" and citizen.get("health") == "healthy":
@@ -233,12 +255,24 @@ def _sanitize_hosted_pulse(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sanitize_hosted_citizen_biography(
-    payload: dict[str, Any], *, allowed_event_kinds: frozenset[str]
+    payload: dict[str, Any],
+    *,
+    allowed_event_kinds: frozenset[str],
+    shelter_place_ids: frozenset[int] = frozenset(),
 ) -> dict[str, Any]:
-    """Strip private finances, portfolios, LifePlans, wages, and raw event payloads."""
+    """Strip private finances, portfolios, LifePlans, wages, shelter location, and raw event payloads."""
     clean = dict(payload)
-    for key in ("finances", "portfolio", "life_plan"):
+    for key in ("finances", "portfolio", "life_plan", "credit_profile"):
         clean.pop(key, None)
+
+    profile = clean.get("profile")
+    if isinstance(profile, dict) and shelter_place_ids:
+        cur_pid = profile.get("current_place_id")
+        if cur_pid is not None and int(cur_pid) in shelter_place_ids:
+            sanitized_profile = dict(profile)
+            sanitized_profile["current_place_id"] = None
+            sanitized_profile["current_place_name"] = None
+            clean["profile"] = sanitized_profile
 
     employment = clean.get("employment")
     if isinstance(employment, dict):
@@ -343,8 +377,21 @@ def install_hosted_living_civ_routes(app: Any, world: Any) -> None:
             truth_audit=None,
             allowed_event_kinds=allowed_event_kinds,
         )
+        shelter_place_ids = (
+            frozenset(
+                int(row["id"])
+                for row in world.store.query(
+                    "SELECT id FROM places WHERE active=1 "
+                    "AND json_extract(metadata_json, '$.building_type')='emergency_shelter'"
+                )
+            )
+            if _has_table(world.store, "places")
+            else frozenset()
+        )
         return _sanitize_hosted_citizen_biography(
-            raw, allowed_event_kinds=allowed_event_kinds
+            raw,
+            allowed_event_kinds=allowed_event_kinds,
+            shelter_place_ids=shelter_place_ids,
         )
 
     app.include_router(router)

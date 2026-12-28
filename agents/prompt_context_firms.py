@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict
 from typing import Any, Optional
 
+from engine.semantics import DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
 from engine.store import load_json
 from engine.recovery import assess_recovery
 from .prompt_constants import (
@@ -148,6 +149,16 @@ class _PromptFirmContextMixin:
             view["business_idea"] = dict(prod["business_idea"])
         if self.engine_semantics_version >= 7:
             view["has_recent_loan_application"] = recent_loan is not None
+        if self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION:
+            view["region_id"] = int(firm["region_id"]) if firm["region_id"] is not None else None
+            view["currency_code"] = str(firm["currency_code"] or "USD").upper()
+            view["has_active_urban_project"] = bool(
+                self.store.query_one(
+                    "SELECT 1 FROM urban_construction_projects "
+                    "WHERE firm_id=? AND status IN ('building','completed') LIMIT 1",
+                    (firm_id,),
+                )
+            )
         if self.engine_semantics_version >= 6:
             qualification = self.e.firms.ipo_qualification(tick, firm_id)
             active_offering = self.store.query_one(

@@ -16,16 +16,21 @@ function message(reason) {
 
 export function AgentConnectionsPanel({ session, run }) {
   const [connections, setConnections] = useState([]);
+  const [nextCursor, setNextCursor] = useState(null);
   const [draft, setDraft] = useState(freshDraft);
   const [credential, setCredential] = useState(null);
   const [credentialMeta, setCredentialMeta] = useState({ tier: "actor", displayName: "" });
   const [quickstartOpen, setQuickstartOpen] = useState(false);
   const [quota, setQuota] = useState(100);
+  const [unlimitedQuota, setUnlimitedQuota] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [paginationError, setPaginationError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const mountedRef = useRef(true);
   const refreshRequestIdRef = useRef(0);
+  const tableRegionRef = useRef(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -38,15 +43,22 @@ export function AgentConnectionsPanel({ session, run }) {
 
   const refresh = useCallback(async () => {
     const requestId = ++refreshRequestIdRef.current;
-    setBusy(true); setError("");
+    setBusy(true); setLoadingMore(false); setError(""); setPaginationError("");
     try {
-      const result = await hostedApi(tenantApiPath("/agent-connections", session.tenant_id));
+      const qs = new URLSearchParams({ run_id: run.run_id }).toString();
+      const result = await hostedApi(tenantApiPath(`/agent-connections?${qs}`, session.tenant_id));
       if (!mountedRef.current || refreshRequestIdRef.current !== requestId) return;
       setConnections((result.connections || []).filter(item => item.run_id === run.run_id));
+      setNextCursor(result.next_cursor || null);
       if (session.role === "admin") {
         const policy = await hostedApi(tenantApiPath("/agent-policy", session.tenant_id));
         if (!mountedRef.current || refreshRequestIdRef.current !== requestId) return;
-        setQuota(Number(policy.max_external_agents_per_run));
+        if (policy.max_external_agents_per_run == null) {
+          setUnlimitedQuota(true);
+        } else {
+          setUnlimitedQuota(false);
+          setQuota(Number(policy.max_external_agents_per_run));
+        }
       }
     } catch (reason) {
       if (mountedRef.current && refreshRequestIdRef.current === requestId) {
@@ -114,17 +126,71 @@ export function AgentConnectionsPanel({ session, run }) {
     finally { if (mountedRef.current) setBusy(false); }
   }
 
+  async function loadMore() {
+    if (!nextCursor || loadingMore || busy) return;
+    const requestId = refreshRequestIdRef.current;
+    setLoadingMore(true); setPaginationError("");
+    try {
+      const qs = new URLSearchParams({ run_id: run.run_id, cursor: nextCursor }).toString();
+      const result = await hostedApi(tenantApiPath(`/agent-connections?${qs}`, session.tenant_id));
+      if (!mountedRef.current || refreshRequestIdRef.current !== requestId) return;
+      const incoming = (result.connections || []).filter(item => item.run_id === run.run_id);
+      let addedCount = 0;
+      setConnections(prev => {
+        const seen = new Set(prev.map(item => item.id));
+        const fresh = incoming.filter(item => !seen.has(item.id));
+        addedCount = fresh.length;
+        return [...prev, ...fresh];
+      });
+      const upcomingCursor = result.next_cursor || null;
+      setNextCursor(upcomingCursor);
+      setNotice(
+        addedCount > 0
+          ? `Loaded ${addedCount} more connection${addedCount === 1 ? "" : "s"}${upcomingCursor ? "" : "; all connections shown"}.`
+          : (upcomingCursor ? "No additional connections for this run on that page." : "All connections for this run are loaded.")
+      );
+      if (!upcomingCursor) {
+        tableRegionRef.current?.focus?.();
+      }
+    } catch (reason) {
+      if (mountedRef.current && refreshRequestIdRef.current === requestId) {
+        setPaginationError(message(reason));
+      }
+    } finally {
+      if (mountedRef.current && refreshRequestIdRef.current === requestId) {
+        setLoadingMore(false);
+      }
+    }
+  }
+
   async function saveQuota(event) {
-    event.preventDefault(); setBusy(true); setError(""); setNotice("");
+    event.preventDefault(); setError(""); setNotice("");
+    let nextValue = null;
+    if (!unlimitedQuota) {
+      const trimmed = String(quota ?? "").trim();
+      const parsed = Number(trimmed);
+      if (!trimmed || !Number.isInteger(parsed) || parsed < 0 || parsed > 10000) {
+        setError("Enter a whole number between 0 and 10000, or enable Unlimited connections per run.");
+        return;
+      }
+      nextValue = parsed;
+    }
+    setBusy(true);
     try {
       const policy = await hostedApi(tenantApiPath("/agent-policy", session.tenant_id), {
         method: "PATCH", headers: { "Content-Type": "application/json" },
-        routingBody: { max_external_agents_per_run: Number(quota) },
-        body: JSON.stringify({ max_external_agents_per_run: Number(quota) }),
+        routingBody: { max_external_agents_per_run: nextValue },
+        body: JSON.stringify({ max_external_agents_per_run: nextValue }),
       });
       if (!mountedRef.current) return;
-      setQuota(Number(policy.max_external_agents_per_run));
-      setNotice("Tenant external-agent quota updated.");
+      if (policy.max_external_agents_per_run == null) {
+        setUnlimitedQuota(true);
+        setNotice("Tenant external-agent quota set to unlimited.");
+      } else {
+        setUnlimitedQuota(false);
+        setQuota(Number(policy.max_external_agents_per_run));
+        setNotice("Tenant external-agent quota updated.");
+      }
     } catch (reason) { if (mountedRef.current) setError(message(reason)); }
     finally { if (mountedRef.current) setBusy(false); }
   }
@@ -163,10 +229,19 @@ export function AgentConnectionsPanel({ session, run }) {
           <button className="button button-primary w-full" disabled={busy}>Create dedicated connection</button>
           <p className="text-[11px] leading-relaxed text-slate-300">Commons and actor tiers create a new citizen at the next deterministic arrival boundary. They never take over an existing citizen.</p>
         </form> : <div className="p-4 text-xs leading-relaxed text-slate-300" role="status">
-          {engineSemanticsVersion < 9 ? <>External agent connections require engine semantics 9 or newer. Create or select a run using <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>; this run remains unchanged on semantics {engineSemanticsVersion || "unknown"}.</> : <>The external gateway is disabled for this run. Create or select a run using <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>.</>}
+          {engineSemanticsVersion < 9 ? <>External agent connections require engine semantics 9 or newer. Create or select a run using <code>founding-town-s31</code>, <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>; this run remains unchanged on semantics {engineSemanticsVersion || "unknown"}.</> : <>The external gateway is disabled for this run. Create or select a run using <code>founding-town-s31</code>, <code>founding-town-s30</code>, <code>founding-town</code>, or <code>world-os-external</code>.</>}
         </div>}
-        {session.role === "admin" && <form className="border-t border-mint-300/10 p-4" onSubmit={saveQuota}>
-          <label className="block text-xs text-slate-300">Maximum connections per run<input className="field mt-1" type="number" min="0" max="10000" value={quota} onChange={event => setQuota(event.target.value)} /></label>
+        {session.role === "admin" && <form className="border-t border-mint-300/10 p-4" aria-busy={busy} onSubmit={saveQuota}>
+          <label className="flex min-h-8 cursor-pointer items-center gap-2 py-1 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={unlimitedQuota}
+              disabled={busy}
+              onChange={event => setUnlimitedQuota(event.target.checked)}
+            />
+            Unlimited connections per run
+          </label>
+          {!unlimitedQuota && <label className="mt-2 block text-xs text-slate-300">Maximum connections per run<input className="field mt-1" type="number" min="0" max="10000" step="1" required disabled={busy} value={quota} onChange={event => setQuota(event.target.value)} /></label>}
           <button className="button mt-2 w-full" disabled={busy}>Save tenant quota</button>
         </form>}
       </Panel>
@@ -185,13 +260,25 @@ export function AgentConnectionsPanel({ session, run }) {
           <button type="button" className="button !min-h-8" disabled={busy} onClick={refresh}>Refresh</button>
         </div>}
       >
-        {connections.length ? <div className="overflow-x-auto"><table className="data-table" aria-label={`External agent connections for ${run.display_name}`}><caption className="ae-table-caption-sr">External agent connections for {run.display_name}</caption><thead><tr><th scope="col">Agent</th><th scope="col">Tier and scopes</th><th scope="col">Actor</th><th scope="col">Last seen / lease</th><th scope="col">Controls</th></tr></thead><tbody>{connections.map(connection => <tr key={connection.id}>
+        {connections.length ? <div ref={tableRegionRef} tabIndex={0} role="region" aria-label={`External agent connections for ${run.display_name}`} className="overflow-x-auto"><table className="data-table"><caption className="ae-table-caption-sr">External agent connections for {run.display_name}</caption><thead><tr><th scope="col">Agent</th><th scope="col">Tier and scopes</th><th scope="col">Actor</th><th scope="col">Last seen / lease</th><th scope="col">Controls</th></tr></thead><tbody>{connections.map(connection => <tr key={connection.id}>
           <td><strong>{connection.display_name}</strong><br /><code className="text-[10px]">{connection.id}</code></td>
           <td><Badge tone={connection.tier === "actor" ? "good" : "neutral"}>{connection.tier}</Badge><div className="mt-1 text-[10px] text-slate-300">{(connection.scopes || []).join(", ")}</div></td>
           <td>{connection.actor_id ? `Citizen ${connection.actor_id}` : "Pending"}<div className="mt-1"><Badge tone={connectionActivity(connection) === "online" ? "good" : connection.status === "revoked" ? "bad" : "warn"}>{connectionActivity(connection)}</Badge></div></td>
           <td className="text-[10px] text-slate-300">{connection.last_seen_at || "Never"}<br />{connection.lease_expires_at ? `lease ${connection.lease_expires_at}` : "no active lease"}</td>
           <td><div className="flex flex-wrap gap-1"><button type="button" className="button !min-h-8" aria-label={`Rotate token for ${connection.display_name}`} disabled={busy || connection.status === "revoked"} onClick={() => credentials(connection, "rotate")}>Rotate</button><button type="button" className="button !min-h-8" aria-label={`Revoke token for ${connection.display_name}`} disabled={busy || connection.status === "revoked"} onClick={() => credentials(connection, "revoke")}>Revoke token</button>{session.role === "admin" && connection.status !== "revoked" && <button type="button" className="button !min-h-8" aria-label={`${connection.status === "suspended" ? "Resume" : "Suspend"} connection for ${connection.display_name}`} disabled={busy} onClick={() => status(connection, connection.status === "suspended" ? "active" : "suspended")}>{connection.status === "suspended" ? "Resume" : "Suspend"}</button>}</div></td>
-        </tr>)}</tbody></table></div> : <Empty>No external agents are attached to this run.</Empty>}
+        </tr>)}</tbody></table>{nextCursor && <div className="border-t border-mint-300/10 p-3 text-center">
+          <button
+            type="button"
+            className="button"
+            aria-disabled={loadingMore || busy}
+            aria-busy={loadingMore}
+            aria-describedby={paginationError ? "ae-connections-pagination-error" : undefined}
+            onClick={loadMore}
+          >
+            {loadingMore ? "Loading more connections…" : "Load more connections"}
+          </button>
+          {paginationError && <p id="ae-connections-pagination-error" role="alert" className="mt-2 text-xs text-coral-300">{paginationError}</p>}
+        </div>}</div> : <Empty>No external agents are attached to this run.</Empty>}
         {quickstartOpen && !credential?.token && <div className="border-t border-mint-300/10 p-4">
           <AgentConnectStudio defaultTier={draft.tier} displayName={draft.displayName} />
         </div>}

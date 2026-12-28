@@ -181,6 +181,12 @@ class _CivicActionHandlersMixin:
     def _do_make_campaign_promise(self, tick, actor_id, action, phase):
         return self.e.politics.make_campaign_promise(tick, actor_id, action)
 
+    def _do_bid_bankrupt_asset(self, tick, actor_id, action, phase):
+        return self.e.distress.bid_asset(tick, actor_id, action, phase=phase)
+
+    def _do_file_personal_bankruptcy(self, tick, actor_id, action, phase):
+        return self.e.credit_bureau.file_bankruptcy(tick, actor_id, action, phase=phase)
+
     def _do_apply_business_permit(self, tick, actor_id, action, phase) -> dict:
         return self.e.city.apply_business_permit(tick, actor_id, action)
 

@@ -31,7 +31,10 @@ from .credit import Bank
 from .firms import Firms
 from .ledger import Ledger, Leg, SYS_MEDICAL, SYS_GOV
 from .keyed_random import daily_draw, demographic_draw, person_key, stable_key
-from .semantics import LIVING_CIVILIZATION_SEMANTICS_VERSION
+from .semantics import (
+    DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION,
+    LIVING_CIVILIZATION_SEMANTICS_VERSION,
+)
 from .store import Store
 
 OUTSIDE_LIFE_POLICY = "age_exogenous_health_no_local_services_v1"
@@ -81,6 +84,7 @@ class Lifecycle:
         self.engine_semantics_version = int(engine_semantics_version)
         self.households = households
         self.seed = int(seed)
+        self.credit_bureau = None
 
     # ── nightly driver ───────────────────────────────────────────────────────
     def run_nightly(self, tick: int) -> None:
@@ -295,6 +299,13 @@ class Lifecycle:
             else:
                 epidemic = 1.0
             hazard = min(0.9, self._illness_onset_annual(age) / 365.0 * epidemic)
+            if (
+                self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                and local
+                and self.credit_bureau is not None
+                and self.credit_bureau.shelter_status(agent_id) == "emergency_shelter"
+            ):
+                hazard = min(0.9, hazard * 1.25)
             if self._draw(tick, agent_id, "illness_onset") < hazard:
                 self.store.update("agents", agent_id, health="sick", sick_since_tick=tick)
                 self.store.log_event(tick, "illness_onset", {"agent_id": agent_id, **evidence},
@@ -313,6 +324,13 @@ class Lifecycle:
                 sick_to_crit = float(self.p["sick_to_critical_per_tick"])
                 sick_rec = float(self.p["sick_recovery_per_tick"])
                 care_payload = {}
+            if (
+                self.engine_semantics_version >= DISTRESS_CREDIT_GROWTH_SEMANTICS_VERSION
+                and local
+                and self.credit_bureau is not None
+                and self.credit_bureau.shelter_status(agent_id) == "emergency_shelter"
+            ):
+                sick_rec = sick_rec * 0.85
             if roll < sick_to_crit:
                 self.store.update("agents", agent_id, health="critical")
                 self.store.log_event(tick, "illness_critical", {"agent_id": agent_id, **evidence, **care_payload},

@@ -510,29 +510,20 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                 revoke_sessions = getattr(ctx.catalog, "revoke_user_sessions", None)
                 if revoke_sessions is not None:
                     await _invoke(revoke_sessions, tenant_id, user_id)
+                list_page = getattr(ctx.catalog, "list_external_agents_page", None)
                 list_ext = getattr(ctx.catalog, "list_external_agents", None)
-                if callable(list_ext):
-                    try:
-                        owned_agents = await _invoke(
-                            list_ext, tenant_id, owner_user_id=user_id, limit=500,
-                        )
-                    except Exception as ext_exc:
-                        ctx.log_error(
-                            "hosted.member.external_list_failed",
-                            request=request,
-                            exc=ext_exc,
-                            level=logging.WARNING,
-                            tenant_id=str(tenant_id),
-                            target_user_id=str(user_id),
-                        )
-                        owned_agents = ()
-                    for ext_record in owned_agents:
+
+                async def _revoke_batch(batch: Any) -> None:
+                    handle_cache: dict[UUID, Any] = {}
+                    for ext_record in batch:
                         ext_run_id = _uuid_attribute(ext_record, "run_id")
                         local_conn_id = str(_uuid_attribute(ext_record, "run_connection_id", "id"))
                         try:
-                            loaded_handle = await _invoke(
-                                ctx.supervisor.get_handle, tenant_id, ext_run_id, load=False,
-                            )
+                            if ext_run_id not in handle_cache:
+                                handle_cache[ext_run_id] = await _invoke(
+                                    ctx.supervisor.get_handle, tenant_id, ext_run_id, load=False,
+                                )
+                            loaded_handle = handle_cache[ext_run_id]
                             if loaded_handle is not None:
                                 await ctx.call_external(
                                     loaded_handle,
@@ -553,6 +544,60 @@ def install_auth_routes(app: FastAPI, ctx: HostedAppContext) -> None:
                                 run_id=str(ext_run_id),
                                 connection_id=local_conn_id,
                             )
+
+                if callable(list_page):
+                    try:
+                        page_cursor: str | None = None
+                        while True:
+                            page_records, next_cursor = await _invoke(
+                                list_page,
+                                tenant_id,
+                                owner_user_id=user_id,
+                                limit=500,
+                                cursor=page_cursor,
+                            )
+                            if page_records:
+                                await _revoke_batch(page_records)
+                            if not next_cursor or not page_records:
+                                break
+                            if next_cursor == page_cursor:
+                                ctx.log_error(
+                                    "hosted.member.external_cursor_stalled",
+                                    request=request,
+                                    level=logging.WARNING,
+                                    tenant_id=str(tenant_id),
+                                    target_user_id=str(user_id),
+                                )
+                                break
+                            page_cursor = next_cursor
+                    except Exception as ext_exc:
+                        ctx.log_error(
+                            "hosted.member.external_list_failed",
+                            request=request,
+                            exc=ext_exc,
+                            level=logging.WARNING,
+                            tenant_id=str(tenant_id),
+                            target_user_id=str(user_id),
+                        )
+                elif callable(list_ext):
+                    try:
+                        owned_agents = list(
+                            await _invoke(
+                                list_ext, tenant_id, owner_user_id=user_id, limit=500,
+                            )
+                        )
+                    except Exception as ext_exc:
+                        ctx.log_error(
+                            "hosted.member.external_list_failed",
+                            request=request,
+                            exc=ext_exc,
+                            level=logging.WARNING,
+                            tenant_id=str(tenant_id),
+                            target_user_id=str(user_id),
+                        )
+                        owned_agents = []
+                    if owned_agents:
+                        await _revoke_batch(owned_agents)
         except HTTPException:
             raise
         except Exception as exc:
