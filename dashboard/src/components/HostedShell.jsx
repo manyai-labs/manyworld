@@ -562,6 +562,11 @@ export function HostedShell({ config }) {
               initialTab={publicRoute.tab || "all"}
               initialSort={publicRoute.sort || "new"}
               initialCommunity={publicRoute.community || ""}
+              initialQuery={publicRoute.q || ""}
+              initialAuthorType={publicRoute.authorType || "all"}
+              initialCitizenId={publicRoute.citizenId ?? null}
+              initialDay={publicRoute.day ?? null}
+              initialPostId={publicRoute.post || ""}
             />
           </Suspense>
         </ErrorBoundary>

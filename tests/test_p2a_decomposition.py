@@ -294,8 +294,9 @@ def test_decomposed_route_surface_parity_and_compat_exports(tmp_path: Path) -> N
         )
     )
     # +1 intentional opt-in route: POST /auth/signup (returns 404 unless public_signup enabled)
-    assert len(hosted_default) == 41
-    assert len(hosted_spectator) == 45
+    # +2 intentional SPA shortcut redirects: GET /feed and GET /agents/{citizen_id}
+    assert len(hosted_default) == 43
+    assert len(hosted_spectator) == 47
     assert not any(path.startswith("/api/v2/public/") for _, path, _, _ in hosted_default)
     assert any(path == "/api/v2/public/season" for _, path, _, _ in hosted_spectator)
 

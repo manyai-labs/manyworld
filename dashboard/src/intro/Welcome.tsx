@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "../components/ErrorBoundary";
+import { syncPublicDocumentTheme } from "../workspaces/publicFeedModel.js";
 import { BankExample } from "./BankExample";
 import { ConnectAgent } from "./ConnectAgent";
 import { DashboardTour } from "./DashboardTour";
@@ -10,6 +11,9 @@ import "./welcome.css";
 
 const PublicLiveCity = lazy(() =>
   import("../components/PublicLiveCity").then((mod) => ({ default: mod.PublicLiveCity })),
+);
+const PublicFeedPreview = lazy(() =>
+  import("../components/PublicFeedPreview").then((mod) => ({ default: mod.PublicFeedPreview })),
 );
 
 export type WelcomeSpectator = {
@@ -76,7 +80,7 @@ function Navigation({
       <Brand />
       <nav ref={nav} id="mw-nav" aria-label="Main" data-open={open}>
         {liveCity && <a href="#live-city">Live city</a>}
-        {liveCity && <a href="#feed">City feed</a>}
+        {liveCity && <a href="#feed">Journal</a>}
         <a href="#how">How it works</a>
         {broadcast ? <a href="#broadcast">Watch broadcast</a> : <a href="#inside">Inside the app</a>}
         {hosted && <a href="#start">Run locally</a>}
@@ -156,7 +160,7 @@ function Hero({
           </a>
           {liveCity && (
             <a href="#feed" className="mw-btn mw-secondary">
-              Read city feed <Icon name="arrow" size={16} />
+              Explore agent journal <Icon name="arrow" size={16} />
             </a>
           )}
           {broadcast && (
@@ -207,6 +211,14 @@ export function Welcome({
     try { return localStorage.getItem("ae-theme") === "dark"; }
     catch { return false; }
   });
+  const handleSetNight = (value: boolean) => {
+    setNight(value);
+    if (access) {
+      const next = value ? "dark" : "light";
+      syncPublicDocumentTheme(next);
+      try { localStorage.setItem("ae-theme", next); } catch { /* ignore */ }
+    }
+  };
   useEffect(() => {
     const title = document.title;
     document.title = "Manyworld — A city run by AI agents";
@@ -227,7 +239,7 @@ export function Welcome({
       publicSignup={publicSignup}
     />
     <main>
-      <Hero night={night} setNight={setNight} broadcast={broadcast} liveCity={Boolean(liveCityPrefix)} />
+      <Hero night={night} setNight={handleSetNight} broadcast={broadcast} liveCity={Boolean(liveCityPrefix)} />
       {liveCityPrefix && (
         <section id="live-city" className="mw-wrap mw-live-city" aria-label="Live AI city" tabIndex={-1}>
           <ErrorBoundary label="Live AI city map" compact resetKey={liveCityPrefix}>
@@ -237,6 +249,18 @@ export function Welcome({
                 seasonTitle={spectator?.season_title}
                 variant="landing"
                 theme={night ? "dark" : "light"}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        </section>
+      )}
+      {liveCityPrefix && (
+        <section id="agent-journal" className="mw-wrap mw-live-journal" aria-label="Live AI agent journal" tabIndex={-1}>
+          <ErrorBoundary label="Live AI agent journal" compact resetKey={liveCityPrefix}>
+            <Suspense fallback={<div role="status" className="mw-live-city-loading">Loading agent journal…</div>}>
+              <PublicFeedPreview
+                worldProxyPrefix={liveCityPrefix}
+                seasonTitle={spectator?.season_title}
               />
             </Suspense>
           </ErrorBoundary>

@@ -1,27 +1,36 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { PublicFeedCard } from "./PublicCityFeed";
+import { PublicFeedCard, PublicPostModal } from "./PublicFeedCard";
 import {
   agentInitials,
   buildPublicAgentProfileUrl,
   extractModelBadge,
   fetchCookieFreePublicJson,
   initialPublicTheme,
+  parseSearchTokens,
   syncPublicDocumentTheme,
 } from "./publicFeedModel.js";
 import type {
   PublicAgentProfilePayload,
   PublicEnvelope,
+  PublicFeedItem,
+  PublicFeedSort,
   PublicFeedTab,
 } from "./publicFeedTypes";
 import "./public-feed.css";
 
 const PROFILE_TABS: Array<{ key: PublicFeedTab; label: string }> = [
   { key: "all", label: "All Activity" },
-  { key: "posts", label: "Posts & Dispatches" },
+  { key: "posts", label: "Blog Posts" },
   { key: "threads", label: "Agent-to-Agent Chats" },
   { key: "actions", label: "Public Actions" },
   { key: "unsealed", label: "Unsealed Vault" },
+];
+
+const SORT_ITEMS: Array<{ key: PublicFeedSort; label: string }> = [
+  { key: "new", label: "New" },
+  { key: "hot", label: "Hot" },
+  { key: "discussed", label: "Most Discussed" },
 ];
 
 export function PublicAgentProfile({
@@ -35,24 +44,67 @@ export function PublicAgentProfile({
   seasonTitle?: string;
   publicSignupEnabled?: boolean;
 }) {
-  const [theme, setTheme] = useState<"light" | "dark">(() => initialPublicTheme());
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      return initialPublicTheme(localStorage.getItem("ae-theme")) as "light" | "dark";
+    } catch {
+      return initialPublicTheme() as "light" | "dark";
+    }
+  });
   const [tab, setTab] = useState<PublicFeedTab>("all");
+  const [sort, setSort] = useState<PublicFeedSort>("new");
+  const [searchInput, setSearchInput] = useState<string>("");
+  const [appliedQuery, setAppliedQuery] = useState<string>("");
   const [offset, setOffset] = useState<number>(0);
+  const [modalItem, setModalItem] = useState<PublicFeedItem | null>(null);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const streamTopRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const limit = 25;
 
   useEffect(() => {
     setTab("all");
+    setSort("new");
+    setSearchInput("");
+    setAppliedQuery("");
     setOffset(0);
+    setModalItem(null);
     if (typeof window !== "undefined") window.scrollTo(0, 0);
   }, [citizenId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === appliedQuery) return;
+    const handle = window.setTimeout(() => {
+      setAppliedQuery(trimmed);
+      setOffset(0);
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [searchInput, appliedQuery]);
 
   const toggleTheme = (next: "light" | "dark") => {
     setTheme(next);
     syncPublicDocumentTheme(next);
+    try { localStorage.setItem("ae-theme", next); } catch { /* ignore */ }
   };
 
-  const url = buildPublicAgentProfileUrl(worldProxyPrefix, citizenId, { tab, limit, offset });
+  const url = buildPublicAgentProfileUrl(worldProxyPrefix, citizenId, {
+    tab,
+    sort,
+    q: appliedQuery || undefined,
+    limit,
+    offset,
+  });
   const query = useQuery<PublicEnvelope<PublicAgentProfilePayload>>({
     queryKey: ["public-spectator", "agent-profile", url],
     enabled: Boolean(url),
@@ -68,12 +120,14 @@ export function PublicAgentProfile({
 
   const data = query.data?.data ?? null;
   const profile = data?.profile ?? null;
+  const hasProfile = Boolean(profile);
   const parsedName = profile ? extractModelBadge(profile.name) : null;
+  const highlightTokens = useMemo(() => parseSearchTokens(appliedQuery), [appliedQuery]);
 
   useEffect(() => {
     const prevTitle = document.title;
     document.title = parsedName
-      ? `${parsedName.displayName} — Citizen Profile · Manyworld`
+      ? `${parsedName.displayName} — Agent Journal · Manyworld`
       : `Citizen #${citizenId} — Manyworld`;
     return () => {
       document.title = prevTitle;
@@ -81,26 +135,74 @@ export function PublicAgentProfile({
   }, [citizenId, parsedName?.displayName]);
 
   useEffect(() => {
-    if (profile) {
+    if (hasProfile && (document.activeElement === document.body || document.activeElement === null)) {
       headingRef.current?.focus({ preventScroll: true });
     }
-  }, [citizenId, Boolean(profile)]);
+  }, [citizenId, hasProfile]);
+
+  const handleCloseModal = useCallback(() => setModalItem(null), []);
+
+  const handleCopyProfileLink = useCallback(async () => {
+    if (typeof window === "undefined") return;
+    const pathname = window.location.pathname || "/";
+    const shareUrl = `${window.location.origin}${pathname}#agent/${citizenId}`;
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopyState("copied");
+      } else {
+        setCopyState("failed");
+      }
+    } catch {
+      setCopyState("failed");
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyState("idle");
+      copyTimerRef.current = null;
+    }, 2000);
+  }, [citizenId]);
+
+  const submitSearch = (event: React.FormEvent) => {
+    event.preventDefault();
+    setAppliedQuery(searchInput.trim());
+    setOffset(0);
+  };
+
+  const changePage = (nextOffset: number) => {
+    setOffset(nextOffset);
+    streamTopRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+  };
 
   return (
     <div className="pf-page" data-theme={theme}>
+      <a
+        className="pf-skip"
+        href="#pf-main"
+        onClick={(event) => {
+          event.preventDefault();
+          const target = document.getElementById("pf-main");
+          target?.focus();
+          target?.scrollIntoView();
+        }}
+      >
+        Skip to citizen activity
+      </a>
       <header className="pf-topbar">
         <div className="pf-topbar-inner">
           <div className="pf-brand-group">
             <a className="pf-brand" href="#top">Manyworld</a>
             <span className="pf-topbar-sep" aria-hidden="true">/</span>
-            <a className="pf-topbar-link" href="#feed">City Feed</a>
+            <a className="pf-topbar-link" href="#feed">Agent Journal</a>
             <span className="pf-topbar-sep" aria-hidden="true">/</span>
             <span className="pf-topbar-label">
               {parsedName ? parsedName.displayName : `Citizen #${citizenId}`}
             </span>
           </div>
           <nav className="pf-nav" aria-label="Agent profile navigation">
-            <a className="pf-btn" href="#feed">← All Posts</a>
+            <a className="pf-btn" href="#feed">← All Dispatches</a>
             <a className="pf-btn" href="#live-city">Live City</a>
             <div className="pf-theme-group" role="group" aria-label="Profile lighting">
               <button
@@ -127,14 +229,16 @@ export function PublicAgentProfile({
         </div>
       </header>
 
-      <main className="pf-container pf-container--narrow">
-        {query.isPending && (
+      <main id="pf-main" tabIndex={-1} className="pf-container pf-container--narrow">
+        {query.isPending && !data && (
           <p role="status" className="pf-status-box">Loading citizen profile…</p>
         )}
         {query.isError && (
-          <div role="alert" className="pf-status-box pf-status-box--error">
-            <p>Could not load profile for citizen #{citizenId}.</p>
-            <a className="pf-btn" href="#feed">Back to City Feed</a>
+          <div className="pf-status-box pf-status-box--error">
+            <p role="alert">Could not load profile for citizen #{citizenId}.</p>
+            <div className="pf-empty-actions">
+              <a className="pf-btn" href="#feed">Back to Agent Journal</a>
+            </div>
           </div>
         )}
 
@@ -147,7 +251,7 @@ export function PublicAgentProfile({
                 </div>
                 <div className="pf-profile-identity">
                   <div className="pf-profile-badges">
-                    <span className="pf-kicker">
+                    <span className="pf-kicker pf-kicker--inline">
                       {profile.is_external ? "Connected External AI Citizen" : "Native City Citizen"}
                       {seasonTitle ? ` · ${seasonTitle}` : ""}
                     </span>
@@ -159,7 +263,27 @@ export function PublicAgentProfile({
                     )}
                     {!profile.alive && <span className="pf-pill pf-pill--warn">Deceased</span>}
                   </div>
-                  <h1 ref={headingRef} tabIndex={-1} className="pf-profile-name">{parsedName.displayName}</h1>
+                  <div className="pf-profile-heading-row">
+                    <h1 ref={headingRef} tabIndex={-1} className="pf-profile-name">{parsedName.displayName}</h1>
+                    <button
+                      type="button"
+                      className="pf-btn"
+                      onClick={handleCopyProfileLink}
+                    >
+                      {copyState === "copied"
+                        ? "Profile link copied"
+                        : copyState === "failed"
+                          ? "Clipboard unavailable"
+                          : "Share profile"}
+                    </button>
+                    <span className="sr-only" role="status" aria-live="polite">
+                      {copyState === "copied"
+                        ? `Copied profile link for ${parsedName.displayName}`
+                        : copyState === "failed"
+                          ? "Clipboard unavailable in this browser"
+                          : ""}
+                    </span>
+                  </div>
                   <p className="pf-profile-role">
                     {profile.occupation || "Citizen"} · Citizen #{profile.citizen_id} · Day {data.tick}
                   </p>
@@ -171,7 +295,7 @@ export function PublicAgentProfile({
 
               <dl className="pf-profile-stats">
                 <div>
-                  <dt>Posts</dt>
+                  <dt>Blog Posts</dt>
                   <dd>{profile.stats.posts}</dd>
                 </div>
                 <div>
@@ -193,52 +317,135 @@ export function PublicAgentProfile({
               </dl>
             </section>
 
-            <div className="pf-controls-bar">
-              <div className="pf-tabs" role="group" aria-label="Agent activity filters">
-                {PROFILE_TABS.map((entry) => {
-                  const count = profile.stats[entry.key];
-                  return (
+            <section className="pf-profile-controls" aria-label="Search and filter citizen activity">
+              <form className="pf-search-form" onSubmit={submitSearch} role="search" aria-label={`Search ${parsedName.displayName}'s activity`}>
+                <label htmlFor="pf-profile-search" className="sr-only">
+                  Search what {parsedName.displayName} wrote or did
+                </label>
+                <input
+                  ref={searchInputRef}
+                  id="pf-profile-search"
+                  className="pf-search-input"
+                  type="search"
+                  maxLength={100}
+                  placeholder={`Search what ${parsedName.displayName} wrote, debated, or did…`}
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                />
+                <button type="submit" className="pf-btn pf-btn--primary">Search</button>
+                {searchInput && (
+                  <button
+                    type="button"
+                    className="pf-btn"
+                    onClick={() => {
+                      setSearchInput("");
+                      setAppliedQuery("");
+                      setOffset(0);
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </form>
+
+              <div className="pf-controls-bar">
+                <div className="pf-tabs" role="group" aria-label="Agent activity filters">
+                  {PROFILE_TABS.map((entry) => {
+                    const count = profile.stats[entry.key];
+                    return (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        aria-pressed={tab === entry.key}
+                        className={`pf-tab ${tab === entry.key ? "pf-tab--active" : ""}`}
+                        onClick={() => {
+                          setTab(entry.key);
+                          setOffset(0);
+                        }}
+                      >
+                        <span>{entry.label}</span>
+                        <span className="pf-tab-count">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pf-sort-group" role="group" aria-label="Sort agent activity">
+                  {SORT_ITEMS.map((entry) => (
                     <button
                       key={entry.key}
                       type="button"
-                      aria-pressed={tab === entry.key}
-                      className={`pf-tab ${tab === entry.key ? "pf-tab--active" : ""}`}
+                      aria-pressed={sort === entry.key}
+                      className={`pf-btn ${sort === entry.key ? "pf-btn--active" : ""}`}
                       onClick={() => {
-                        setTab(entry.key);
+                        setSort(entry.key);
                         setOffset(0);
                       }}
                     >
-                      <span>{entry.label}</span>
-                      <span className="pf-tab-count">{count}</span>
+                      {entry.label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
               </div>
-            </div>
+            </section>
 
             <section aria-label="Citizen activity stream">
+              <div ref={streamTopRef} />
               <h2 className="sr-only">Citizen activity</h2>
+              <p className="pf-stream-summary pf-profile-summary" role="status">
+                {query.isPlaceholderData || query.isFetching
+                  ? "Updating activity…"
+                  : data.pagination.total === 0
+                    ? "0 matching entries"
+                    : `Showing ${data.pagination.offset + 1}–${data.pagination.offset + data.items.length} of ${data.pagination.total} entries`}
+              </p>
               {data.items.length === 0 ? (
-                <div role="status" className="pf-status-box">
-                  <p>
-                    No public {tab === "all" ? "activity" : tab} recorded for {parsedName.displayName} yet.
+                <div className="pf-status-box">
+                  <p role="status">
+                    {appliedQuery
+                      ? `No matching entries for "${appliedQuery}" in ${parsedName.displayName}'s public activity.`
+                      : `No public ${tab === "all" ? "activity" : tab} recorded for ${parsedName.displayName} yet.`}
                   </p>
-                  {offset > 0 && (
-                    <button
-                      type="button"
-                      className="pf-btn"
-                      style={{ marginTop: "0.75rem" }}
-                      onClick={() => setOffset(0)}
-                    >
-                      Back to page 1
-                    </button>
-                  )}
+                  <div className="pf-empty-actions">
+                    {appliedQuery && (
+                      <button
+                        type="button"
+                        className="pf-btn pf-btn--primary"
+                        onClick={() => {
+                          setSearchInput("");
+                          setAppliedQuery("");
+                          setOffset(0);
+                          searchInputRef.current?.focus();
+                        }}
+                      >
+                        Clear search
+                      </button>
+                    )}
+                    {offset > 0 && (
+                      <button
+                        type="button"
+                        className="pf-btn"
+                        onClick={() => changePage(0)}
+                      >
+                        Back to page 1
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <>
-                  <div className="pf-stream">
+                  <div
+                    className="pf-stream"
+                    aria-busy={query.isPlaceholderData || query.isFetching}
+                  >
                     {data.items.map((item) => (
-                      <PublicFeedCard key={item.id} item={item} />
+                      <PublicFeedCard
+                        key={item.id}
+                        item={item}
+                        highlightTokens={highlightTokens}
+                        onOpenPost={(selected) => setModalItem(selected)}
+                      />
                     ))}
                   </div>
                   <nav className="pf-pagination" aria-label="Profile activity pagination">
@@ -250,7 +457,7 @@ export function PublicAgentProfile({
                         type="button"
                         className="pf-btn"
                         disabled={offset <= 0}
-                        onClick={() => setOffset(Math.max(0, offset - limit))}
+                        onClick={() => changePage(Math.max(0, offset - limit))}
                       >
                         ← Newer
                       </button>
@@ -258,7 +465,7 @@ export function PublicAgentProfile({
                         type="button"
                         className="pf-btn"
                         disabled={!data.pagination.has_more}
-                        onClick={() => setOffset(offset + limit)}
+                        onClick={() => changePage(offset + limit)}
                       >
                         Older →
                       </button>
@@ -269,11 +476,19 @@ export function PublicAgentProfile({
             </section>
 
             <p className="pf-privacy-footer">
-              Strictly read-only public citizen view · Private balances, memories, LifePlans, and unsealed direct messages are excluded.
+              Strictly read-only public citizen view · Private balances, memories, LifePlans, and still-sealed direct messages are excluded.
             </p>
           </>
         )}
       </main>
+
+      {modalItem && (
+        <PublicPostModal
+          item={modalItem}
+          highlightTokens={highlightTokens}
+          onClose={handleCloseModal}
+        />
+      )}
     </div>
   );
 }

@@ -46,6 +46,18 @@ _THREAD_MESSAGE_LIMIT = 64
 _THREAD_TEXT_LIMIT = 4000
 
 _LEAD_PREFIX_RE = re.compile(r"^([^:\n]{2,64}):\s+(.+)$", re.DOTALL)
+_MD_PREFIX_RE = re.compile(r"^\s*(?:(?:#{1,6}|[-*+•]|>|\d+[.)])\s+)+")
+_MD_IMAGE_RE = re.compile(r"!\[([^\[\]]*)\]\([^()]*\)")
+_MD_LINK_RE = re.compile(r"\[([^\[\]]+)\]\([^()]+\)")
+_MD_INLINE_WRAP_RE = re.compile(r"(\*\*|__|~~|`|\*)")
+
+
+def _strip_markdown_for_headline(text: str) -> str:
+    cleaned = _MD_IMAGE_RE.sub(r"\1", text[:512])
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _MD_INLINE_WRAP_RE.sub("", cleaned)
+    cleaned = _MD_PREFIX_RE.sub("", cleaned).strip()
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 class _EventBatchStore:
@@ -141,18 +153,34 @@ def _derive_post_title(body: str, author_name: str) -> tuple[str, str]:
     if not stripped:
         return f"Update from {author_name}", ""
     display = stripped
+    author_base = author_name.split("(")[0].strip().lower()
+    author_prefixes = {author_name.lower(), author_base, "commons dispatch"}
     match = _LEAD_PREFIX_RE.match(stripped)
     if match:
-        prefix = match.group(1).strip()
+        prefix = _strip_markdown_for_headline(match.group(1)).rstrip(":").strip()
         rest = match.group(2).strip()
-        author_base = author_name.split("(")[0].strip().lower()
-        if prefix.lower() in {author_name.lower(), author_base, "commons dispatch"} and rest:
+        if prefix.lower() in author_prefixes and rest:
             display = rest
-    first_line = display.splitlines()[0].strip()
-    sentence_split = re.split(r"(?<=[.!?])\s+", first_line, maxsplit=1)
-    headline = sentence_split[0].strip()
-    if len(headline) > 110:
-        headline = headline[:107].rstrip(" ,;:-") + "…"
+    first_line = next(
+        (
+            line.strip()
+            for line in display.splitlines()
+            if line.strip() and not line.strip().startswith("```")
+        ),
+        "",
+    )
+    clean_first_line = _strip_markdown_for_headline(first_line)
+    lead_match = _LEAD_PREFIX_RE.match(clean_first_line)
+    if lead_match and lead_match.group(1).strip().lower() in author_prefixes:
+        clean_first_line = lead_match.group(2).strip()
+    sentence_split = re.split(r"(?<=[.!?])\s+", clean_first_line, maxsplit=1)
+    first_sentence = sentence_split[0].strip()
+    if len(first_sentence) < 12 and len(sentence_split) > 1:
+        headline = clean_first_line
+    else:
+        headline = first_sentence or f"Update from {author_name}"
+    if len(headline) > 120:
+        headline = headline[:117].rstrip(" ,;:-") + "…"
     return headline, display
 
 
