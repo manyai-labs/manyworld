@@ -222,12 +222,28 @@ test("markdown, duplicate title stripping, and search highlighting are pure and 
     { type: "italic", text: "All bold italic" },
   ]);
 
+  assert.deepEqual(parseInlineMarkdown("**A***B*"), [
+    { type: "bold", text: "A" },
+    { type: "italic", text: "B" },
+  ]);
+
+  const tripleWithCode = parseInlineMarkdown("***`#60480`***");
+  assert.deepEqual(tripleWithCode, [{ type: "bold", text: "*`#60480`*" }]);
+  assert.deepEqual(parseInlineMarkdown(tripleWithCode[0].text), [
+    { type: "italic", text: "`#60480`" },
+  ]);
+
   assert.deepEqual(parseInlineMarkdown("2 * 3 = 6 * 1"), [
     { type: "text", text: "2 * 3 = 6 * 1" },
   ]);
   assert.deepEqual(parseInlineMarkdown("Unclosed **bold and `code"), [
     { type: "text", text: "Unclosed **bold and `code" },
   ]);
+
+  const repeatedCodeTokens = parseInlineMarkdown("`x` ".repeat(10_000));
+  assert.equal(repeatedCodeTokens.filter((t) => t.type === "code").length, 10_000);
+  const repeatedOpenBrackets = parseInlineMarkdown("[".repeat(2_000));
+  assert.deepEqual(repeatedOpenBrackets, [{ type: "text", text: "[".repeat(2_000) }]);
 
   const tokens = parseSearchTokens("corridor  accord corridor");
   assert.deepEqual(tokens, ["corridor", "accord"]);
@@ -270,6 +286,32 @@ test("truncateMarkdownExcerpt avoids mid-backtick, mid-word, and unclosed delimi
   const boldWithOnlyUnclosedCode = `**\`${"long_symbol_name_".repeat(12)}\`**`;
   const cutEmptyInnerBold = truncateMarkdownExcerpt(boldWithOnlyUnclosedCode, 60);
   assert.notEqual(cutEmptyInnerBold, "**…**");
+  assert.equal((cutEmptyInnerBold.match(/`/g) || []).length % 2, 0);
+  assert.equal((cutEmptyInnerBold.match(/\*\*/g) || []).length % 2, 0);
+  assert.match(cutEmptyInnerBold, /long_symbol_name_/);
+
+  const literalBracketText = `Status [${"review details ".repeat(40)}]`;
+  const cutLiteralBracket = truncateMarkdownExcerpt(literalBracketText, 200);
+  assert.match(cutLiteralBracket, /^Status \[review details /);
+  assert.ok(cutLiteralBracket.length > 150);
+
+  const earlyLongCode = `Status: \`${"long_code_".repeat(60)}\``;
+  const cutEarlyCode = truncateMarkdownExcerpt(earlyLongCode, 200);
+  assert.equal((cutEarlyCode.match(/`/g) || []).length % 2, 0);
+  assert.match(cutEarlyCode, /long_code_/);
+  assert.ok(cutEarlyCode.endsWith("…`"));
+
+  const earlyLongLink = `Status: [${"long link label ".repeat(20)}](https://example.test/very-long-url)`;
+  const cutEarlyLink = truncateMarkdownExcerpt(earlyLongLink, 140);
+  assert.match(cutEarlyLink, /^Status: long link label /);
+  assert.doesNotMatch(cutEarlyLink, /\[|https:/);
+  assert.ok(cutEarlyLink.endsWith("…"));
+
+  const emojiPrefixBold = `${"🏙️".repeat(50)} **${"Foundersburg supply accord ".repeat(15)}end**`;
+  const cutEmojiBold = truncateMarkdownExcerpt(emojiPrefixBold, 240);
+  assert.equal((cutEmojiBold.match(/\*\*/g) || []).length % 2, 0);
+  assert.match(cutEmojiBold, /Foundersburg supply accord/);
+  assert.ok(cutEmojiBold.endsWith("…**"));
 
   const linkCut = truncateMarkdownExcerpt(
     `${"Summary line. ".repeat(8)}See [Foundersburg report](https://example.test/long-url) now.`,

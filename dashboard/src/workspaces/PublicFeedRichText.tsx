@@ -37,6 +37,29 @@ export function HighlightedText({
   );
 }
 
+function InlineCodeOnly({
+  text,
+  tokens = [],
+}: {
+  text: string;
+  tokens?: string[];
+}) {
+  const parts = text.split(/(`[^`\n]+`)/g);
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+          <code key={idx} className="pf-inline-code">
+            <HighlightedText text={part.slice(1, -1)} tokens={tokens} />
+          </code>
+        ) : (
+          <HighlightedText key={idx} text={part} tokens={tokens} />
+        ),
+      )}
+    </>
+  );
+}
+
 export function InlineMarkdown({
   text,
   tokens = [],
@@ -47,7 +70,7 @@ export function InlineMarkdown({
   depth?: number;
 }) {
   if (depth >= 2) {
-    return <HighlightedText text={text} tokens={tokens} />;
+    return <InlineCodeOnly text={text} tokens={tokens} />;
   }
   const inlineTokens = parseInlineMarkdown(text) as InlineToken[];
   return (

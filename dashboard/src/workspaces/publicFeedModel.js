@@ -249,11 +249,10 @@ export function estimateReadMinutes(text) {
   return `${Math.max(1, Math.ceil(words / 210))} min read`;
 }
 
-function findInlineClose(text, from, delimiter) {
-  const lineEnd = text.indexOf("\n", from);
-  const limit = lineEnd >= 0 ? lineEnd : text.length;
+function findInlineClose(text, from, delimiter, limit) {
   const dLen = delimiter.length;
   let i = from;
+  let hasOpenItalic = false;
   while (i + dLen <= limit) {
     if (delimiter !== "`" && text[i] === "`") {
       const codeClose = text.indexOf("`", i + 1);
@@ -264,7 +263,8 @@ function findInlineClose(text, from, delimiter) {
     }
     if (text.startsWith(delimiter, i)) {
       if (delimiter === "**" && text.startsWith("***", i)) {
-        if (i + 1 > from) return i + 1;
+        if (hasOpenItalic && i + 1 > from) return i + 1;
+        if (i > from) return i;
       }
       if (delimiter === "*" && text.startsWith("**", i)) {
         i += 2;
@@ -276,14 +276,32 @@ function findInlineClose(text, from, delimiter) {
       }
       if (i > from) return i;
     }
+    if (delimiter === "**" && text[i] === "*" && !text.startsWith("**", i)) {
+      if (!hasOpenItalic && i + 1 < limit && !/\s/.test(text[i + 1])) {
+        hasOpenItalic = true;
+      } else if (hasOpenItalic && i > from && !/\s/.test(text[i - 1])) {
+        hasOpenItalic = false;
+      }
+    }
     i += 1;
   }
   return -1;
 }
 
-function findUnclosedMarkdownStart(line) {
+function hasFullMarkdownLinkAt(fullLine, start) {
+  if (!fullLine || fullLine[start] !== "[") return false;
+  const closeBracket = fullLine.indexOf("]", start + 1);
+  if (closeBracket <= start + 1 || fullLine[closeBracket + 1] !== "(") return false;
+  const nestedOpen = fullLine.indexOf("[", start + 1);
+  if (nestedOpen > start && nestedOpen < closeBracket) return false;
+  const closeParen = fullLine.indexOf(")", closeBracket + 2);
+  return closeParen > closeBracket + 2;
+}
+
+function findUnclosedMarkdownStart(line, fullLine = line, fullOffset = 0) {
+  const limit = line.length;
   let i = 0;
-  while (i < line.length) {
+  while (i < limit) {
     if (line[i] === "`") {
       const close = line.indexOf("`", i + 1);
       if (close < 0) return { index: i, delimiter: "`" };
@@ -291,33 +309,33 @@ function findUnclosedMarkdownStart(line) {
       continue;
     }
     if (line.startsWith("**", i)) {
-      if (i + 2 === line.length) return { index: i, delimiter: "**" };
+      if (i + 2 === limit) return { index: i, delimiter: "**" };
       if (!/\s/.test(line[i + 2])) {
-        const close = findInlineClose(line, i + 2, "**");
+        const close = findInlineClose(line, i + 2, "**", limit);
         if (close < 0) return { index: i, delimiter: "**" };
         i = close + 2;
         continue;
       }
     }
     if (line.startsWith("__", i)) {
-      if (i + 2 === line.length) return { index: i, delimiter: "__" };
+      if (i + 2 === limit) return { index: i, delimiter: "__" };
       if (!/\s/.test(line[i + 2])) {
-        const close = findInlineClose(line, i + 2, "__");
+        const close = findInlineClose(line, i + 2, "__", limit);
         if (close < 0) return { index: i, delimiter: "__" };
         i = close + 2;
         continue;
       }
     }
     if (line[i] === "*" && line[i + 1] !== "*") {
-      if (i + 1 === line.length) return { index: i, delimiter: "*" };
+      if (i + 1 === limit) return { index: i, delimiter: "*" };
       if (!/\s/.test(line[i + 1])) {
-        const close = findInlineClose(line, i + 1, "*");
+        const close = findInlineClose(line, i + 1, "*", limit);
         if (close < 0) return { index: i, delimiter: "*" };
         i = close + 1;
         continue;
       }
     }
-    if (line[i] === "[") {
+    if (line[i] === "[" && hasFullMarkdownLinkAt(fullLine, fullOffset + i)) {
       const closeBracket = line.indexOf("]", i + 1);
       if (closeBracket < 0) return { index: i, delimiter: "[" };
       if (line[closeBracket + 1] === "(") {
@@ -332,6 +350,70 @@ function findUnclosedMarkdownStart(line) {
   return null;
 }
 
+function stripTrailingExcerptPunctuation(value) {
+  return value.replace(/[\s,;:(—–\-/]+$/, "");
+}
+
+function balanceUnclosedExcerptSegment(segment, fullLine, fullOffset, prefixCodePoints, minKeep, depth = 0) {
+  if (depth >= 3) {
+    return { text: segment, suffix: "" };
+  }
+  let tail = segment;
+  let suffix = "";
+  for (let guard = 0; guard < 4; guard += 1) {
+    const unclosed = findUnclosedMarkdownStart(tail, fullLine, fullOffset);
+    if (!unclosed) break;
+    const before = tail.slice(0, unclosed.index);
+    const keepLen = prefixCodePoints + Array.from(before).length;
+    if (keepLen >= minKeep) {
+      tail = before;
+      continue;
+    }
+    if (unclosed.delimiter === "[") {
+      const rest = tail.slice(unclosed.index + 1);
+      const closeBracket = rest.indexOf("]");
+      const label = stripTrailingExcerptPunctuation(
+        closeBracket >= 0 ? rest.slice(0, closeBracket) : rest,
+      );
+      if (!label) {
+        tail = before;
+        continue;
+      }
+      tail = `${before}${label}`;
+      break;
+    }
+    const innerStart = unclosed.index + unclosed.delimiter.length;
+    const innerRaw = tail.slice(innerStart);
+    if (unclosed.delimiter === "`") {
+      const cleanedCode = stripTrailingExcerptPunctuation(innerRaw);
+      if (!cleanedCode) {
+        tail = before;
+        continue;
+      }
+      tail = `${before}\`${cleanedCode}`;
+      suffix = "`";
+      break;
+    }
+    const nested = balanceUnclosedExcerptSegment(
+      innerRaw,
+      fullLine,
+      fullOffset + innerStart,
+      keepLen,
+      minKeep,
+      depth + 1,
+    );
+    const cleanedInner = stripTrailingExcerptPunctuation(nested.text);
+    if (!cleanedInner) {
+      tail = before;
+      continue;
+    }
+    tail = `${before}${unclosed.delimiter}${cleanedInner}`;
+    suffix = `${nested.suffix}${unclosed.delimiter}`;
+    break;
+  }
+  return { text: tail, suffix };
+}
+
 export function truncateMarkdownExcerpt(rawText, maxChars = 456) {
   const text = String(rawText || "");
   const chars = Array.from(text);
@@ -341,6 +423,9 @@ export function truncateMarkdownExcerpt(rawText, maxChars = 456) {
   const nextChar = chars[maxChars] || "";
   const lastNl = cut.lastIndexOf("\n");
   const prefix = lastNl >= 0 ? cut.slice(0, lastNl + 1) : "";
+  const fullLineStart = prefix.length;
+  const fullLineEnd = text.indexOf("\n", fullLineStart);
+  const fullLine = fullLineEnd >= 0 ? text.slice(fullLineStart, fullLineEnd) : text.slice(fullLineStart);
   let tail = lastNl >= 0 ? cut.slice(lastNl + 1) : cut;
 
   if (tail && !/\s/.test(tail[tail.length - 1]) && nextChar && !/\s/.test(nextChar)) {
@@ -351,37 +436,14 @@ export function truncateMarkdownExcerpt(rawText, maxChars = 456) {
   }
 
   const minKeep = Math.floor(maxChars * 0.45);
-  let closingSuffix = "";
-
-  for (let guard = 0; guard < 4; guard += 1) {
-    const unclosed = findUnclosedMarkdownStart(tail);
-    if (!unclosed) break;
-    const keepLen = prefix.length + unclosed.index;
-    if (unclosed.delimiter === "`" || unclosed.delimiter === "[" || keepLen >= minKeep) {
-      tail = tail.slice(0, unclosed.index);
-      continue;
-    }
-    const innerStart = unclosed.index + unclosed.delimiter.length;
-    let inner = tail.slice(innerStart);
-    for (let innerGuard = 0; innerGuard < 3; innerGuard += 1) {
-      const innerUnclosed = findUnclosedMarkdownStart(inner);
-      if (!innerUnclosed) break;
-      inner = inner.slice(0, innerUnclosed.index);
-    }
-    if (!inner.replace(/[\s,;:(—–\-/]+$/, "")) {
-      tail = tail.slice(0, unclosed.index);
-      continue;
-    }
-    tail = `${tail.slice(0, innerStart)}${inner}`;
-    closingSuffix = unclosed.delimiter;
-    break;
-  }
-
-  const combined = `${prefix}${tail}`.replace(/[\s,;:(—–\-/]+$/, "");
+  const prefixCodePoints = Array.from(prefix).length;
+  const balanced = balanceUnclosedExcerptSegment(tail, fullLine, 0, prefixCodePoints, minKeep, 0);
+  const combined = stripTrailingExcerptPunctuation(`${prefix}${balanced.text}`);
   if (!combined) {
-    return `${sliceCodePoints(text, maxChars).trimEnd()}…`;
+    const fallback = stripInlineMarkdownPlain(sliceCodePoints(text, maxChars)).trimEnd();
+    return fallback ? `${fallback}…` : "…";
   }
-  return `${combined}…${closingSuffix}`;
+  return `${combined}…${balanced.suffix}`;
 }
 
 export function parseInlineMarkdown(rawText) {
@@ -390,6 +452,8 @@ export function parseInlineMarkdown(rawText) {
   const tokens = [];
   let plainStart = 0;
   let i = 0;
+  let lineEnd = text.indexOf("\n");
+  if (lineEnd < 0) lineEnd = text.length;
   const noCloseDelims = new Set();
 
   const flushPlain = (end) => {
@@ -403,11 +467,13 @@ export function parseInlineMarkdown(rawText) {
     if (ch === "\n") {
       noCloseDelims.clear();
       i += 1;
+      lineEnd = text.indexOf("\n", i);
+      if (lineEnd < 0) lineEnd = text.length;
       continue;
     }
 
     if (ch === "`" && !noCloseDelims.has("`")) {
-      const close = findInlineClose(text, i + 1, "`");
+      const close = findInlineClose(text, i + 1, "`", lineEnd);
       if (close > i + 1) {
         flushPlain(i);
         tokens.push({ type: "code", text: text.slice(i + 1, close) });
@@ -420,8 +486,8 @@ export function parseInlineMarkdown(rawText) {
 
     if ((ch === "*" && text[i + 1] === "*") || (ch === "_" && text[i + 1] === "_")) {
       const delim = ch + ch;
-      if (!noCloseDelims.has(delim) && i + 2 < text.length && !/\s/.test(text[i + 2])) {
-        const close = findInlineClose(text, i + 2, delim);
+      if (!noCloseDelims.has(delim) && i + 2 < lineEnd && !/\s/.test(text[i + 2])) {
+        const close = findInlineClose(text, i + 2, delim, lineEnd);
         if (close > i + 2) {
           flushPlain(i);
           tokens.push({ type: "bold", text: text.slice(i + 2, close) });
@@ -434,8 +500,8 @@ export function parseInlineMarkdown(rawText) {
     }
 
     if (ch === "*" && text[i + 1] !== "*" && !noCloseDelims.has("*")) {
-      if (i + 1 < text.length && !/\s/.test(text[i + 1])) {
-        const close = findInlineClose(text, i + 1, "*");
+      if (i + 1 < lineEnd && !/\s/.test(text[i + 1])) {
+        const close = findInlineClose(text, i + 1, "*", lineEnd);
         if (close > i + 1) {
           flushPlain(i);
           tokens.push({ type: "italic", text: text.slice(i + 1, close) });
@@ -447,23 +513,23 @@ export function parseInlineMarkdown(rawText) {
       }
     }
 
-    if (ch === "[") {
-      const lineEnd = text.indexOf("\n", i + 1);
-      const limit = lineEnd >= 0 ? lineEnd : text.length;
+    if (ch === "[" && !noCloseDelims.has("]")) {
       const closeBracket = text.indexOf("]", i + 1);
-      if (closeBracket > i + 1 && closeBracket < limit && text[closeBracket + 1] === "(") {
+      if (closeBracket < 0 || closeBracket >= lineEnd) {
+        noCloseDelims.add("]");
+      } else if (closeBracket > i + 1 && text[closeBracket + 1] === "(" && !noCloseDelims.has(")")) {
         const nestedOpen = text.indexOf("[", i + 1);
-        const closeParen = text.indexOf(")", closeBracket + 2);
-        if (
-          (nestedOpen < 0 || nestedOpen > closeBracket)
-          && closeParen > closeBracket + 2
-          && closeParen < limit
-        ) {
-          flushPlain(i);
-          tokens.push({ type: "text", text: text.slice(i + 1, closeBracket) });
-          i = closeParen + 1;
-          plainStart = i;
-          continue;
+        if (nestedOpen < 0 || nestedOpen > closeBracket) {
+          const closeParen = text.indexOf(")", closeBracket + 2);
+          if (closeParen < 0 || closeParen >= lineEnd) {
+            noCloseDelims.add(")");
+          } else if (closeParen > closeBracket + 2) {
+            flushPlain(i);
+            tokens.push({ type: "text", text: text.slice(i + 1, closeBracket) });
+            i = closeParen + 1;
+            plainStart = i;
+            continue;
+          }
         }
       }
     }
