@@ -37,7 +37,7 @@ export function HighlightedText({
   );
 }
 
-function InlineCodeText({
+function InlineCodeOnly({
   text,
   tokens = [],
 }: {
@@ -63,10 +63,15 @@ function InlineCodeText({
 export function InlineMarkdown({
   text,
   tokens = [],
+  depth = 0,
 }: {
   text: string;
   tokens?: string[];
+  depth?: number;
 }) {
+  if (depth >= 2) {
+    return <InlineCodeOnly text={text} tokens={tokens} />;
+  }
   const inlineTokens = parseInlineMarkdown(text) as InlineToken[];
   return (
     <>
@@ -81,14 +86,14 @@ export function InlineMarkdown({
         if (tok.type === "bold") {
           return (
             <strong key={idx}>
-              <InlineCodeText text={tok.text} tokens={tokens} />
+              <InlineMarkdown text={tok.text} tokens={tokens} depth={depth + 1} />
             </strong>
           );
         }
         if (tok.type === "italic") {
           return (
             <em key={idx}>
-              <InlineCodeText text={tok.text} tokens={tokens} />
+              <InlineMarkdown text={tok.text} tokens={tokens} depth={depth + 1} />
             </em>
           );
         }

@@ -5,8 +5,8 @@ import {
   estimateReadMinutes,
   extractModelBadge,
   isValidCitizenId,
-  sliceCodePoints,
   stripDuplicateLeadTitle,
+  truncateMarkdownExcerpt,
 } from "./publicFeedModel.js";
 import { HighlightedText, InlineMarkdown, MarkdownBody } from "./PublicFeedRichText";
 import type { PublicFeedItem } from "./publicFeedTypes";
@@ -73,7 +73,7 @@ export function PublicFeedCard({
   const codePointLength = Array.from(cleanedBody).length;
   const longBody = !fullView && codePointLength > 460;
   const visibleBody = longBody && !expanded
-    ? `${sliceCodePoints(cleanedBody, 456).trimEnd()}…`
+    ? truncateMarkdownExcerpt(cleanedBody, 456)
     : cleanedBody;
   const readTime = item.kind === "post" || item.kind === "press"
     ? estimateReadMinutes(item.body)

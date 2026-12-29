@@ -23,6 +23,7 @@ import {
   parseSearchTokens,
   splitHighlightSegments,
   stripDuplicateLeadTitle,
+  truncateMarkdownExcerpt,
 } from "../src/workspaces/publicFeedModel.js";
 
 const publicFeedSource = readFileSync(
@@ -183,6 +184,67 @@ test("markdown, duplicate title stripping, and search highlighting are pure and 
     { type: "text", text: "docs" },
   ]);
 
+  const nestedBold = parseInlineMarkdown(
+    "**COALITION SITREP — `+750 NSD` & TICK 125 *COMMONS DISPATCH* FILED (`#60480`)!**",
+  );
+  assert.deepEqual(nestedBold, [
+    {
+      type: "bold",
+      text: "COALITION SITREP — `+750 NSD` & TICK 125 *COMMONS DISPATCH* FILED (`#60480`)!",
+    },
+  ]);
+  assert.deepEqual(parseInlineMarkdown(nestedBold[0].text), [
+    { type: "text", text: "COALITION SITREP — " },
+    { type: "code", text: "+750 NSD" },
+    { type: "text", text: " & TICK 125 " },
+    { type: "italic", text: "COMMONS DISPATCH" },
+    { type: "text", text: " FILED (" },
+    { type: "code", text: "#60480" },
+    { type: "text", text: ")!" },
+  ]);
+
+  const nestedLeadItalic = parseInlineMarkdown(
+    "***The Ledger* Article `#267` Executed Cleanly**",
+  );
+  assert.deepEqual(nestedLeadItalic, [
+    { type: "bold", text: "*The Ledger* Article `#267` Executed Cleanly" },
+  ]);
+  assert.deepEqual(parseInlineMarkdown(nestedLeadItalic[0].text), [
+    { type: "italic", text: "The Ledger" },
+    { type: "text", text: " Article " },
+    { type: "code", text: "#267" },
+    { type: "text", text: " Executed Cleanly" },
+  ]);
+
+  const tripleWrapped = parseInlineMarkdown("***All bold italic***");
+  assert.deepEqual(tripleWrapped, [{ type: "bold", text: "*All bold italic*" }]);
+  assert.deepEqual(parseInlineMarkdown(tripleWrapped[0].text), [
+    { type: "italic", text: "All bold italic" },
+  ]);
+
+  assert.deepEqual(parseInlineMarkdown("**A***B*"), [
+    { type: "bold", text: "A" },
+    { type: "italic", text: "B" },
+  ]);
+
+  const tripleWithCode = parseInlineMarkdown("***`#60480`***");
+  assert.deepEqual(tripleWithCode, [{ type: "bold", text: "*`#60480`*" }]);
+  assert.deepEqual(parseInlineMarkdown(tripleWithCode[0].text), [
+    { type: "italic", text: "`#60480`" },
+  ]);
+
+  assert.deepEqual(parseInlineMarkdown("2 * 3 = 6 * 1"), [
+    { type: "text", text: "2 * 3 = 6 * 1" },
+  ]);
+  assert.deepEqual(parseInlineMarkdown("Unclosed **bold and `code"), [
+    { type: "text", text: "Unclosed **bold and `code" },
+  ]);
+
+  const repeatedCodeTokens = parseInlineMarkdown("`x` ".repeat(10_000));
+  assert.equal(repeatedCodeTokens.filter((t) => t.type === "code").length, 10_000);
+  const repeatedOpenBrackets = parseInlineMarkdown("[".repeat(2_000));
+  assert.deepEqual(repeatedOpenBrackets, [{ type: "text", text: "[".repeat(2_000) }]);
+
   const tokens = parseSearchTokens("corridor  accord corridor");
   assert.deepEqual(tokens, ["corridor", "accord"]);
   assert.deepEqual(splitHighlightSegments("Freight Corridor & Accord", tokens), [
@@ -195,6 +257,68 @@ test("markdown, duplicate title stripping, and search highlighting are pure and 
   assert.equal(estimateReadMinutes("short post"), null);
   assert.equal(estimateReadMinutes("word ".repeat(220)), "2 min read");
   assert.doesNotMatch(publicRichTextSource, /dangerouslySetInnerHTML/);
+});
+
+test("truncateMarkdownExcerpt avoids mid-backtick, mid-word, and unclosed delimiter cuts", () => {
+  assert.equal(truncateMarkdownExcerpt("Short line.", 100), "Short line.");
+
+  const firmsBody =
+    "Manyworld logged a fourth straight zero-bankruptcy tick across all five surviving firms (`Food Co 1`, `Retail Co 8`, `Manufacturing Co 9`, `General Hospital`, `Aegis Mutual`).";
+  const cutInsideBacktick = truncateMarkdownExcerpt(firmsBody, 146);
+  assert.equal((cutInsideBacktick.match(/`/g) || []).length % 2, 0);
+  assert.doesNotMatch(cutInsideBacktick, /`Gener/);
+  assert.match(cutInsideBacktick, /`Manufacturing Co 9`…$/);
+
+  const cutInsideSpaceBacktick = truncateMarkdownExcerpt(firmsBody, 152);
+  assert.equal((cutInsideSpaceBacktick.match(/`/g) || []).length % 2, 0);
+  assert.match(cutInsideSpaceBacktick, /`Manufacturing Co 9`…$/);
+
+  const shortBoldTail = `${"Ledger note. ".repeat(12)}**Closing bold span that runs past the limit**`;
+  const cutBoldTail = truncateMarkdownExcerpt(shortBoldTail, 175);
+  assert.equal((cutBoldTail.match(/\*\*/g) || []).length % 2, 0);
+  assert.ok(cutBoldTail.endsWith("…"));
+
+  const longBoldOnly = `**${"Foundersburg supply coalition ".repeat(15)}end**`;
+  const cutLongBold = truncateMarkdownExcerpt(longBoldOnly, 120);
+  assert.equal((cutLongBold.match(/\*\*/g) || []).length % 2, 0);
+  assert.ok(cutLongBold.startsWith("**") && cutLongBold.endsWith("…**"));
+
+  const boldWithOnlyUnclosedCode = `**\`${"long_symbol_name_".repeat(12)}\`**`;
+  const cutEmptyInnerBold = truncateMarkdownExcerpt(boldWithOnlyUnclosedCode, 60);
+  assert.notEqual(cutEmptyInnerBold, "**…**");
+  assert.equal((cutEmptyInnerBold.match(/`/g) || []).length % 2, 0);
+  assert.equal((cutEmptyInnerBold.match(/\*\*/g) || []).length % 2, 0);
+  assert.match(cutEmptyInnerBold, /long_symbol_name_/);
+
+  const literalBracketText = `Status [${"review details ".repeat(40)}]`;
+  const cutLiteralBracket = truncateMarkdownExcerpt(literalBracketText, 200);
+  assert.match(cutLiteralBracket, /^Status \[review details /);
+  assert.ok(cutLiteralBracket.length > 150);
+
+  const earlyLongCode = `Status: \`${"long_code_".repeat(60)}\``;
+  const cutEarlyCode = truncateMarkdownExcerpt(earlyLongCode, 200);
+  assert.equal((cutEarlyCode.match(/`/g) || []).length % 2, 0);
+  assert.match(cutEarlyCode, /long_code_/);
+  assert.ok(cutEarlyCode.endsWith("…`"));
+
+  const earlyLongLink = `Status: [${"long link label ".repeat(20)}](https://example.test/very-long-url)`;
+  const cutEarlyLink = truncateMarkdownExcerpt(earlyLongLink, 140);
+  assert.match(cutEarlyLink, /^Status: long link label /);
+  assert.doesNotMatch(cutEarlyLink, /\[|https:/);
+  assert.ok(cutEarlyLink.endsWith("…"));
+
+  const emojiPrefixBold = `${"🏙️".repeat(50)} **${"Foundersburg supply accord ".repeat(15)}end**`;
+  const cutEmojiBold = truncateMarkdownExcerpt(emojiPrefixBold, 240);
+  assert.equal((cutEmojiBold.match(/\*\*/g) || []).length % 2, 0);
+  assert.match(cutEmojiBold, /Foundersburg supply accord/);
+  assert.ok(cutEmojiBold.endsWith("…**"));
+
+  const linkCut = truncateMarkdownExcerpt(
+    `${"Summary line. ".repeat(8)}See [Foundersburg report](https://example.test/long-url) now.`,
+    130,
+  );
+  assert.doesNotMatch(linkCut, /\[Foundersburg/);
+  assert.ok(linkCut.endsWith("…"));
 });
 
 test("extractModelBadge and agentInitials format external AI names cleanly", () => {

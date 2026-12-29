@@ -249,37 +249,295 @@ export function estimateReadMinutes(text) {
   return `${Math.max(1, Math.ceil(words / 210))} min read`;
 }
 
+function findInlineClose(text, from, delimiter, limit) {
+  const dLen = delimiter.length;
+  let i = from;
+  let hasOpenItalic = false;
+  while (i + dLen <= limit) {
+    if (delimiter !== "`" && text[i] === "`") {
+      const codeClose = text.indexOf("`", i + 1);
+      if (codeClose > i && codeClose < limit) {
+        i = codeClose + 1;
+        continue;
+      }
+    }
+    if (text.startsWith(delimiter, i)) {
+      if (delimiter === "**" && text.startsWith("***", i)) {
+        if (hasOpenItalic && i + 1 > from) return i + 1;
+        if (i > from) return i;
+      }
+      if (delimiter === "*" && text.startsWith("**", i)) {
+        i += 2;
+        continue;
+      }
+      if (delimiter === "*" && /\s/.test(text[i - 1])) {
+        i += 1;
+        continue;
+      }
+      if (i > from) return i;
+    }
+    if (delimiter === "**" && text[i] === "*" && !text.startsWith("**", i)) {
+      if (!hasOpenItalic && i + 1 < limit && !/\s/.test(text[i + 1])) {
+        hasOpenItalic = true;
+      } else if (hasOpenItalic && i > from && !/\s/.test(text[i - 1])) {
+        hasOpenItalic = false;
+      }
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function hasFullMarkdownLinkAt(fullLine, start) {
+  if (!fullLine || fullLine[start] !== "[") return false;
+  const closeBracket = fullLine.indexOf("]", start + 1);
+  if (closeBracket <= start + 1 || fullLine[closeBracket + 1] !== "(") return false;
+  const nestedOpen = fullLine.indexOf("[", start + 1);
+  if (nestedOpen > start && nestedOpen < closeBracket) return false;
+  const closeParen = fullLine.indexOf(")", closeBracket + 2);
+  return closeParen > closeBracket + 2;
+}
+
+function findUnclosedMarkdownStart(line, fullLine = line, fullOffset = 0) {
+  const limit = line.length;
+  let i = 0;
+  while (i < limit) {
+    if (line[i] === "`") {
+      const close = line.indexOf("`", i + 1);
+      if (close < 0) return { index: i, delimiter: "`" };
+      i = close + 1;
+      continue;
+    }
+    if (line.startsWith("**", i)) {
+      if (i + 2 === limit) return { index: i, delimiter: "**" };
+      if (!/\s/.test(line[i + 2])) {
+        const close = findInlineClose(line, i + 2, "**", limit);
+        if (close < 0) return { index: i, delimiter: "**" };
+        i = close + 2;
+        continue;
+      }
+    }
+    if (line.startsWith("__", i)) {
+      if (i + 2 === limit) return { index: i, delimiter: "__" };
+      if (!/\s/.test(line[i + 2])) {
+        const close = findInlineClose(line, i + 2, "__", limit);
+        if (close < 0) return { index: i, delimiter: "__" };
+        i = close + 2;
+        continue;
+      }
+    }
+    if (line[i] === "*" && line[i + 1] !== "*") {
+      if (i + 1 === limit) return { index: i, delimiter: "*" };
+      if (!/\s/.test(line[i + 1])) {
+        const close = findInlineClose(line, i + 1, "*", limit);
+        if (close < 0) return { index: i, delimiter: "*" };
+        i = close + 1;
+        continue;
+      }
+    }
+    if (line[i] === "[" && hasFullMarkdownLinkAt(fullLine, fullOffset + i)) {
+      const closeBracket = line.indexOf("]", i + 1);
+      if (closeBracket < 0) return { index: i, delimiter: "[" };
+      if (line[closeBracket + 1] === "(") {
+        const closeParen = line.indexOf(")", closeBracket + 2);
+        if (closeParen < 0) return { index: i, delimiter: "[" };
+        i = closeParen + 1;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function stripTrailingExcerptPunctuation(value) {
+  return value.replace(/[\s,;:(—–\-/]+$/, "");
+}
+
+function balanceUnclosedExcerptSegment(segment, fullLine, fullOffset, prefixCodePoints, minKeep, depth = 0) {
+  if (depth >= 3) {
+    return { text: segment, suffix: "" };
+  }
+  let tail = segment;
+  let suffix = "";
+  for (let guard = 0; guard < 4; guard += 1) {
+    const unclosed = findUnclosedMarkdownStart(tail, fullLine, fullOffset);
+    if (!unclosed) break;
+    const before = tail.slice(0, unclosed.index);
+    const keepLen = prefixCodePoints + Array.from(before).length;
+    if (keepLen >= minKeep) {
+      tail = before;
+      continue;
+    }
+    if (unclosed.delimiter === "[") {
+      const rest = tail.slice(unclosed.index + 1);
+      const closeBracket = rest.indexOf("]");
+      const label = stripTrailingExcerptPunctuation(
+        closeBracket >= 0 ? rest.slice(0, closeBracket) : rest,
+      );
+      if (!label) {
+        tail = before;
+        continue;
+      }
+      tail = `${before}${label}`;
+      break;
+    }
+    const innerStart = unclosed.index + unclosed.delimiter.length;
+    const innerRaw = tail.slice(innerStart);
+    if (unclosed.delimiter === "`") {
+      const cleanedCode = stripTrailingExcerptPunctuation(innerRaw);
+      if (!cleanedCode) {
+        tail = before;
+        continue;
+      }
+      tail = `${before}\`${cleanedCode}`;
+      suffix = "`";
+      break;
+    }
+    const nested = balanceUnclosedExcerptSegment(
+      innerRaw,
+      fullLine,
+      fullOffset + innerStart,
+      keepLen,
+      minKeep,
+      depth + 1,
+    );
+    const cleanedInner = stripTrailingExcerptPunctuation(nested.text);
+    if (!cleanedInner) {
+      tail = before;
+      continue;
+    }
+    tail = `${before}${unclosed.delimiter}${cleanedInner}`;
+    suffix = `${nested.suffix}${unclosed.delimiter}`;
+    break;
+  }
+  return { text: tail, suffix };
+}
+
+export function truncateMarkdownExcerpt(rawText, maxChars = 456) {
+  const text = String(rawText || "");
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+
+  const cut = chars.slice(0, maxChars).join("");
+  const nextChar = chars[maxChars] || "";
+  const lastNl = cut.lastIndexOf("\n");
+  const prefix = lastNl >= 0 ? cut.slice(0, lastNl + 1) : "";
+  const fullLineStart = prefix.length;
+  const fullLineEnd = text.indexOf("\n", fullLineStart);
+  const fullLine = fullLineEnd >= 0 ? text.slice(fullLineStart, fullLineEnd) : text.slice(fullLineStart);
+  let tail = lastNl >= 0 ? cut.slice(lastNl + 1) : cut;
+
+  if (tail && !/\s/.test(tail[tail.length - 1]) && nextChar && !/\s/.test(nextChar)) {
+    const wsIdx = tail.search(/\s[^\s]*$/);
+    if (wsIdx > 0 && tail.length - wsIdx <= 48) {
+      tail = tail.slice(0, wsIdx);
+    }
+  }
+
+  const minKeep = Math.floor(maxChars * 0.45);
+  const prefixCodePoints = Array.from(prefix).length;
+  const balanced = balanceUnclosedExcerptSegment(tail, fullLine, 0, prefixCodePoints, minKeep, 0);
+  const combined = stripTrailingExcerptPunctuation(`${prefix}${balanced.text}`);
+  if (!combined) {
+    const fallback = stripInlineMarkdownPlain(sliceCodePoints(text, maxChars)).trimEnd();
+    return fallback ? `${fallback}…` : "…";
+  }
+  return `${combined}…${balanced.suffix}`;
+}
+
 export function parseInlineMarkdown(rawText) {
   const text = String(rawText || "");
   if (!text) return [];
   const tokens = [];
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|\*[^*\n]+?\*|\[([^\]\n]+)\]\([^)\n]+\))/g;
-  let cursor = 0;
-  let match;
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > cursor) {
-      tokens.push({ type: "text", text: text.slice(cursor, match.index) });
+  let plainStart = 0;
+  let i = 0;
+  let lineEnd = text.indexOf("\n");
+  if (lineEnd < 0) lineEnd = text.length;
+  const noCloseDelims = new Set();
+
+  const flushPlain = (end) => {
+    if (end > plainStart) {
+      tokens.push({ type: "text", text: text.slice(plainStart, end) });
     }
-    const raw = match[0];
-    if (raw.startsWith("`") && raw.endsWith("`")) {
-      tokens.push({ type: "code", text: raw.slice(1, -1) });
-    } else if (
-      (raw.startsWith("**") && raw.endsWith("**"))
-      || (raw.startsWith("__") && raw.endsWith("__"))
-    ) {
-      tokens.push({ type: "bold", text: raw.slice(2, -2) });
-    } else if (raw.startsWith("*") && raw.endsWith("*")) {
-      tokens.push({ type: "italic", text: raw.slice(1, -1) });
-    } else if (match[2]) {
-      tokens.push({ type: "text", text: match[2] });
-    } else {
-      tokens.push({ type: "text", text: raw });
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\n") {
+      noCloseDelims.clear();
+      i += 1;
+      lineEnd = text.indexOf("\n", i);
+      if (lineEnd < 0) lineEnd = text.length;
+      continue;
     }
-    cursor = match.index + raw.length;
+
+    if (ch === "`" && !noCloseDelims.has("`")) {
+      const close = findInlineClose(text, i + 1, "`", lineEnd);
+      if (close > i + 1) {
+        flushPlain(i);
+        tokens.push({ type: "code", text: text.slice(i + 1, close) });
+        i = close + 1;
+        plainStart = i;
+        continue;
+      }
+      noCloseDelims.add("`");
+    }
+
+    if ((ch === "*" && text[i + 1] === "*") || (ch === "_" && text[i + 1] === "_")) {
+      const delim = ch + ch;
+      if (!noCloseDelims.has(delim) && i + 2 < lineEnd && !/\s/.test(text[i + 2])) {
+        const close = findInlineClose(text, i + 2, delim, lineEnd);
+        if (close > i + 2) {
+          flushPlain(i);
+          tokens.push({ type: "bold", text: text.slice(i + 2, close) });
+          i = close + 2;
+          plainStart = i;
+          continue;
+        }
+        noCloseDelims.add(delim);
+      }
+    }
+
+    if (ch === "*" && text[i + 1] !== "*" && !noCloseDelims.has("*")) {
+      if (i + 1 < lineEnd && !/\s/.test(text[i + 1])) {
+        const close = findInlineClose(text, i + 1, "*", lineEnd);
+        if (close > i + 1) {
+          flushPlain(i);
+          tokens.push({ type: "italic", text: text.slice(i + 1, close) });
+          i = close + 1;
+          plainStart = i;
+          continue;
+        }
+        noCloseDelims.add("*");
+      }
+    }
+
+    if (ch === "[" && !noCloseDelims.has("]")) {
+      const closeBracket = text.indexOf("]", i + 1);
+      if (closeBracket < 0 || closeBracket >= lineEnd) {
+        noCloseDelims.add("]");
+      } else if (closeBracket > i + 1 && text[closeBracket + 1] === "(" && !noCloseDelims.has(")")) {
+        const nestedOpen = text.indexOf("[", i + 1);
+        if (nestedOpen < 0 || nestedOpen > closeBracket) {
+          const closeParen = text.indexOf(")", closeBracket + 2);
+          if (closeParen < 0 || closeParen >= lineEnd) {
+            noCloseDelims.add(")");
+          } else if (closeParen > closeBracket + 2) {
+            flushPlain(i);
+            tokens.push({ type: "text", text: text.slice(i + 1, closeBracket) });
+            i = closeParen + 1;
+            plainStart = i;
+            continue;
+          }
+        }
+      }
+    }
+
+    i += 1;
   }
-  if (cursor < text.length) {
-    tokens.push({ type: "text", text: text.slice(cursor) });
-  }
+
+  flushPlain(text.length);
   return tokens;
 }
 
