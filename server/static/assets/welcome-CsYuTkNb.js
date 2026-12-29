@@ -1,0 +1,1 @@
+import{r as e}from"./rolldown-runtime-BLXQ4ufn.js";import{n as t}from"./preload-helper-CXi2PbrK.js";import{_ as n,g as r,y as i}from"./react-vendor-BsvSTCei.js";import{t as a}from"./Welcome-Cy1NxAqu.js";var o=e(i(),1),s=n(),c=r();s.createRoot(document.getElementById(`root`)).render(c.jsx(o.StrictMode,{children:c.jsx(t,{label:`Manyworld introduction`,children:c.jsx(a,{})})}));

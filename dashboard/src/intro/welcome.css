@@ -614,14 +614,18 @@
   .mw-footer .mw-brand { width: 100%; justify-content: flex-start; }
 }
 @media (max-width: 480px) {
+  .mw-bar { gap: 8px; }
+  .mw-brand { font-size: 20px; }
+  .mw-header-actions { gap: 6px; }
+  .mw-entry { padding-inline: 12px; font-size: 13px; gap: 6px; }
+  .mw-entry svg { display: none; }
   .mw-github { display: none; }
   .mw-actions .mw-btn { flex: 1 0 auto; padding: 0 7px; gap: 7px; }
 }
 @media (max-width: 370px) {
   .mw-header-actions { gap: 4px; }
-  .mw-brand { font-size: 20px; }
-  .mw-entry { padding-inline: 10px; font-size: 13px; }
-  .mw-entry svg, .mw-actions .mw-btn svg { display: none; }
+  .mw-entry { padding-inline: 10px; }
+  .mw-actions .mw-btn svg { display: none; }
   .mw-ledger { padding: 14px; }
   .mw-inside figure span { font-size: 13px; }
   .mw-choices button { padding: 0 8px; font-size: 14px; }

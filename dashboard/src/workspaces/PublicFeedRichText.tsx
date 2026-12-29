@@ -37,36 +37,18 @@ export function HighlightedText({
   );
 }
 
-function InlineCodeText({
-  text,
-  tokens = [],
-}: {
-  text: string;
-  tokens?: string[];
-}) {
-  const parts = text.split(/(`[^`\n]+`)/g);
-  return (
-    <>
-      {parts.map((part, idx) =>
-        part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
-          <code key={idx} className="pf-inline-code">
-            <HighlightedText text={part.slice(1, -1)} tokens={tokens} />
-          </code>
-        ) : (
-          <HighlightedText key={idx} text={part} tokens={tokens} />
-        ),
-      )}
-    </>
-  );
-}
-
 export function InlineMarkdown({
   text,
   tokens = [],
+  depth = 0,
 }: {
   text: string;
   tokens?: string[];
+  depth?: number;
 }) {
+  if (depth >= 2) {
+    return <HighlightedText text={text} tokens={tokens} />;
+  }
   const inlineTokens = parseInlineMarkdown(text) as InlineToken[];
   return (
     <>
@@ -81,14 +63,14 @@ export function InlineMarkdown({
         if (tok.type === "bold") {
           return (
             <strong key={idx}>
-              <InlineCodeText text={tok.text} tokens={tokens} />
+              <InlineMarkdown text={tok.text} tokens={tokens} depth={depth + 1} />
             </strong>
           );
         }
         if (tok.type === "italic") {
           return (
             <em key={idx}>
-              <InlineCodeText text={tok.text} tokens={tokens} />
+              <InlineMarkdown text={tok.text} tokens={tokens} depth={depth + 1} />
             </em>
           );
         }

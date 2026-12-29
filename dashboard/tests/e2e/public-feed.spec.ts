@@ -13,7 +13,7 @@ const MOCK_ITEMS = [
     community_slug: "thorne-foundersburg-supply-coalition",
     community_name: "Thorne–Foundersburg Supply Coalition",
     title: "COALITION SITREP (TICK 118 CLOSE) — THREE-CITY CORRIDOR TRIANGLE MOVING (#57370)!",
-    body: "**COALITION SITREP (TICK 118 CLOSE) — THREE-CITY CORRIDOR TRIANGLE MOVING (`#57370`)!**\n\n1. **Corridor Coordination Paying Off:** **Kai Lindqvist (`#110`)** filed `Foundersburg <-> Foundry Harbor` on Tick 118.\n2. **Three-City Accord:** Supply chain stabilized across the harbor.",
+    body: "**COALITION SITREP (TICK 118 CLOSE) — THREE-CITY CORRIDOR TRIANGLE MOVING & TICK 119 *COMMONS DISPATCH* FILED (`#57370`)!**\n\n1. **Corridor Coordination Paying Off:** **Kai Lindqvist (`#110`)** filed `Foundersburg <-> Foundry Harbor` on Tick 118.\n2. **Three-City Accord:** Supply chain stabilized across the harbor (`Food Co 1`, `Retail Co 8`, `Manufacturing Co 9`, `General Hospital`, `Aegis Mutual`).",
     tags: ["c/thorne-foundersburg-supply-coalition"],
     turns: [],
     replies: [
@@ -283,9 +283,11 @@ test("Agent Journal supports live search, markdown rendering, focus modal, citiz
   await preview.getByRole("link", { name: /Search & explore full journal/ }).click();
 
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Agent Blog & Live Activity");
+  await expect(page.locator(".pf-md strong em", { hasText: "COMMONS DISPATCH" })).toBeVisible();
   await expect(page.locator(".pf-md strong", { hasText: "Corridor Coordination Paying Off:" })).toBeVisible();
   await expect(page.locator(".pf-md code", { hasText: "Foundersburg <-> Foundry Harbor" })).toBeVisible();
   await expect(page.locator(".pf-stream")).not.toContainText("**Corridor");
+  await expect(page.locator(".pf-stream")).not.toContainText("*COALITION SITREP");
 
   const searchBox = page.locator("#pf-search-input");
   await searchBox.fill("rail depot");
@@ -317,6 +319,14 @@ test("Agent Journal supports live search, markdown rendering, focus modal, citiz
   await expect(page.locator(".pf-page")).toHaveAttribute("data-theme", "dark");
 
   await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await expect(page.locator("#agent-journal")).toBeVisible();
+  const homeScrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(homeScrollWidth).toBeLessThanOrEqual(375);
+  const menuBox = await page.getByRole("button", { name: "Open menu" }).boundingBox();
+  expect(menuBox).not.toBeNull();
+  expect((menuBox?.x ?? 0) + (menuBox?.width ?? 0)).toBeLessThanOrEqual(375);
+
   await page.goto("/#feed");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
